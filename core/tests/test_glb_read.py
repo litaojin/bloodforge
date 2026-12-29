@@ -1,7 +1,5 @@
 """Subprocess contract for the native Stage GLB reader."""
-import base64
 import json
-import math
 import os
 from pathlib import Path
 import struct
@@ -50,61 +48,26 @@ class GlbReadTests(unittest.TestCase):
             for actual, expected in zip(positions[name], xyz, strict=True):
                 self.assertAlmostEqual(actual, expected)
 
-    def compare_roundtrip(self, scene, *times):
-        from stage.cli import inspect
-        from stage.glb import read_glb, write_glb
+    def compare_reference(self, name):
+        # Captured from the independent Python GLB writer/reader before removal.
+        fixture = ROOT / 'core' / 'tests' / 'fixtures' / name
+        data = fixture.with_suffix('.glb').read_bytes()
+        for time, expected in json.loads(fixture.with_suffix('.oracle.json').read_text()):
+            with self.subTest(time=time):
+                actual = self.report(self.invoke(data, '--time', str(time)))
+                positions = actual.pop('positions')
+                wanted = expected.pop('positions')
+                self.assertEqual(actual, expected)
+                self.assertEqual(list(positions), list(wanted))
+                for node, xyz in wanted.items():
+                    for left, right in zip(positions[node], xyz, strict=True):
+                        self.assertAlmostEqual(left, right, places=6)
 
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'reference.glb'
-            write_glb(scene, path)
-            restored = read_glb(path)
-            for time in times:
-                with self.subTest(time=time):
-                    actual = self.report(self.invoke(path.read_bytes(), '--time', str(time)))
-                    expected = inspect(restored, time)
-                    positions = actual.pop('positions')
-                    wanted = expected.pop('positions')
-                    self.assertEqual(actual, expected)
-                    self.assertEqual(list(positions), list(wanted))
-                    for name, xyz in wanted.items():
-                        for left, right in zip(positions[name], xyz, strict=True):
-                            self.assertAlmostEqual(left, right, places=6)
+    def test_reference_assets_report_meshes_cameras_lights_and_sorted_textures(self):
+        self.compare_reference('glb-assets')
 
-    def test_python_roundtrip_reports_meshes_cameras_lights_and_sorted_textures(self):
-        png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==')
-        self.compare_roundtrip({
-            'fps': 30, 'duration': 3.5,
-            'nodes': [
-                {'name': 'Child', 'parent': 'Root', 'translation': [1, 2, 3], 'mesh': {'primitives': [{
-                    'positions': [[0, 0, 0], [1, 0, 0], [0, 1, 0]], 'triangles': [[0, 1, 2]],
-                    'normals': [[0, 0, 1]] * 3, 'uv': [[0, 0], [1, 0], [0, 1]], 'material': 'Paint',
-                }]}},
-                {'name': 'Root', 'translation': [-1, 2, 3], 'scale': [2, 3, 4]},
-                {'name': 'Wide', 'camera': {'yfov': 1.2, 'znear': 0.1, 'zfar': 30}},
-                {'name': 'Key', 'light': {'type': 'spot', 'color': [1, 0.8, 0.6], 'inner': 0.2, 'outer': 0.4}},
-            ],
-            'textures': {name: {'mime': 'image/png', 'data': png} for name in ('Zinc', 'Amber')},
-            'materials': {'Paint': {'base_color': [1, 0.2, 0.1, 1], 'metallic': 0.2,
-                                    'roughness': 0.5, 'texture': 'Amber'}},
-        }, 0, 3.5)
-
-    def test_python_roundtrip_samples_linear_and_step_trs_with_rounded_end(self):
-        end = 1.2
-        q = math.sqrt(0.5)
-        self.compare_roundtrip({
-            'duration': end,
-            'nodes': [{'name': 'Arm', 'scale': [2, 1, 3]},
-                      {'name': 'Joint', 'parent': 'Arm', 'translation': [1, 2, 3]},
-                      {'name': 'Tip', 'parent': 'Joint', 'translation': [1, 0, 0]}],
-            'tracks': [
-                {'node': 'Arm', 'path': 'translation', 'times': [0, end],
-                 'values': [[0, 0, 0], [4, 2, -3]]},
-                {'node': 'Arm', 'path': 'rotation', 'times': [0, end],
-                 'values': [[0, 0, 0, 1], [0, 0, -q, -q]]},
-                {'node': 'Joint', 'path': 'scale', 'times': [0, 0.5, end], 'interpolation': 'STEP',
-                 'values': [[1, 1, 1], [2, 1, 1], [3, 1, 1]]},
-            ],
-        }, 0, 0.25, 0.5, 0.8, end)
+    def test_reference_animation_samples_linear_and_step_trs_with_rounded_end(self):
+        self.compare_reference('glb-animation')
 
     def assert_rejected(self, data, diagnostic, *args):
         result = self.invoke(data, *args)

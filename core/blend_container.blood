@@ -96,53 +96,20 @@ priv fn blend_blocks(data: [u8]) -> BlendBlocks fails { StageError } {
     fail StageError { reason: "missing or truncated Blender ENDB block" }
 }
 
-// Private protocol between the source launcher and the compiled stage commands.
-priv const BLEND_USE_LEGACY: u8 = 78
-
-priv fn launcher_blend_compat() -> bool needs { std.sys.Env } {
-    (std.sys.Env.var("BLOODFORGE_LAUNCHER_BLEND_COMPAT") ?? "") == "1"
-}
-
-priv fn blend_header_digits(data: [u8], from_at: u64, until: u64) -> bool {
-    if data.len() < until { return false }
-    for i in from_at..until {
-        if data[i] < 48 || data[i] > 57 { return false }
-    }
-    true
-}
-
-priv fn blend_legacy_header(data: [u8]) -> bool {
-    if blend_tag(data, 0, BLEND_HEADER) { return false }
-    if blend_tag(data, 0, "BLENDER17-01v") { return blend_header_digits(data, 13, 17) }
-    if data.len() < 12 || !blend_tag(data, 0, "BLENDER") { return false }
-    (data[7] == 45 || data[7] == 95) && (data[8] == 86 || data[8] == 118) && blend_header_digits(data, 9, 12)
-}
-
 priv fn blend_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
-    blend_read_compatible(path, false)? ?? []
-}
-
-// None means a recognized legacy container/header, never a failed read or decode.
-priv fn blend_read_compatible(path: str, compatibility: bool) -> Option<Vec<u8>>
-    needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
     let info = std.sys.Fs.stat_fd(fd)?
-    if info.kind != .File { fail StageError { reason: ".blend input must be a regular file of at most 256 MiB" } }
-    let prefix = std.sys.Fs.read_exact_at(fd, 0, std.num.min(info.len, if compatibility { 17 } else { 4 }))?
-    if compatibility {
-        let gzip = prefix.len() >= 3 && prefix[0] == 31 && prefix[1] == 139 && prefix[2] == 8
-        if gzip || blend_legacy_header(prefix) { return .None }
+    if info.kind != .File || info.len > BLEND_MAX_FILE {
+        fail StageError { reason: ".blend input must be a regular file of at most 256 MiB" }
     }
-    if info.len > BLEND_MAX_FILE { fail StageError { reason: ".blend input must be a regular file of at most 256 MiB" } }
     if info.len < 4 { fail StageError { reason: "truncated .blend header" } }
+    let prefix = std.sys.Fs.read_exact_at(fd, 0, 4)?
     let magic = std.bytes.load_u32_le(prefix, 0).to_u64()
     if magic == std.compress.zstd.FRAME_MAGIC || std.compress.zstd.is_skippable_magic(magic) {
-        let data = blend_zstd(fd, info.len)?
-        if compatibility && blend_legacy_header(data) { return .None }
-        return .Some(move data)
+        return blend_zstd(fd, info.len)?
     }
-    .Some(std.sys.Fs.read_exact_at(fd, 0, info.len)?)
+    std.sys.Fs.read_exact_at(fd, 0, info.len)?
 }
 
 // Keep compressed input in bounded chunks; retain the decoded data for the

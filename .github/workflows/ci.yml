@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   linux:
-    name: Linux / Blood and Stage
+    name: Linux / native BloodForge
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -16,8 +16,6 @@ jobs:
         run: |
           set -euo pipefail
           clang --version
-          pipx install uv==0.13.12
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           v=0.0.25
           cd "$RUNNER_TEMP"
           archive="blood-$v-linux-x86_64.tar.gz"
@@ -42,10 +40,8 @@ jobs:
           codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
             -of default=noprint_wrappers=1:nokey=1 "$probe")
           test "$codec" = h264
-      - name: Verify core and independent runtime
+      - name: Verify native runtime
         shell: bash
         run: |
           set -euo pipefail
           make test
-          make denoise-setup
-          make native-test

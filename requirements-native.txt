@@ -1,3 +1,0 @@
-# Blender-free SDNA parser and bounded zstd streaming support.
-blender-asset-tracer==2.2.1
-zstandard==0.25.0

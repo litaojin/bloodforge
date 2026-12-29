@@ -2,7 +2,7 @@
 
 **简体中文** · [English](cli.en.md) · [项目首页](../README.zh-CN.md) · [v0.6.0 发布页](https://github.com/litaojin/bloodforge/releases/tag/v0.6.0)
 
-本手册适用于公开预览版的 **v0.6.0 原生可执行文件**，目标平台为 Ubuntu 24.04 Linux x86-64（`x86_64`）和 ARM64（`aarch64`）。不提供 Windows 或 macOS 版本。预览版发布后，无需登录 GitHub 即可下载匹配的压缩包和共用的 `SHA256SUMS`，按完全匹配的文件名校验后再解压。下文的 `bloodforge` 指解出的程序（不在 `PATH` 时，用 `./bloodforge` 或绝对路径），不是源码目录里的同名脚本。
+本手册适用于公开预览版的 **v0.6.0 原生可执行文件**，目标平台为 Ubuntu 24.04 Linux x86-64（`x86_64`）和 ARM64（`aarch64`）。不提供 Windows 或 macOS 版本。无需登录 GitHub 即可下载匹配的压缩包和共用的 `SHA256SUMS`，按完全匹配的文件名校验后再解压。下文的 `bloodforge` 指解出的程序（不在 `PATH` 时，用 `./bloodforge` 或绝对路径），不是源码目录里的同名脚本。
 
 原生命令不需要 Python、Blender 或 Blood；只有 MP4 编码需要 `PATH` 上带 `libx264` 的 FFmpeg。先创建输出目录，不要复用已有的输出文件名。
 
@@ -29,7 +29,7 @@ bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
 
 - **检查**支持 `.blend`、`.bfs.json`、`.glb`。`.blend` 报告已保存的场景、相机、帧范围与对象清单；不是任意时间点的动画求值。`--time` 用于 `.bfs.json` 或 GLB 的受支持时间采样。
 - **单帧**用保存时的当前帧。`--width W`、`--height H` 可指定尺寸，只填一项时按保存的画幅计算另一项；`--camera NAME` 可选其他已保存的透视相机。`--clay` 用于检查几何与构图，`--color` 显示支持的无光照底色与内嵌贴图。两种模式只选一种。
-- **Beauty** 支持 `--spp N`（每像素采样数）、`--depth N`（路径深度）、`--threads N`（1–64，默认自动）、`--exposure STOPS`。渲染使用 BloodForge 的近似材质和灯光，不保证与 Cycles 一致。`--look`、`--denoise` 和 beauty 视频不属于本原生发布包。
+- **Beauty** 支持 `--spp N`（每像素采样数）、`--depth N`（路径深度）、`--threads N`（1–64，默认自动）、`--exposure STOPS`。渲染使用 BloodForge 的近似材质和灯光，不保证与 Cycles 一致。不支持 `--look`、`--denoise` 或 beauty 视频。
 - **视频**跟随绑定相机的时间线标记，在标记帧硬切，不混合。最早符合条件的标记也决定该标记帧之前的开场镜头。未绑定相机的标记及绑定到静态设为渲染隐藏的相机的标记不会触发切镜；同帧有多个符合条件的标记时，按保存顺序取第一个。关闭切换或没有符合条件的标记时，使用保存的活动相机。不要传 `--camera`：实际采样的相机须是本地、无父级、无约束的透视相机。
 - **相机运动**只支持静态场景中直接设置的 `location` 和 XYZ 欧拉旋转整帧关键帧，可用常量、线性或贝塞尔插值。贝塞尔插值使用保存的控制柄，每段的插值方式由较早的关键帧决定。不支持分数帧关键帧、驱动器、NLA 或镜头参数动画。
 - **视频范围**默认涵盖整个保存的时间线，按保存的整数帧率输出。`--time SECONDS` 和 `--end SECONDS` 均相对于起始帧；起点必须对齐整帧，结束时间不含该时刻，宽高必须为偶数。输出的 MP4 不含音频。
@@ -50,7 +50,7 @@ bloodforge stage export examples/room/room.bfs.json -o out/room.glb
 bloodforge stage inspect out/room.glb --time 1.5
 ```
 
-原生 `.bfs.json` 预览用 `--clay` 并指定 `--camera`。发布包支持 GLB 检查和 `.bfs.json` → GLB 导出；GLB 预览等过渡流程见 [Stage 指南](../stage/README.md)。
+`.bfs.json` 预览须指定 `--clay` 和 `--camera`。Stage 支持 GLB 检查和 `.bfs.json` → GLB 导出，不支持渲染或转存 GLB。直接运行 `.bf` 脚本会输出网格 JSON；没有顶层 `build` 或 `inspect` 子命令，也不输出 OBJ 或 STL。格式限制见 [Stage 指南](../stage/README.md)。
 
 ## 常见问题
 

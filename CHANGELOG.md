@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased / 未发布
+
+- The source checkout now runs the same native CLI as the standalone executable. `bloodforge INPUT.bf` writes mesh JSON to stdout. The Python CLI, its setup targets, top-level `build` and `inspect`, and OBJ/STL output were removed. GLB rendering and re-export, older Blender compatibility, Mitsuba and OIDN workflows, `--look`, and beauty video have no replacement in the current CLI.
+- 源码目录现使用与独立可执行程序相同的原生 CLI。`bloodforge INPUT.bf` 将网格 JSON 写到标准输出。已移除 Python CLI 及其环境安装目标、顶层 `build` 和 `inspect` 以及 OBJ/STL 输出。当前 CLI 不提供 GLB 渲染和转存、旧版 Blender 兼容、Mitsuba 和 OIDN 流程、`--look` 或 beauty 视频的替代功能。
+
 ## 0.6.0 — public preview / 公开预览版
 
 - Native Blender clay/color MP4 previews follow timeline markers bound to supported perspective cameras and cut on the marker frame. If no marker is eligible or camera switching is disabled, they use the saved active camera.
@@ -16,7 +21,7 @@
 - Added clay and color H.264 preview video for a single perspective camera in a static scene, with supported whole-frame Constant/Linear location and XYZ Euler keys. MP4 requires FFmpeg with `libx264`. Camera cuts and Bézier curves remain unsupported.
 - Local development uses the Blood compiler already on `PATH`, without a project toolchain pin.
 
-- Removed the retired `bpy` bridge, the `convert` command, and old Autumn conversion and rendering prototypes. Use Stage for independent `.blend` reads and GLB exchanges. Top-level `.bf` mesh export to OBJ, STL and JSON remains available.
+- Removed the retired `bpy` bridge, the `convert` command, and old Autumn conversion and rendering prototypes. The source checkout at that release still offered top-level `.bf` mesh export to OBJ, STL and JSON.
 
 ## 0.4.0 — initial repository baseline
 

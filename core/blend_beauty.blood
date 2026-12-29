@@ -60,26 +60,6 @@ priv struct BlendBeauty {
     unsupported_world: bool = false
 }
 
-// None means native-only; Some reports whether time requires the legacy reader.
-priv fn beauty_legacy_time(argv: Vec<str>) -> Option<bool> {
-    let i: u64 = 3
-    let positive = false
-    while i < argv.len() {
-        let raw = argv[i]
-        if raw == "--threads" || raw.starts_with("--threads=") { return .None }
-        if raw.starts_with("--time=") {
-            positive = (preview_seconds(raw[7..raw.len()], "--time") ?? 0.0) > 0.0
-        }
-        if raw == "--time" && i + 1 < argv.len() {
-            positive = (preview_seconds(argv[i + 1], "--time") ?? 0.0) > 0.0
-        }
-        let attached = (raw.starts_with("--") && (raw.find("=") ?? raw.len()) < raw.len()) ||
-                       (raw.starts_with("-o") && raw.len() > 2)
-        i += if attached { 1 } else { 2 }
-    }
-    .Some(positive)
-}
-
 priv fn beauty_options(argv: Vec<str>) -> BeautyOptions fails { StageError } {
     let result = BeautyOptions { preview: PreviewOptions {}, tuning: BeautyTuning {} }
     let seen: Set<str> = Set.new()
@@ -146,17 +126,16 @@ priv fn beauty_options(argv: Vec<str>) -> BeautyOptions fails { StageError } {
     result
 }
 
-priv fn render_blend_beauty(path: str, options: BeautyOptions, compatibility: bool) -> bool
+priv fn render_blend_beauty(path: str, options: BeautyOptions)
     needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError } {
-    let .Some(data) = blend_read_compatible(path, compatibility)? else { return false }
+    let data = blend_read(path)?
     let handle = BeautyCpu.create()
     if handle == 0 { fail StageError { reason: "unable to allocate beauty scene" } }
     defer BeautyCpu.destroy(handle)
     render_blend_mode(data, options.preview, handle, options.tuning)?
-    true
 }
 
-priv fn stage_blend_beauty(argv: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, BeautyCpu } {
+priv fn stage_blend_beauty(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } {
     if argv.len() < 3 {
         std.sys.Stdio.eprintln("usage: bloodforge stage beauty FILE.blend [--camera NAME] [--width W] [--height H] [--spp N] [--depth N] [--threads 1..64 (default: auto)] [--exposure STOPS] -o OUT.png")
         return 2
@@ -166,8 +145,6 @@ priv fn stage_blend_beauty(argv: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs
         std.sys.Stdio.eprintln("bloodforge stage: native beauty input must be a .blend file")
         return 2
     }
-    let legacy_time: Option<bool> = if launcher_blend_compat() { beauty_legacy_time(argv) } else { .None }
-    if legacy_time ?? false { return BLEND_USE_LEGACY }
     let options = beauty_options(argv) catch {
         StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage: $reason"); return 2 }
     }
@@ -175,14 +152,13 @@ priv fn stage_blend_beauty(argv: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs
         std.sys.Stdio.eprintln("bloodforge stage: native .blend beauty accepts only --time 0 (saved frame)")
         return 2
     }
-    let rendered = render_blend_beauty(path, options, legacy_time.is_some()) catch {
+    render_blend_beauty(path, options) catch {
         StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage: $reason"); return 1 }
         std.sys.IoError { path: failed_path, .. } => {
             std.sys.Stdio.eprintln("bloodforge stage: unable to read .blend or publish beauty: $failed_path")
             return 1
         }
     }
-    if !rendered { return BLEND_USE_LEGACY }
     let output = options.preview.output
     std.sys.Stdio.write_out("$output\n") catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bloodforge stage: unable to write stdout"); return 1 }

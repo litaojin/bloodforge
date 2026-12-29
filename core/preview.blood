@@ -140,20 +140,20 @@ priv fn png_chunk(mut file: std.bytes.Bytes, kind: str, data: [u8]) {
     file.push_u32_be(checksum)
 }
 
-priv fn render_preview(path: str, move options: PreviewOptions, video: bool, blend: bool, compatibility: bool) -> bool
+priv fn render_preview(path: str, move options: PreviewOptions, video: bool, blend: bool)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if blend {
-        let .Some(data) = blend_read_compatible(path, compatibility)? else { return false }
+        let data = blend_read(path)?
         if video {
             render_blend_video(move data, move options)?
-            return true
+            return
         }
         let handle = if options.color { BeautyCpu.create() } else { 0 }
         if options.color && handle == 0 { fail StageError { reason: "unable to allocate color snapshot materials" } }
         defer BeautyCpu.destroy(handle)
         render_blend_mode(data, options, handle, BeautyTuning {})?
-        return true
+        return
     }
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
@@ -174,10 +174,9 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
         let frame = preview_frame(doc, project, camera, options.width, options.height, options.time)?
         publish_bytes(output, preview_png(frame))?
     }
-    true
 }
 
-priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, BeautyCpu } {
+priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, BeautyCpu } {
     let verb = if video { "video" } else { "snapshot" }
     if argv.len() < 3 {
         let end = if video { " [--end SECONDS]" } else { "" }
@@ -203,14 +202,12 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, st
             return 2
         }
     }
-    let compatibility = blend && !video && launcher_blend_compat()
     if blend && !video && requested.time != 0.0 {
-        if compatibility { return BLEND_USE_LEGACY }
         std.sys.Stdio.eprintln("bloodforge stage: native .blend snapshot accepts only --time 0 (saved frame)")
         return 2
     }
     let output = requested.output.clone()
-    let rendered = render_preview(path, move requested, video, blend, compatibility) catch {
+    render_preview(path, move requested, video, blend) catch {
         StageError { reason } => {
             std.sys.Stdio.eprintln("bloodforge stage: $reason")
             return 1
@@ -228,7 +225,6 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, st
             return 1
         }
     }
-    if !rendered { return BLEND_USE_LEGACY }
     std.sys.Stdio.write_out("$output\n") catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("bloodforge stage: unable to write stdout")

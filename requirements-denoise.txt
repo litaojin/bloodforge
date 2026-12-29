@@ -1,2 +1,0 @@
-# CPU-only Open Image Denoise wrapper (no torch or Blender runtime).
-pyoidn==2.5.1.0

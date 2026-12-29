@@ -6,22 +6,21 @@
 
 ```text
 .github/          CI 和贡献模板
-core/             Blood 几何程序及核心测试
+core/             原生程序、测试与测试数据
 docs/             仓库级文档
 examples/         示例场景及可复现实验
 pages/            面向用户的命令行手册
 skills/           BloodForge 的 Agent 技能
-stage/            独立场景读写、时间线和渲染
-tests/            命令、文件格式和渲染回归测试
+stage/            Stage 用户指南及渲染模式设计稿
 ```
 
 ## 各部分如何协作
 
 1. 发布版程序从 [`core/main.blood`](../core/main.blood) 进入，可运行 `.bf` 脚本和分派原生 Stage 命令，不需要 Python。
-2. 原生 Stage 可检查 `.blend`、`.bfs.json` 和 GLB，将工程导出为 GLB，并直接渲染受支持的 `.blend`。原生 CPU 预览和单帧 beauty 在进程内运行；MP4 由 FFmpeg 编码。
-3. 源码目录中的 [`bloodforge` 启动脚本](../bloodforge)还会通过 [`bloodforge.py`](../bloodforge.py) 和 [`stage/cli.py`](../stage/cli.py) 提供旧版路径，包括可选的 Mitsuba 和 OIDN 流程。这些不包含在独立发布包中。
+2. 原生 Stage 可检查 `.blend`、`.bfs.json` 和 GLB，将工程导出为 GLB，渲染工程白模预览，并直接渲染受支持的 `.blend`。原生 CPU 预览和单帧 beauty 在进程内运行；MP4 由 FFmpeg 编码。
+3. 源码目录下的 [`bloodforge` 启动脚本](../bloodforge)将参数原样传给 `make` 生成的 `bin/bloodforge`。Python 仅用于测试和测试数据工具。
 
-所有受支持的场景和渲染流程都不需要 `bpy`。秋林书房的 EGL 对照渲染是示例，不是 Stage 的默认渲染器。
+所有受支持的场景和渲染流程都不需要 `bpy`。
 
 ## 仓库根目录
 
@@ -33,14 +32,8 @@ tests/            命令、文件格式和渲染回归测试
 | [`CHANGELOG.md`](../CHANGELOG.md) | 记录版本里程碑和已知限制。 |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | 说明贡献流程、测试命令和不应提交的内容。 |
 | [`PLAN.md`](../PLAN.md) | 双语版本范围、验证状态及发布包验收条件。 |
-| [`Makefile`](../Makefile) | 编译 Blood 几何程序，提供环境安装和测试命令。 |
-| [`bloodforge`](../bloodforge) | Shell 启动脚本，根据命令选择常规 Stage、原生读取环境或系统 Python。 |
-| [`bloodforge.py`](../bloodforge.py) | Python 命令入口：调用 Blood 程序、处理 `.bf` 网格检查与 OBJ、STL、JSON 导出，或转交 Stage。 |
-| [`requirements-stage.txt`](../requirements-stage.txt) | Stage 预览和图像处理所需的 NumPy、Pillow 依赖。 |
-| [`requirements-native.txt`](../requirements-native.txt) | 直接只读打开 `.blend` 所需的 Blender Asset Tracer 和 Zstandard，不包含 `bpy`。 |
-| [`requirements-beauty.txt`](../requirements-beauty.txt) | 可选路径追踪器所需的 Mitsuba 和 Dr.Jit。 |
-| [`requirements-denoise.txt`](../requirements-denoise.txt) | `--denoise` 所用的 CPU Open Image Denoise 绑定。 |
-| [`requirements-preview.txt`](../requirements-preview.txt) | 秋林书房对照示例使用的 ModernGL 和 EGL 上下文依赖。 |
+| [`Makefile`](../Makefile) | 构建原生程序，运行 Blood 测试及仅依赖 Python 标准库的 CLI 测试。 |
+| [`bloodforge`](../bloodforge) | 源码目录下的 Shell 启动脚本，直接调用 `bin/bloodforge`。 |
 
 ## `.github/` — GitHub 配置
 
@@ -57,7 +50,7 @@ tests/            命令、文件格式和渲染回归测试
 |---|---|
 | [`docs/repository-layout.md`](repository-layout.md) | 英文仓库文件索引和入口说明。 |
 | [`docs/repository-layout.zh-CN.md`](repository-layout.zh-CN.md) | 本文：简体中文仓库文件索引和入口说明。 |
-| [`docs/native-migration.md`](native-migration.md) | 双语迁移计划，以及单个原生可执行程序的验收条件。 |
+| [`docs/native-migration.md`](native-migration.md) | 双语原生运行范围与渲染限制说明。 |
 
 ## `pages/` — 用户手册
 
@@ -111,6 +104,9 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/main_tests.blood`](../core/main_tests.blood) | 用 Blood 编写的原生几何测试。 |
 | [`core/tests/test_core.py`](../core/tests/test_core.py) | 运行编译后的程序，检查面绕序、拓扑、变换和非法输入。 |
 | [`core/tests/test_stage.py`](../core/tests/test_stage.py) | 原生 Stage 子进程测试，覆盖非法工程和不安全的资产路径。 |
+| [`core/tests/test_launcher.py`](../core/tests/test_launcher.py) | 验证 Shell 启动脚本与原生 CLI，无需 Python 运行时。 |
+| [`glb-animation.glb`](../core/tests/fixtures/glb-animation.glb), [`glb-animation.oracle.json`](../core/tests/fixtures/glb-animation.oracle.json) | 用于独立验证 GLB 动画读取和采样的参考数据。 |
+| [`glb-assets.glb`](../core/tests/fixtures/glb-assets.glb), [`glb-assets.oracle.json`](../core/tests/fixtures/glb-assets.oracle.json) | 用于独立验证 GLB 资产读取的参考数据。 |
 | [`core/tests/test_glb_read.py`](../core/tests/test_glb_read.py) | 原生 GLB 读取测试，覆盖格式不合法和不支持的输入。 |
 | [`core/tests/test_glb_write.py`](../core/tests/test_glb_write.py) | 测试原生 GLB 导出的内容、可移植性和输出安全性。 |
 | [`core/tests/test_preview.py`](../core/tests/test_preview.py) | 测试原生预览的裁剪、遮挡、编码和报错行为。 |
@@ -170,63 +166,25 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/tests/fixtures/beauty-sun.blend`](../core/tests/fixtures/beauty-sun.blend) | 太阳光测试场景。 |
 | [`core/tests/fixtures/nested.bfs.json`](../core/tests/fixtures/nested.bfs.json) | 用于验证层级世界变换和动画的小型场景。 |
 
-## `stage/` — 独立场景读写与渲染
+## `stage/` — 用户指南与设计
 
 | 文件 | 用途 |
 |---|---|
-| [`stage/README.md`](../stage/README.md) | Stage 命令、场景格式、环境安装选项及兼容范围。 |
+| [`stage/README.md`](../stage/README.md) | Stage 命令、场景格式及兼容范围。 |
 | [`stage/render-modes-design.md`](../stage/render-modes-design.md) | 搭景、白模、彩模和终稿模式的设计，包括计划中的控制通道和性能目标。 |
-| [`stage/cli.py`](../stage/cli.py) | 实现 `stage inspect`、`export`、`snapshot`、`video` 和 `beauty`，以原子方式发布输出，并调用 FFmpeg 编码 MP4。 |
-| [`stage/scene.py`](../stage/scene.py) | 加载 `.bfs.json` 工程、校验场景、采样关键帧并计算世界变换。 |
-| [`stage/glb.py`](../stage/glb.py) | 读写受支持的 GLB 子集，包括几何、材质、摄影机、灯光和变换动画。 |
-| [`stage/blend_binary.py`](../stage/blend_binary.py) | 校验原生 `.blend` 容器，限制解压大小，并提供只读 Blender 数据块。 |
-| [`stage/blend_scene.py`](../stage/blend_scene.py) | 将保存的 Blender 场景和视图层映射为 Stage 节点、变换、摄影机和灯光，并记录导入统计和不支持项。 |
-| [`stage/blend_mesh.py`](../stage/blend_mesh.py) | 解码原生网格属性，将面三角化，保留材质槽和 UV 接缝。 |
-| [`stage/blend_look.py`](../stage/blend_look.py) | 读取受支持的原生材质与图像，映射基础环境光和雾设置，并报告近似。 |
-| [`stage/render.py`](../stage/render.py) | Stage 的 CPU 光栅渲染器，用于快速白模和彩模静帧或视频帧。 |
-| [`stage/beauty.py`](../stage/beauty.py) | 配置独立 Mitsuba 路径追踪器，将渲染后的 HDR 帧转换为可显示图像。 |
-| [`stage/beauty_materials.py`](../stage/beauty_materials.py) | 将 Stage 的贴图、材质参数、玻璃与发光映射到 Mitsuba。 |
-| [`stage/look.py`](../stage/look.py) | 校验并应用可选的外观覆盖文件；直接读取 `.blend` 时不需要它。 |
-| [`stage/denoise.py`](../stage/denoise.py) | 在色调映射前，对线性 HDR RGB 帧运行 CPU OIDN 降噪。 |
 
 ## `examples/` — 示例工程与复现脚本
 
 | 文件 | 用途 |
 |---|---|
-| [`examples/beacon.bf`](../examples/beacon.bf) | 小型信标场景，用于检查几何和旧版导出。 |
+| [`examples/beacon.bf`](../examples/beacon.bf) | 输出网格 JSON 的小型独立信标脚本。 |
 | [`examples/room/room.bf`](../examples/room/room.bf) | 生成演示房间、家具和走位代理人的网格。 |
 | [`examples/room/room.bfs.json`](../examples/room/room.bfs.json) | 可编辑的 Stage 房间工程，引用上述网格并添加材质、灯光、运动轨道和两个机位。 |
-| [`examples/room/beauty-look.json`](../examples/room/beauty-look.json) | 房间示例的可选路径追踪外观覆盖。 |
 | [`examples/room/grid.png`](../examples/room/grid.png) | 房间示例使用的小型内置纹理。 |
 | [`examples/room/make_texture.py`](../examples/room/make_texture.py) | 用 Pillow 重新生成房间纹理。 |
-| [`examples/autumn/README.md`](../examples/autumn/README.md) | 说明秋林书房的原生直读运镜对照及复现步骤。 |
-| [`examples/autumn/render_modes.py`](../examples/autumn/render_modes.py) | 直接读取原始 `.blend`，用 EGL 示例渲染器输出同轨迹的搭景、白模和彩模序列。 |
-| [`examples/autumn/camera_path.py`](../examples/autumn/camera_path.py) | 定义三种预览模式共用的室内摄影机轨迹。 |
-
-## `tests/` — 命令、互操作与渲染验证
-
-| 文件 | 用途 |
-|---|---|
-| [`tests/test_cli.py`](../tests/test_cli.py) | 测试旧版命令、导出格式、覆盖保护和错误输出。 |
-| [`tests/test_stage_cli.py`](../tests/test_stage_cli.py) | 测试独立 Stage 启动入口、场景检查和缺少机位时的报错。 |
-| [`tests/test_stage_blood_inspect.py`](../tests/test_stage_blood_inspect.py) | 对比原生 Stage 检查与 Python 参考实现，并验证 PATH 不含 Python 时的启动行为。 |
-| [`tests/test_stage_blood_glb.py`](../tests/test_stage_blood_glb.py) | 验证 Blood 与 Python 双向 GLB 互操作，以及无虚拟环境的启动路由。 |
-| [`tests/test_stage_blood_beauty.py`](../tests/test_stage_blood_beauty.py) | 验证 `beauty` 默认原生分派，以及仍由 Python 提供的选项。 |
-| [`tests/test_stage_blood_preview.py`](../tests/test_stage_blood_preview.py) | 验证无 Python 环境的启动器能将房间工程预览为 PNG 和 MP4。 |
-| [`tests/test_stage_scene.py`](../tests/test_stage_scene.py) | 检查 `.bfs.json` 加载、关键帧插值、场景层级和摄影机朝向。 |
-| [`tests/test_stage_native_cli.py`](../tests/test_stage_native_cli.py) | 检查原生 `.blend` 的命令行错误提示，以及只读边界。 |
-| [`tests/test_stage_blend_mesh.py`](../tests/test_stage_blend_mesh.py) | 测试序列化 Blender 容器、网格属性、三角化、材质槽和 UV。 |
-| [`tests/test_stage_blend_scene.py`](../tests/test_stage_blend_scene.py) | 测试保存的场景与集合选择、变换、摄影机、灯光和兼容性报告。 |
-| [`tests/test_stage_blend_look.py`](../tests/test_stage_blend_look.py) | 检查原生材质、环境、雾、图像读取和相对路径限制。 |
-| [`tests/test_stage_glb.py`](../tests/test_stage_glb.py) | 检查 GLB 结构、坐标转换、材质和摄影机交换，以及时间线往返。 |
-| [`tests/test_stage_two_sided.py`](../tests/test_stage_two_sided.py) | 检查双面材质能否经过 GLB 保留，并在 Mitsuba 中从背面反射光线。 |
-| [`tests/test_stage_render.py`](../tests/test_stage_render.py) | CPU 快速预览的像素测试，覆盖深度、光照、裁剪、贴图和摄影机运动。 |
-| [`tests/test_stage_beauty.py`](../tests/test_stage_beauty.py) | 对真实 Mitsuba 渲染做像素测试，检查光照、雾、透明边界和摄影机行为。 |
-| [`tests/test_stage_beauty_materials.py`](../tests/test_stage_beauty_materials.py) | 测试 Mitsuba 材质、法线贴图、木纹、HDR 发光和玻璃。 |
-| [`tests/test_stage_look.py`](../tests/test_stage_look.py) | 测试渲染外观覆盖文件和相关命令参数校验。 |
-| [`tests/test_stage_denoise.py`](../tests/test_stage_denoise.py) | 检查 OIDN 对 HDR 数据的处理和 `--denoise` 命令行行为。 |
-| [`tests/check_native_autumn.py`](../tests/check_native_autumn.py) | 在输入目录中只放一份秋林书房原始 `.blend` 的副本，验收直接读取和实际渲染。 |
+| [`examples/autumn/README.md`](../examples/autumn/README.md) | 说明如何直接检查和渲染私有秋林书房场景。 |
+所有受支持的场景和渲染流程都不需要 `bpy`。
 
 ## 生成目录和仅本地使用的内容
 
-`bin/` 存放编译后的程序，`out/` 存放生成的模型、图像和视频。`.stage-venv/` 是常规 Stage 环境，`.native-venv/` 是独立原生读取环境。缓存和 `Autumn-Panoramic-Study.blend` 原件不入库。有关测试和产物约定，见[贡献指南](../CONTRIBUTING.md)。
+`bin/` 存放编译后的程序，`out/` 存放生成的模型、图像和视频。缓存和 `Autumn-Panoramic-Study.blend` 原件不入库。有关测试和产物约定，见[贡献指南](../CONTRIBUTING.md)。
