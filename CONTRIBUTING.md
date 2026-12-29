@@ -8,4 +8,4 @@ Use the Blood compiler already on your `PATH` for local development. Run `blood 
 
 Rendering changes should distinguish the native reader, render engine, and encoded output. Use the same scene, camera and timeline for A/B checks; report renderer/backend, unsupported features, cold load and steady render timings separately.
 
-`main` is the integration branch. Use tagged prereleases for review baselines. No open-source license has been selected for this private project; third-party dependencies retain their own licenses.
+`main` is the integration branch. Use tagged prereleases for review baselines. No open-source license has been selected for BloodForge; third-party dependencies retain their own licenses.

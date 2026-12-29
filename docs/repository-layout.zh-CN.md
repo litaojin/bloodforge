@@ -17,9 +17,9 @@ tests/            命令、文件格式和渲染回归测试
 
 ## 各部分如何协作
 
-1. [`bloodforge` 启动脚本](../bloodforge)选择 Python 环境。[`bloodforge.py`](../bloodforge.py)处理旧版网格命令，或将 `stage` 命令交给 [`stage/cli.py`](../stage/cli.py)。
-2. Stage 可加载 `.bfs.json` 工程并调用 Blood 几何程序，也可直接读取 `.blend` 或 GLB。三种输入最终都映射到同一套内部场景数据。
-3. Stage 按指定时间求值物体和摄影机的变换，再用 CPU 光栅渲染器预览，或用可选的 Mitsuba 路径追踪器出图。可选的 OIDN 在线性图像进入色调映射前降噪；MP4 由 FFmpeg 编码。
+1. 发布版程序从 [`core/main.blood`](../core/main.blood) 进入，可运行 `.bf` 脚本和分派原生 Stage 命令，不需要 Python。
+2. 原生 Stage 可检查 `.blend`、`.bfs.json` 和 GLB，将工程导出为 GLB，并直接渲染受支持的 `.blend`。原生 CPU 预览和单帧 beauty 在进程内运行；MP4 由 FFmpeg 编码。
+3. 源码目录中的 [`bloodforge` 启动脚本](../bloodforge)还会通过 [`bloodforge.py`](../bloodforge.py) 和 [`stage/cli.py`](../stage/cli.py) 提供旧版路径，包括可选的 Mitsuba 和 OIDN 流程。这些不包含在独立发布包中。
 
 所有受支持的场景和渲染流程都不需要 `bpy`。秋林书房的 EGL 对照渲染是示例，不是 Stage 的默认渲染器。
 
@@ -32,7 +32,7 @@ tests/            命令、文件格式和渲染回归测试
 | [`README.zh-CN.md`](../README.zh-CN.md) | 简体中文首页。 |
 | [`CHANGELOG.md`](../CHANGELOG.md) | 记录版本里程碑和已知限制。 |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | 说明贡献流程、测试命令和不应提交的内容。 |
-| [`PLAN.md`](../PLAN.md) | 双语版本范围及原生多镜头预演规划。 |
+| [`PLAN.md`](../PLAN.md) | 双语版本范围、验证状态及发布包验收条件。 |
 | [`Makefile`](../Makefile) | 编译 Blood 几何程序，提供环境安装和测试命令。 |
 | [`bloodforge`](../bloodforge) | Shell 启动脚本，根据命令选择常规 Stage、原生读取环境或系统 Python。 |
 | [`bloodforge.py`](../bloodforge.py) | Python 命令入口：调用 Blood 程序、处理 `.bf` 网格检查与 OBJ、STL、JSON 导出，或转交 Stage。 |
@@ -94,8 +94,9 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/blend_preview_mesh.blood`](../core/blend_preview_mesh.blood) | 读取保存的网格属性并将多边形三角化。 |
 | [`core/blend_preview_materials.blood`](../core/blend_preview_materials.blood) | 识别白模渲染中应跳过的体积和玻璃表面。 |
 | [`core/blend_beauty.blood`](../core/blend_beauty.blood) | 原生离线渲染命令和 Blender 场景装配。 |
-| [`core/blend_camera_animation.blood`](../core/blend_camera_animation.blood)、[`core/blend_camera_animation_tests.blood`](../core/blend_camera_animation_tests.blood) | 读取和采样受支持的 Blender 相机关键帧，并测试原生插值。 |
-| [`core/blend_video.blood`](../core/blend_video.blood) | Blender 原生相机预演视频命令与逐帧渲染。 |
+| [`core/blend_camera_animation.blood`](../core/blend_camera_animation.blood) | 读取和采样受支持的 Blender 相机关键帧，包括保存的贝塞尔控制柄。 |
+| [`core/blend_camera_animation_tests.blood`](../core/blend_camera_animation_tests.blood) | 相机原生插值的单元测试。 |
+| [`core/blend_video.blood`](../core/blend_video.blood) | Blender 原生视频命令、按标记选择相机及逐帧渲染。 |
 | [`core/blend_beauty_materials.blood`](../core/blend_beauty_materials.blood) | 读取受支持的材质、内嵌贴图、灯光和世界设置。 |
 | [`core/blend_beauty_world.blood`](../core/blend_beauty_world.blood) | 读取受支持的 World 背景、方向渐变及镜头光线分支。 |
 | [`core/native/beauty.c`](../core/native/beauty.c) | 进程内 CPU BVH 路径追踪器。 |
@@ -125,9 +126,29 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | 仅供测试使用：用 Blender 重新生成着色器目标场景。 |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | 仅供测试使用：用 Blender 重新生成 World 节点场景。 |
 | [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | 离线重新生成带内嵌贴图的彩色预览测试场景。 |
-| [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py)、`camera-video-*.blend`、[`core/tests/fixtures/camera-video-oracle.json`](../core/tests/fixtures/camera-video-oracle.json) | 离线生成 Blender 场景、受支持及应拒绝的相机视频测试样本，以及求值后的相机参考数据。 |
-| `core/tests/fixtures/camera-video-fractional.blend`、`camera-video-material.blend`、`camera-video-node-color.blend`、`camera-video-backdrop.blend`、`camera-video-packed.blend` | 分数帧常量关键帧、材质 ID 与底色输入动画、整段光栅化预算以及跨帧内嵌贴图测试样本。 |
-| [`core/tests/test_blend_video.py`](../core/tests/test_blend_video.py) | 验证 Blender 原生相机预演视频，并与 Blender 参考数据对照。 |
+| [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py) | 用 Blender 生成最初的相机视频测试场景和参考数据。 |
+| [`core/tests/fixtures/author_camera_cuts.py`](../core/tests/fixtures/author_camera_cuts.py) | 用 Blender 生成切镜测试场景和求值参考数据。 |
+| [`core/tests/fixtures/author_camera_bezier.py`](../core/tests/fixtures/author_camera_bezier.py) | 用 Blender 生成贝塞尔运镜测试场景和求值参考数据。 |
+| [`core/tests/fixtures/camera-cuts-three-shot.blend`](../core/tests/fixtures/camera-cuts-three-shot.blend) | 固定 → 移动 → 固定的三个透视镜头，由时间线标记绑定相机。 |
+| [`core/tests/fixtures/camera-cuts-orthographic.blend`](../core/tests/fixtures/camera-cuts-orthographic.blend) | 后续切点切到不受支持的正交相机的变体。 |
+| [`core/tests/fixtures/camera-cuts-oracle.json`](../core/tests/fixtures/camera-cuts-oracle.json) | Blender 求值得到的切镜参考采样。 |
+| [`core/tests/fixtures/camera-bezier-shot.blend`](../core/tests/fixtures/camera-bezier-shot.blend) | 带有自定义贝塞尔控制柄的透视运镜。 |
+| [`core/tests/fixtures/camera-bezier-oracle.json`](../core/tests/fixtures/camera-bezier-oracle.json) | Blender 求值得到的贝塞尔运镜参考采样。 |
+| [`core/tests/fixtures/camera-video-direct.blend`](../core/tests/fixtures/camera-video-direct.blend) | 单相机直接动画基准。 |
+| [`core/tests/fixtures/camera-video-oracle.json`](../core/tests/fixtures/camera-video-oracle.json) | Blender 求值得到的基准相机参考数据。 |
+| [`core/tests/fixtures/camera-video-bezier.blend`](../core/tests/fixtures/camera-video-bezier.blend) | 含贝塞尔插值片段的单相机测试场景。 |
+| [`core/tests/fixtures/camera-video-cut.blend`](../core/tests/fixtures/camera-video-cut.blend) | 绑定到已保存时间线标记的单台相机。 |
+| [`core/tests/fixtures/camera-video-fractional.blend`](../core/tests/fixtures/camera-video-fractional.blend) | 不受支持的分数帧常量关键帧。 |
+| [`core/tests/fixtures/camera-video-lens.blend`](../core/tests/fixtures/camera-video-lens.blend) | 不受支持的镜头参数动画。 |
+| [`core/tests/fixtures/camera-video-parent.blend`](../core/tests/fixtures/camera-video-parent.blend) | 不受支持的带父级相机。 |
+| [`core/tests/fixtures/camera-video-nla.blend`](../core/tests/fixtures/camera-video-nla.blend) | 不受支持的相机 NLA 片段。 |
+| [`core/tests/fixtures/camera-video-mesh.blend`](../core/tests/fixtures/camera-video-mesh.blend) | 不受支持的网格对象动画。 |
+| [`core/tests/fixtures/camera-video-material.blend`](../core/tests/fixtures/camera-video-material.blend) | 不受支持的材质数据块动画。 |
+| [`core/tests/fixtures/camera-video-node-color.blend`](../core/tests/fixtures/camera-video-node-color.blend) | 不受支持的底色节点输入动画。 |
+| [`core/tests/fixtures/camera-video-backdrop.blend`](../core/tests/fixtures/camera-video-backdrop.blend) | 用于测试整段光栅化预算的大面积背景网格。 |
+| [`core/tests/fixtures/camera-video-packed.blend`](../core/tests/fixtures/camera-video-packed.blend) | 跨视频帧采样内嵌贴图。 |
+| [`core/tests/test_blend_camera_cuts_basic.py`](../core/tests/test_blend_camera_cuts_basic.py) | 冒烟验证原生程序接受绑定到时间线标记的已保存相机。 |
+| [`core/tests/test_blend_video.py`](../core/tests/test_blend_video.py) | 测试原生 MP4，在两种模式下对照 Blender 参考数据验证切镜与贝塞尔运镜。 |
 | [`core/tests/fixtures/color.blend`](../core/tests/fixtures/color.blend) | 含内嵌贴图与重叠几何的彩色预览测试场景。 |
 | [`core/tests/fixtures/color-reversed.blend`](../core/tests/fixtures/color-reversed.blend) | 绘制顺序反转的同一彩色预览测试场景。 |
 | [`core/tests/fixtures/color-target-cycles.blend`](../core/tests/fixtures/color-target-cycles.blend) | 保存为 Cycles 渲染引擎的彩色预览测试场景。 |
