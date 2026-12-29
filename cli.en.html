@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BloodForge command-line manual</title><style>
+:root { color-scheme: light dark; font: 16px/1.65 system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 58rem; margin: auto; padding: 2rem 1.25rem 4rem; overflow-wrap: break-word; }
+h1,h2 { line-height: 1.2; }
+h2 { margin-top: 2rem; }
+a { color: LinkText; text-underline-offset: .15em; }
+.table-scroll, pre { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th,td { text-align: left; vertical-align: top; border: 1px solid GrayText; padding: .5rem; }
+pre { padding: .8rem 1rem; border: 1px solid GrayText; border-radius: .4rem; }
+code { font-size: .9em; }
+</style></head><body><main><h1>BloodForge command-line manual</h1>
+<p><strong>English</strong> · <a href="index.html">简体中文</a> · <a href="https://github.com/litaojin/bloodforge/blob/ee3339bbf9d968d6c1d0f07d24ce3767e474aea5/README.md">Project home</a> · <a href="https://github.com/litaojin/bloodforge/releases/tag/v0.5.0">Release downloads</a></p>
+<p>This manual covers the <strong>v0.5.0 native executable</strong>. Linux x86-64 and ARM64 were verified on Ubuntu 24.04.4. Download the matching release archive and verify it against the corresponding SHA-256 file before extraction. <code>bloodforge</code> below means the unpacked executable (<code>./bloodforge</code> or its absolute path if needed), not the identically named source-tree script.</p>
+<p>Native commands need no Python, Blender, or Blood compiler. Only MP4 needs FFmpeg with <code>libx264</code> on <code>PATH</code>. Create output directories first and choose unused output paths.</p>
+<h2>Command reference</h2>
+<div class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>Task</th>
+<th>Command</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Inspect a scene</td>
+<td><code>bloodforge stage inspect INPUT [--time SECONDS]</code></td>
+<td>JSON on stdout</td>
+</tr>
+<tr>
+<td>Render a clay or color preview</td>
+<td><code>bloodforge stage snapshot SCENE.blend --clay -o OUT.png</code></td>
+<td>PNG; use <code>--color</code> for unlit color</td>
+</tr>
+<tr>
+<td>Path-trace a still</td>
+<td><code>bloodforge stage beauty SCENE.blend -o OUT.png</code></td>
+<td>PNG</td>
+</tr>
+<tr>
+<td>Preview camera motion</td>
+<td><code>bloodforge stage video ANIMATED.blend --color -o OUT.mp4</code></td>
+<td>H.264 MP4; <code>--clay</code> is also available</td>
+</tr>
+<tr>
+<td>Export GLB</td>
+<td><code>bloodforge stage export PROJECT.bfs.json -o OUT.glb</code></td>
+<td>GLB</td>
+</tr>
+<tr>
+<td>Run a parametric mesh script</td>
+<td><code>bloodforge INPUT.bf</code></td>
+<td>Mesh JSON on stdout</td>
+</tr>
+</tbody>
+</table></div>
+<h2>Blender scenes: inspection, stills, and video</h2>
+<pre><code class="language-sh">bloodforge stage inspect 'Scene.blend' &gt; 'scene.json'
+bloodforge stage snapshot 'Scene.blend' --clay --width 640 -o 'clay.png'
+bloodforge stage snapshot 'Scene.blend' --color --width 640 -o 'color.png'
+bloodforge stage beauty 'Scene.blend' --width 640 --spp 24 --depth 4 -o 'beauty.png'
+bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
+</code></pre>
+<ul>
+<li><strong>Inspect</strong> supports <code>.blend</code>, <code>.bfs.json</code>, and <code>.glb</code>. Blender inspection reports the saved scene, camera, frame range, and object inventory, not evaluated animation. Use <code>--time</code> to sample supported <code>.bfs.json</code> or GLB timelines.</li>
+<li><strong>Stills</strong> use the saved current frame. Set <code>--width W</code> or <code>--height H</code> to derive the other dimension from the saved aspect ratio, or provide both. Use <code>--camera NAME</code> to select another saved perspective camera. For a snapshot, choose exactly one of <code>--clay</code> (geometry and framing) or <code>--color</code> (supported unlit colors and packed textures).</li>
+<li><strong>Beauty</strong> accepts <code>--spp N</code> (samples per pixel), <code>--depth N</code> (path depth), <code>--threads N</code> (1–64, automatic by default), and <code>--exposure STOPS</code>. It approximates Blender materials and lighting; it is not Cycles. <code>--look</code>, <code>--denoise</code>, and beauty video are not part of this native package.</li>
+<li><strong>Video</strong> uses the saved active perspective camera; omit <code>--camera</code>. The default span is the whole saved timeline at the saved integer FPS. <code>--time SECONDS</code> and <code>--end SECONDS</code> are relative to the starting frame. Start must align to a frame, the end is exclusive, and both dimensions must be even. In static scenes, the single camera can have direct whole-frame location and XYZ Euler keys with Constant or Linear interpolation. Camera cuts, Bézier, drivers, NLA, and animated optics are unsupported.</li>
+</ul>
+<p>Native <code>.blend</code> input is read-only and supports little-endian 64-bit Blender 5.2 files, raw or Zstandard-compressed, with no GLB conversion or <code>look.json</code>. It does not evaluate Blender modifiers, arbitrary shader graphs, or general animation.</p>
+<h2>BloodForge projects and GLB</h2>
+<p>Run these examples from the repository root with unused paths under <code>out/</code>. Keep the <code>.bfs.json</code> project and its referenced assets together.</p>
+<pre><code class="language-sh">mkdir -p out
+bloodforge examples/beacon.bf &gt; out/beacon.json
+bloodforge stage inspect examples/room/room.bfs.json --time 1.5
+bloodforge stage snapshot examples/room/room.bfs.json --clay --camera Wide -o out/room.png
+bloodforge stage video examples/room/room.bfs.json --clay --camera Follow --end 0.5 -o out/follow.mp4
+bloodforge stage export examples/room/room.bfs.json -o out/room.glb
+bloodforge stage inspect out/room.glb --time 1.5
+</code></pre>
+<p>Native <code>.bfs.json</code> previews use <code>--clay</code> and require <code>--camera</code>. The package supports GLB inspection and <code>.bfs.json</code> → GLB export. For transitional workflows such as GLB previews, see the <a href="https://github.com/litaojin/bloodforge/blob/ee3339bbf9d968d6c1d0f07d24ce3767e474aea5/stage/README.md">Stage guide</a>.</p>
+<h2>Troubleshooting</h2>
+<ul>
+<li><strong>Command not found:</strong> check the architecture and install path, or run the unpacked binary by absolute path. Do not substitute the source-tree launcher.</li>
+<li><strong>Unsupported option:</strong> use split values such as <code>--width 640</code> for native renders, not <code>--width=640</code>. Select <code>--clay</code> or <code>--color</code> explicitly for previews.</li>
+<li><strong>MP4 failure:</strong> check for FFmpeg with <code>libx264</code>, even dimensions, and a supported camera and time span. If the clip exceeds the work limit, shorten it or reduce its resolution.</li>
+<li><strong>Diagnosing errors:</strong> check the exit status and stderr. Do not mistake an existing output file for a new result.</li>
+</ul>
+<p><a href="https://github.com/litaojin/bloodforge/blob/ee3339bbf9d968d6c1d0f07d24ce3767e474aea5/skills/bloodforge/SKILL.md">BloodForge agent skill</a> · <a href="https://github.com/litaojin/bloodforge/blob/ee3339bbf9d968d6c1d0f07d24ce3767e474aea5/docs/native-migration.md">Native support and limits</a></p>
+<footer><p>Repository access is still required for source, the agent skill, and binary downloads.</p></footer></main></body></html>

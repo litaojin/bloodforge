@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BloodForge 命令行手册</title><style>
+:root { color-scheme: light dark; font: 16px/1.65 system-ui, sans-serif; }
+body { margin: 0; }
+main { max-width: 58rem; margin: auto; padding: 2rem 1.25rem 4rem; overflow-wrap: break-word; }
+h1,h2 { line-height: 1.2; }
+h2 { margin-top: 2rem; }
+a { color: LinkText; text-underline-offset: .15em; }
+.table-scroll, pre { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th,td { text-align: left; vertical-align: top; border: 1px solid GrayText; padding: .5rem; }
+pre { padding: .8rem 1rem; border: 1px solid GrayText; border-radius: .4rem; }
+code { font-size: .9em; }
+</style></head><body><main><h1>BloodForge 命令行手册</h1>
+<p><strong>简体中文</strong> · <a href="cli.en.html">English</a> · <a href="https://github.com/litaojin/bloodforge/blob/ee3339bbf9d968d6c1d0f07d24ce3767e474aea5/README.zh-CN.md">项目首页</a> · <a href="https://github.com/litaojin/bloodforge/releases/tag/v0.5.0">发布包</a></p>
+<p>本手册适用于 <strong>v0.5.0 原生可执行文件</strong>。Linux x86-64 和 ARM64 已在 Ubuntu 24.04.4 上验收。从发布页下载符合架构的压缩包，用对应 SHA-256 文件校验后解压。下文的 <code>bloodforge</code> 指解出的程序（不在 <code>PATH</code> 时，用 <code>./bloodforge</code> 或绝对路径），不是源码目录里的同名脚本。</p>
+<p>原生命令不需要 Python、Blender 或 Blood；只有 MP4 编码需要 <code>PATH</code> 上带 <code>libx264</code> 的 FFmpeg。先创建输出目录，不要复用已有的输出文件名。</p>
+<h2>命令速查</h2>
+<div class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>要做什么</th>
+<th>命令</th>
+<th>输出</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>检查场景</td>
+<td><code>bloodforge stage inspect INPUT [--time SECONDS]</code></td>
+<td>JSON 写到标准输出</td>
+</tr>
+<tr>
+<td>白模或彩色预览</td>
+<td><code>bloodforge stage snapshot SCENE.blend --clay -o OUT.png</code></td>
+<td>PNG；将 <code>--clay</code> 换为 <code>--color</code> 可选无光照彩色</td>
+</tr>
+<tr>
+<td>单帧离线路径追踪</td>
+<td><code>bloodforge stage beauty SCENE.blend -o OUT.png</code></td>
+<td>PNG</td>
+</tr>
+<tr>
+<td>白模或彩色相机视频</td>
+<td><code>bloodforge stage video ANIMATED.blend --color -o OUT.mp4</code></td>
+<td>H.264 MP4；也可用 <code>--clay</code></td>
+</tr>
+<tr>
+<td>导出 GLB</td>
+<td><code>bloodforge stage export PROJECT.bfs.json -o OUT.glb</code></td>
+<td>GLB</td>
+</tr>
+<tr>
+<td>运行参数化网格脚本</td>
+<td><code>bloodforge INPUT.bf</code></td>
+<td>网格 JSON 写到标准输出</td>
+</tr>
+</tbody>
+</table></div>
+<h2>Blender 场景：检查、单帧与视频</h2>
+<pre><code class="language-sh">bloodforge stage inspect 'Scene.blend' &gt; 'scene.json'
+bloodforge stage snapshot 'Scene.blend' --clay --width 640 -o 'clay.png'
+bloodforge stage snapshot 'Scene.blend' --color --width 640 -o 'color.png'
+bloodforge stage beauty 'Scene.blend' --width 640 --spp 24 --depth 4 -o 'beauty.png'
+bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
+</code></pre>
+<ul>
+<li><strong>检查</strong>支持 <code>.blend</code>、<code>.bfs.json</code>、<code>.glb</code>。<code>.blend</code> 报告已保存的场景、相机、帧范围与对象清单；不是任意时间点的动画求值。<code>--time</code> 用于 <code>.bfs.json</code> 或 GLB 的受支持时间采样。</li>
+<li><strong>单帧</strong>用保存时的当前帧。<code>--width W</code>、<code>--height H</code> 可指定尺寸，只填一项时按保存的画幅计算另一项；<code>--camera NAME</code> 可选其他已保存的透视相机。<code>--clay</code> 用于检查几何与构图，<code>--color</code> 显示支持的无光照底色与内嵌贴图。两种模式只选一种。</li>
+<li><strong>Beauty</strong> 支持 <code>--spp N</code>（每像素采样数）、<code>--depth N</code>（路径深度）、<code>--threads N</code>（1–64，默认自动）、<code>--exposure STOPS</code>。渲染使用 BloodForge 的近似材质和灯光，不保证与 Cycles 一致。<code>--look</code>、<code>--denoise</code> 和 beauty 视频不属于本原生发布包。</li>
+<li><strong>视频</strong>用保存的活动透视相机，不传 <code>--camera</code>。默认从场景起始帧渲染到结束帧，按保存的整数帧率输出。<code>--time SECONDS</code> 和 <code>--end SECONDS</code> 均相对于起始帧；起点必须对齐整帧，结束时间不含该时刻，宽高必须为偶数。只支持静态场景里单台相机直接设置的位置与 XYZ 欧拉旋转整帧关键帧，插值为常量或线性；不支持切镜、贝塞尔、驱动器、NLA 或镜头参数动画。</li>
+</ul>
+<p><code>.blend</code> 支持范围是 Blender 5.2 小端 64 位的原始或 Zstandard 文件，只读打开，不需要转 GLB 或提供 <code>look.json</code>。不会执行修改器、任意节点图或通用 Blender 动画。</p>
+<h2>BloodForge 工程和 GLB</h2>
+<p>从仓库根目录运行以下例子；<code>out/</code> 中请使用未占用的文件名。<code>.bfs.json</code> 并非单文件场景，需保留工程引用的资产。</p>
+<pre><code class="language-sh">mkdir -p out
+bloodforge examples/beacon.bf &gt; out/beacon.json
+bloodforge stage inspect examples/room/room.bfs.json --time 1.5
+bloodforge stage snapshot examples/room/room.bfs.json --clay --camera Wide -o out/room.png
+bloodforge stage video examples/room/room.bfs.json --clay --camera Follow --end 0.5 -o out/follow.mp4
+bloodforge stage export examples/room/room.bfs.json -o out/room.glb
+bloodforge stage inspect out/room.glb --time 1.5
+</code></pre>
+<p>原生 <code>.bfs.json</code> 预览用 <code>--clay</code> 并指定 <code>--camera</code>。发布包支持 GLB 检查和 <code>.bfs.json</code> → GLB 导出；GLB 预览等过渡流程见 <a href="https://github.com/litaojin/bloodforge/blob/ee3339bbf9d968d6c1d0f07d24ce3767e474aea5/stage/README.md">Stage 指南</a>。</p>
+<h2>常见问题</h2>
+<ul>
+<li><strong>找不到命令</strong>：检查架构和安装路径，或用解压后的程序绝对路径运行；不要误用源码启动脚本。</li>
+<li><strong>不支持选项</strong>：原生渲染示例使用 <code>--width 640</code> 这种分开的写法，不用 <code>--width=640</code>。预览明确指定 <code>--clay</code> 或 <code>--color</code>。</li>
+<li><strong>MP4 失败</strong>：确认 FFmpeg 有 <code>libx264</code>、画面宽高为偶数，并检查相机和帧范围。若提示超出工作量限制，缩短片段或降低分辨率。</li>
+<li><strong>排查失败</strong>：检查退出状态和标准错误。不要把已有输出文件当成本次产物。</li>
+</ul>
+<p><a href="https://github.com/litaojin/bloodforge/blob/ee3339bbf9d968d6c1d0f07d24ce3767e474aea5/skills/bloodforge/SKILL.md">BloodForge Agent 技能</a> · <a href="https://github.com/litaojin/bloodforge/blob/ee3339bbf9d968d6c1d0f07d24ce3767e474aea5/docs/native-migration.md">原生能力与限制</a></p>
+<footer><p>源码、Skill 与二进制下载仍需要仓库访问权限。</p></footer></main></body></html>
