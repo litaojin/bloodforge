@@ -1,0 +1,337 @@
+namespace bloodforge
+
+priv struct Mesh {
+    name: str
+    vertices: Vec<[f64; 3]>
+    faces: Vec<[u64; 3]>
+    color: [f64; 3] = [0.8, 0.8, 0.8]
+    translation: [f64; 3] = [0.0, 0.0, 0.0]
+    rotation: [f64; 3] = [0.0, 0.0, 0.0]
+    scaling: [f64; 3] = [1.0, 1.0, 1.0]
+}
+
+priv struct Scene {
+    objects: Vec<Mesh>
+}
+
+priv fn write_xyz(mut w: std.json.Writer, xyz: [f64; 3]) {
+    w.begin_array()
+    for v in xyz { w.f64(v) }
+    w.end_array()
+}
+
+priv struct Basis {
+    x: [f64; 3]
+    y: [f64; 3]
+    z: [f64; 3]
+}
+
+// Build the columns of Rz * Ry * Rx, with local-axis scaling baked in.
+priv fn basis(obj: Mesh) -> Basis {
+    let (sx, cx) = std.f64.sin_cos(obj.rotation[0] * (PI / 180.0))
+    let (sy, cy) = std.f64.sin_cos(obj.rotation[1] * (PI / 180.0))
+    let (sz, cz) = std.f64.sin_cos(obj.rotation[2] * (PI / 180.0))
+    let a = obj.scaling[0]
+    let b = obj.scaling[1]
+    let c = obj.scaling[2]
+    Basis {
+        x: [a * cz * cy, a * sz * cy, -a * sy],
+        y: [b * (cz * sy * sx - sz * cx), b * (sz * sy * sx + cz * cx), b * cy * sx],
+        z: [c * (cz * sy * cx + sz * sx), c * (sz * sy * cx - cz * sx), c * cy * cx],
+    }
+}
+
+priv fn world(m: Basis, translation: [f64; 3], vertex: [f64; 3]) -> [f64; 3] {
+    let result: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3 {
+        result[i] = m.x[i] * vertex[0] + m.y[i] * vertex[1] + m.z[i] * vertex[2] + translation[i]
+    }
+    result
+}
+
+priv fn encode(scene: Scene) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("objects")
+    w.begin_array()
+    for obj in scene.objects {
+        w.begin_object()
+        w.field_str("name", obj.name)
+        w.key("vertices")
+        w.begin_array()
+        let m = basis(obj)
+        for v in obj.vertices { write_xyz(mut w, world(m, obj.translation, v)) }
+        w.end_array()
+        w.key("faces")
+        w.begin_array()
+        for face in obj.faces {
+            w.begin_array()
+            for i in face { w.u64(i) }
+            w.end_array()
+        }
+        w.end_array()
+        w.key("color")
+        write_xyz(mut w, obj.color)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn box_mesh(name: str, size: [f64; 3]) -> Mesh {
+    let x = size[0] * 0.5
+    let y = size[1] * 0.5
+    let z = size[2] * 0.5
+    Mesh {
+        name: name.clone(),
+        vertices: [[-x, -y, -z], [x, -y, -z], [x, y, -z], [-x, y, -z],
+                   [-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z]],
+        faces: [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+                [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]],
+    }
+}
+
+priv const PI: f64 = 3.141592653589793
+
+priv fn add_ring(mut vertices: Vec<[f64; 3]>, radius: f64, z: f64, sides: u64) {
+    for i in 0..sides {
+        let angle = 2.0 * PI * i.to_f64() / sides.to_f64()
+        let (s, c) = std.f64.sin_cos(angle)
+        vertices.push([radius * c, radius * s, z])
+    }
+}
+
+// The lower and upper rings both run counterclockwise viewed from +Z.
+priv fn join_rings(mut faces: Vec<[u64; 3]>, lower: u64, upper: u64, sides: u64) {
+    for i in 0..sides {
+        let j = (i + 1) % sides
+        faces.push([lower + i, lower + j, upper + j])
+        faces.push([lower + i, upper + j, upper + i])
+    }
+}
+
+priv fn cylinder_mesh(name: str, radius: f64, height: f64, sides: u64) -> Mesh {
+    let half = height * 0.5
+    let vertices: Vec<[f64; 3]> = []
+    add_ring(mut vertices, radius, -half, sides)
+    add_ring(mut vertices, radius, half, sides)
+    let bottom = vertices.len()
+    let top = bottom + 1
+    vertices.push([0.0, 0.0, -half])
+    vertices.push([0.0, 0.0, half])
+
+    let faces: Vec<[u64; 3]> = []
+    join_rings(mut faces, 0, sides, sides)
+    for i in 0..sides {
+        let j = (i + 1) % sides
+        faces.push([bottom, j, i])
+        faces.push([top, sides + i, sides + j])
+    }
+    Mesh { name: name.clone(), vertices: move vertices, faces: move faces }
+}
+
+priv fn sphere_mesh(name: str, radius: f64, sides: u64, rings: u64) -> Mesh {
+    let vertices: Vec<[f64; 3]> = []
+    for k in 1..rings {
+        let angle = PI * k.to_f64() / rings.to_f64()
+        let (s, c) = std.f64.sin_cos(angle)
+        add_ring(mut vertices, radius * s, -radius * c, sides)
+    }
+    let bottom = vertices.len()
+    let top = bottom + 1
+    vertices.push([0.0, 0.0, -radius])
+    vertices.push([0.0, 0.0, radius])
+
+    let faces: Vec<[u64; 3]> = []
+    for k in 0..(rings - 2) {
+        join_rings(mut faces, k * sides, (k + 1) * sides, sides)
+    }
+    let last = bottom - sides
+    for i in 0..sides {
+        let j = (i + 1) % sides
+        faces.push([bottom, j, i])
+        faces.push([top, last + i, last + j])
+    }
+    Mesh { name: name.clone(), vertices: move vertices, faces: move faces }
+}
+
+priv fn tokens(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let start: u64 = 0
+    let in_word = false
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c == ' ' || c == '\t' || c == '\r' || c == '#' {
+            if in_word {
+                let token = line[start..i]
+                words.push(token.clone())
+                in_word = false
+            }
+            if c == '#' { break }
+        } else if !in_word {
+            start = i
+            in_word = true
+        }
+    }
+    if in_word {
+        let token = line[start..line.len()]
+        words.push(token.clone())
+    }
+    words
+}
+
+priv struct ScriptError {
+    line: u64
+    reason: str
+}
+
+priv const MIN_LENGTH: f64 = 0.0001
+priv const MAX_LENGTH: f64 = 10000.0
+priv const MIN_SCALE: f64 = 0.01
+priv const MAX_SCALE: f64 = 100.0
+priv const MAX_ROTATION: f64 = 360000.0
+priv const MAX_SEGMENTS: u64 = 256
+
+priv fn number(word: str, field: str, line: u64, min: f64, max: f64) -> f64 fails { ScriptError } {
+    let value = std.num.parse_f64(word) catch {
+        std.Malformed { .. } => fail ScriptError { line, reason: "invalid $field: expected a number" }
+    }
+    if !std.f64.is_finite(value) || value < min || value > max {
+        fail ScriptError { line, reason: "$field must be finite and in [$min, $max]" }
+    }
+    value
+}
+
+priv fn count(word: str, field: str, line: u64, min: u64, max: u64) -> u64 fails { ScriptError } {
+    let value = std.num.parse_u64(word) catch {
+        std.Malformed { .. } => fail ScriptError { line, reason: "invalid $field: expected an integer" }
+        std.Overflow { .. } => fail ScriptError { line, reason: "$field must be in $min..$max" }
+    }
+    if value < min || value > max {
+        fail ScriptError { line, reason: "$field must be in $min..$max" }
+    }
+    value
+}
+
+priv fn xyz(args: Vec<str>, field: str, line: u64, min: f64, max: f64) -> [f64; 3] fails { ScriptError } {
+    [number(args[2], field, line, min, max)?,
+     number(args[3], field, line, min, max)?,
+     number(args[4], field, line, min, max)?]
+}
+
+priv fn letter(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    let first = name.byte(0)
+    if !letter(first) && first != '_' { return false }
+    for i in 1..name.len() {
+        let c = name.byte(i)
+        if !letter(c) && !(c >= '0' && c <= '9') && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+priv fn signature(cmd: str) -> str {
+    match cmd {
+        "box" => "box NAME XSIZE YSIZE ZSIZE",
+        "cylinder" => "cylinder NAME RADIUS HEIGHT SIDES",
+        "sphere" => "sphere NAME RADIUS SIDES RINGS",
+        "move" => "move NAME X Y Z",
+        "rotate" => "rotate NAME X Y Z",
+        "scale" => "scale NAME X Y Z",
+        "color" => "color NAME R G B",
+        _ => "",
+    }
+}
+
+priv fn primitive(cmd: str, name: str, args: Vec<str>, line: u64) -> Mesh fails { ScriptError } {
+    if cmd == "box" {
+        return box_mesh(name, xyz(args, "box dimension", line, MIN_LENGTH, MAX_LENGTH)?)
+    }
+    let radius = number(args[2], "radius", line, MIN_LENGTH, MAX_LENGTH)?
+    if cmd == "cylinder" {
+        let height = number(args[3], "height", line, MIN_LENGTH, MAX_LENGTH)?
+        let sides = count(args[4], "sides", line, 3, MAX_SEGMENTS)?
+        return cylinder_mesh(name, radius, height, sides)
+    }
+    let sides = count(args[3], "sides", line, 3, MAX_SEGMENTS)?
+    let rings = count(args[4], "rings", line, 2, MAX_SEGMENTS)?
+    sphere_mesh(name, radius, sides, rings)
+}
+
+priv fn parse(source: str) -> Scene fails { ScriptError } {
+    let objects: Vec<Mesh> = []
+    let indices: Map<str, u64> = Map.new()
+    let line: u64 = 0
+    for raw in source.lines() {
+        line += 1
+        let args = tokens(raw)
+        if args.is_empty() { continue }
+        let cmd = args[0]
+        let usage = signature(cmd)
+        if usage.is_empty() { fail ScriptError { line, reason: "unknown command: $cmd" } }
+        if args.len() != 5 { fail ScriptError { line, reason: "expected $usage" } }
+        let name = args[1]
+        if !valid_name(name) { fail ScriptError { line, reason: "invalid name: expected [A-Za-z_][A-Za-z0-9_-]*" } }
+        let index = indices.lookup(name)
+        if cmd == "box" || cmd == "sphere" || cmd == "cylinder" {
+            if index.is_some() { fail ScriptError { line, reason: "duplicate object: $name" } }
+            let obj = primitive(cmd, name, args, line)?
+            indices.insert(name.clone(), objects.len())
+            objects.push(move obj)
+            continue
+        }
+        let .Some(i) = index else { fail ScriptError { line, reason: "unknown object: $name" } }
+        if cmd == "move" {
+            objects[i].translation = xyz(args, cmd, line, -MAX_LENGTH, MAX_LENGTH)?
+        } else if cmd == "rotate" {
+            objects[i].rotation = xyz(args, cmd, line, -MAX_ROTATION, MAX_ROTATION)?
+        } else if cmd == "scale" {
+            objects[i].scaling = xyz(args, cmd, line, MIN_SCALE, MAX_SCALE)?
+        } else {
+            objects[i].color = xyz(args, cmd, line, 0.0, 1.0)?
+        }
+    }
+    Scene { objects: move objects }
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let argv = std.os.args()
+    if argv.len() != 1 {
+        std.sys.Stdio.eprintln("usage: bloodforge-core INPUT.bf")
+        return 2
+    }
+    let path = argv[0]
+    let source = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("$path: unable to read input")
+            return 1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("$path: input is not valid UTF-8")
+            return 1
+        }
+    }
+    let scene = parse(source) catch {
+        ScriptError { line, reason } => {
+            std.sys.Stdio.eprintln("$path: line $line: $reason")
+            return 1
+        }
+    }
+    let output = encode(scene)
+    std.sys.Stdio.write_out(output) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodforge-core: unable to write stdout")
+            return 1
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run() }
+}

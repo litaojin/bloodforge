@@ -1,0 +1,3 @@
+# Optional headless EGL rasterizer for the Autumn comparison example.
+moderngl==5.12.0
+glcontext==3.0.0

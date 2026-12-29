@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "materials": {
+    "Oak": {
+      "wood": {"light": [0.39, 0.19, 0.075], "dark": [0.125, 0.046, 0.018], "scale": 2.0},
+      "roughness": 0.36
+    },
+    "Chart": {"emissive": [0.08, 0.035, 0.01], "emissive_strength": 0.3}
+  },
+  "lights": [
+    {
+      "name": "Softbox",
+      "translation": [0, 0, 3.9],
+      "rotation": [0, 0, 0, 1],
+      "light": {"type": "area", "size": [3.0, 1.65], "color": [1, 0.82, 0.62], "intensity": 4.0}
+    }
+  ],
+  "world": {"ambient": [0.14, 0.18, 0.24]}
+}

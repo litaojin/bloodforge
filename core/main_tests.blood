@@ -1,0 +1,16 @@
+namespace bloodforge
+
+test "scene serialization for comments only" {
+    let scene = parse("# comment\n\t\n")?
+    assert encode(scene) == "{\"objects\":[]}"
+}
+
+test "scene reports the physical line of a duplicate name" {
+    let result = try parse("box A 1 2 3\n\n# comment\nsphere A 1 8 4")
+    let .Err(problem) = result else {
+        assert false
+        return
+    }
+    assert problem.line == 4
+    assert problem.reason == "duplicate object: A"
+}

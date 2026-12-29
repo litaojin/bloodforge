@@ -1,0 +1,15 @@
+/.venv/
+/.stage-venv/
+/.native-venv/
+/bin/
+/out/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.env
+.env.*
+*.blend
+*.blend1
+*.mp4
+*.tar.gz

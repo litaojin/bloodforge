@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "geometry": "room.bf",
+  "fps": 24,
+  "duration": 3,
+  "textures": {"Grid": "grid.png"},
+  "materials": {
+    "FloorTiles": {"base_color": [0.82, 0.89, 0.94, 1], "texture": "Grid"},
+    "Wall": {"base_color": [0.18, 0.31, 0.36, 1]},
+    "Oak": {"base_color": [0.44, 0.21, 0.095, 1]},
+    "Steel": {"base_color": [0.08, 0.13, 0.15, 1]},
+    "Blue": {"base_color": [0.08, 0.39, 0.54, 1]},
+    "Amber": {"base_color": [0.94, 0.29, 0.08, 1]},
+    "Chart": {"base_color": [0.95, 0.87, 0.66, 1], "texture": "Grid"}
+  },
+  "nodes": [
+    {"name": "Floor", "material": "FloorTiles", "uv_axes": "xy"},
+    {"name": "BackWall", "material": "Wall"},
+    {"name": "RightWall", "material": "Wall"},
+    {"name": "DoorLeft", "material": "Blue"},
+    {"name": "DoorRight", "material": "Blue"},
+    {"name": "DoorHeader", "material": "Blue"},
+    {"name": "TableTop", "material": "Oak", "uv_axes": "xy"},
+    {"name": "LegA", "material": "Steel"}, {"name": "LegB", "material": "Steel"},
+    {"name": "LegC", "material": "Steel"}, {"name": "LegD", "material": "Steel"},
+    {"name": "SetPlan", "material": "Chart", "uv_axes": "xy"},
+    {"name": "BackPanel", "material": "Chart", "uv_axes": "xz"},
+    {"name": "Walker", "translation": [-2.8, 0.9, 0]},
+    {"name": "ActorTorso", "parent": "Walker", "material": "Amber"},
+    {"name": "ActorHead", "parent": "Walker", "material": "Amber"},
+    {"name": "ActorLeft", "parent": "Walker", "material": "Amber"},
+    {"name": "ActorRight", "parent": "Walker", "material": "Amber"},
+    {"name": "Wide", "translation": [3.0, -7.6, 4.7], "look_at": [-0.1, 0.25, 0.94], "camera": {"yfov_degrees": 47}},
+    {"name": "Follow", "translation": [-3.0, -3.5, 2.3], "look_at": [-1.2, 0.3, 0.98], "camera": {"yfov_degrees": 52}},
+    {"name": "Key", "translation": [-1.8, -2.0, 4.1], "light": {"type": "point", "intensity": 37, "color": [1, 0.91, 0.80], "range": 10}},
+    {"name": "Fill", "translation": [2.4, -0.5, 3.5], "look_at": [0, 0.5, 0], "light": {"type": "directional", "intensity": 1.1, "color": [0.80, 0.91, 1]}}
+  ],
+  "tracks": [
+    {"node": "Walker", "path": "translation", "times": [0, 0.55, 1.5, 2.65, 3], "values": [[-2.8, 0.9, 0], [-2.8, 0.02, 0], [-0.6, 0, 0], [1.0, -0.11, 0], [1.0, -0.11, 0]]},
+    {"node": "Follow", "path": "translation", "times": [0, 0.55, 1.5, 2.65, 3], "values": [[-3.0, -3.5, 2.3], [-3.0, -3.65, 2.3], [-1.0, -3.6, 2.3], [0.55, -3.55, 2.3], [0.55, -3.55, 2.3]]},
+    {"node": "ActorLeft", "path": "translation", "times": [0, 0.55, 0.78, 1.01, 1.24, 1.47, 1.70, 1.93, 2.16, 2.39, 2.65, 3], "values": [[0,0,0], [-0.12,0,0], [0.11,0,0.10], [0.26,0,0], [-0.26,0,0], [0.11,0,0.10], [0.26,0,0], [-0.26,0,0], [0.11,0,0.10], [0.25,0,0], [0,0,0], [0,0,0]]},
+    {"node": "ActorRight", "path": "translation", "times": [0, 0.55, 0.78, 1.01, 1.24, 1.47, 1.70, 1.93, 2.16, 2.39, 2.65, 3], "values": [[0,0,0], [0.12,0,0], [0,0,0], [-0.26,0,0], [0.25,0,0], [0,0,0], [-0.26,0,0], [0.25,0,0], [0,0,0], [-0.25,0,0], [0,0,0], [0,0,0]]}
+  ]
+}
