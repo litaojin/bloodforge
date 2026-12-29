@@ -1,0 +1,172 @@
+namespace bloodforge
+
+priv struct StageTransform {
+    translation: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    rotation: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+    scale: [f64; 4] = [1.0, 1.0, 1.0, 0.0]
+}
+
+// Affine rows; the implicit final row is [0, 0, 0, 1].
+priv struct StageMatrix { rows: [[f64; 4]; 3] }
+
+priv fn normalize(vector: [f64; 4]) -> [f64; 4] fails { StageError } {
+    let largest: f64 = 0.0
+    for value in vector {
+        largest = std.num.max(largest, std.f64.abs(value))
+    }
+    if largest == 0.0 || !std.f64.is_finite(largest) {
+        fail StageError { reason: "cannot normalize a zero or non-finite vector" }
+    }
+    let scaled = vector
+    let sum: f64 = 0.0
+    for i in 0..4 {
+        scaled[i] /= largest
+        sum += scaled[i] * scaled[i]
+    }
+    let length = std.f64.sqrt(sum)
+    if !std.f64.is_finite(length * largest) {
+        fail StageError { reason: "cannot normalize a non-finite vector length" }
+    }
+    for i in 0..4 { scaled[i] /= length }
+    scaled
+}
+
+priv fn cross(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0], 0.0]
+}
+
+priv fn look_rotation(position: [f64; 4], target: [f64; 4]) -> [f64; 4] fails { StageError } {
+    let z = normalize([position[0]-target[0], position[1]-target[1], position[2]-target[2], 0.0])?
+    let up: [f64; 4] = if std.f64.abs(z[2]) < 0.999999 { [0.0, 0.0, 1.0, 0.0] } else { [0.0, 1.0, 0.0, 0.0] }
+    let x = normalize(cross(up, z))?
+    let y = cross(z, x)
+    let m: [[f64; 3]; 3] = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]]
+    let trace = m[0][0] + m[1][1] + m[2][2]
+    if trace > 0.0 {
+        let s = std.f64.sqrt(trace + 1.0) * 2.0
+        return normalize([(m[2][1]-m[1][2])/s, (m[0][2]-m[2][0])/s, (m[1][0]-m[0][1])/s, s/4.0])?
+    }
+    let i: u64 = 0
+    for axis in 1..3 { if m[axis][axis] > m[i][i] { i = axis } }
+    let j = (i + 1) % 3
+    let k = (i + 2) % 3
+    let s = std.f64.sqrt(1.0 + m[i][i] - m[j][j] - m[k][k]) * 2.0
+    let q: [f64; 4] = [0.0, 0.0, 0.0, (m[k][j] - m[j][k])/s]
+    q[i] = s/4.0
+    q[j] = (m[j][i]+m[i][j])/s
+    q[k] = (m[k][i]+m[i][k])/s
+    normalize(q)?
+}
+
+priv fn local_matrix(t: StageTransform) -> StageMatrix fails { StageError } {
+    let q = normalize(t.rotation)?
+    let x = q[0]
+    let y = q[1]
+    let z = q[2]
+    let w = q[3]
+    let rows: [[f64; 4]; 3] = [
+        [1.0-2.0*(y*y+z*z), 2.0*(x*y-z*w), 2.0*(x*z+y*w), t.translation[0]],
+        [2.0*(x*y+z*w), 1.0-2.0*(x*x+z*z), 2.0*(y*z-x*w), t.translation[1]],
+        [2.0*(x*z-y*w), 2.0*(y*z+x*w), 1.0-2.0*(x*x+y*y), t.translation[2]],
+    ]
+    for i in 0..3 {
+        for j in 0..3 { rows[i][j] *= t.scale[j] }
+    }
+    StageMatrix { rows }
+}
+
+priv fn compose(parent: StageMatrix, child: StageMatrix) -> StageMatrix {
+    let rows = child.rows
+    for i in 0..3 {
+        for j in 0..4 {
+            rows[i][j] = parent.rows[i][0]*child.rows[0][j] +
+                         parent.rows[i][1]*child.rows[1][j] +
+                         parent.rows[i][2]*child.rows[2][j]
+        }
+        rows[i][3] += parent.rows[i][3]
+    }
+    StageMatrix { rows }
+}
+
+priv fn mix(a: [f64; 4], b: [f64; 4], left: f64, right: f64) -> [f64; 4] {
+    let result = a
+    for i in 0..4 { result[i] = left*a[i] + right*b[i] }
+    result
+}
+
+priv fn slerp(a: [f64; 4], b: [f64; 4], weight: f64) -> [f64; 4] fails { StageError } {
+    let right = b
+    let dot: f64 = 0.0
+    for i in 0..4 { dot += a[i]*b[i] }
+    if dot < 0.0 {
+        dot = -dot
+        for i in 0..4 { right[i] = -right[i] }
+    }
+    if dot > 0.9995 { return normalize(mix(a, right, 1.0-weight, weight))? }
+    let angle = std.f64.acos(dot)
+    let sine = std.f64.sin(angle)
+    normalize(mix(a, right, std.f64.sin((1.0-weight)*angle)/sine, std.f64.sin(weight*angle)/sine))?
+}
+
+priv fn positive_scale(v: [f64; 4], label: str) fails { StageError } {
+    if v[0] <= 0.0 || v[1] <= 0.0 || v[2] <= 0.0 { fail StageError { reason: "$label: scale must be positive" } }
+}
+
+priv fn node_transform(row: std.json.DocNode, name: str) -> StageTransform fails { StageError } {
+    let transform = StageTransform {}
+    if row.get("translation") is .Some(value) { transform.translation = vector(value, 3, "$name.translation")? }
+    if row.get("rotation") is .Some(value) { transform.rotation = normalize(vector(value, 4, "$name.rotation")?)? }
+    if row.get("scale") is .Some(value) {
+        transform.scale = vector(value, 3, "$name.scale")?
+        positive_scale(transform.scale, name)?
+    }
+    if row.get("look_at") is .Some(value) {
+        if row.get("rotation").is_some() { fail StageError { reason: "$name: look_at and rotation are mutually exclusive" } }
+        transform.rotation = look_rotation(transform.translation, vector(value, 3, "$name.look_at")?)?
+    }
+    transform
+}
+
+// Validate every key, but retain only the two keys bracketing the requested time.
+priv fn sample_track(row: std.json.DocNode, path: str, label: str, duration: f64, time: f64) -> [f64; 4]
+    fails { StageError } {
+    let interpolation = if row.get("interpolation").is_some() { required_string(row, "interpolation", label)? } else { "LINEAR" }
+    if interpolation != "LINEAR" && interpolation != "STEP" {
+        fail StageError { reason: "$label: interpolation must be LINEAR or STEP" }
+    }
+    let .Some(times) = row.get("times") else { fail StageError { reason: "$label: missing times" } }
+    let .Some(values) = row.get("values") else { fail StageError { reason: "$label: missing values" } }
+    if !times.is_array() || !values.is_array() || times.len() == 0 || times.len() != values.len() {
+        fail StageError { reason: "$label: expected matching nonempty key arrays" }
+    }
+    let size: u64 = if path == "rotation" { 4 } else { 3 }
+    let ti = times.elems()
+    let vi = values.elems()
+    let previous: f64 = -1.0
+    let left_at: f64 = -1.0
+    let right_at: f64 = -1.0
+    let left: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let right = left
+    while ti.next(times) is .Some(raw_at) {
+        let at = finite_number(raw_at, label)?
+        if at < 0.0 || at > duration || at <= previous {
+            fail StageError { reason: "$label: key times must strictly increase within the duration" }
+        }
+        let .Some(raw_value) = vi.next(values) else { fail StageError { reason: "$label: missing key value" } }
+        let value = vector(raw_value, size, label)?
+        if path == "rotation" { value = normalize(value)? }
+        if path == "scale" { positive_scale(value, label)? }
+        if at <= time || previous < 0.0 {
+            left = value
+            left_at = at
+        } else if right_at < 0.0 {
+            right = value
+            right_at = at
+        }
+        previous = at
+    }
+    if time <= left_at || right_at < 0.0 || interpolation == "STEP" { return left }
+    let weight = (time-left_at)/(right_at-left_at)
+    if path == "rotation" { return slerp(left, right, weight)? }
+    mix(left, right, 1.0-weight, weight)
+}

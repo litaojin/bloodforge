@@ -7,7 +7,7 @@ all: core
 
 core:
 	mkdir -p bin
-	cd core && $(BLOOD) build -o "$(CURDIR)/bin/bloodforge-core"
+	cd core && $(BLOOD) build -o "$(CURDIR)/bin/bloodforge"
 
 stage-setup:
 	test -x .stage-venv/bin/python || $(UV) venv --python 3.12 .stage-venv
@@ -32,5 +32,5 @@ native-test: core
 
 test: core
 	cd core && $(BLOOD) test
-	BLOODFORGE_CORE="$(CURDIR)/bin/bloodforge-core" $(PYTHON) -m unittest discover -s core/tests -v
+	BLOODFORGE_CORE="$(CURDIR)/bin/bloodforge" $(PYTHON) -m unittest discover -s core/tests -v
 	$(PYTHON) -m unittest discover -s tests -p 'test_cli.py' -v

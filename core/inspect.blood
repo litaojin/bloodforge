@@ -1,0 +1,300 @@
+namespace bloodforge
+
+priv struct StageError { reason: str }
+
+priv struct StageNode {
+    name: str
+    camera: bool = false
+    light: bool = false
+    parent: Option<str> = .None
+    transform: StageTransform = StageTransform {}
+}
+
+priv fn finite_number(value: std.json.DocNode, label: str) -> f64 fails { StageError } {
+    let .Some(number) = value.as_f64() else { fail StageError { reason: "$label: expected a finite number" } }
+    if !std.f64.is_finite(number) { fail StageError { reason: "$label: expected a finite number" } }
+    number
+}
+
+priv fn vector(value: std.json.DocNode, size: u64, label: str) -> [f64; 4] fails { StageError } {
+    if !value.is_array() || value.len() != size { fail StageError { reason: "$label: expected $size finite numbers" } }
+    let result: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..size {
+        let .Some(item) = value.at(i) else { fail StageError { reason: "$label: missing component" } }
+        result[i] = finite_number(item, label)?
+    }
+    result
+}
+
+priv fn required_string(row: std.json.DocNode, key: str, label: str) -> str fails { StageError } {
+    if row.get(key) is .Some(field) {
+        if field.as_str() is .Some(value) { return value }
+    }
+    fail StageError { reason: "$label: expected string $key" }
+}
+
+priv fn check_fields(row: std.json.DocNode, allowed: [str], label: str) fails { StageError } {
+    if !row.is_object() { fail StageError { reason: "$label: expected an object" } }
+    let fields = row.fields()
+    while fields.next(row) is .Some(field) {
+        let key = field.key_str()
+        let known = false
+        for name in allowed {
+            if key == name { known = true }
+        }
+        if !known { fail StageError { reason: "$label: unknown field $key" } }
+    }
+}
+
+priv fn safe_asset(base: str, relative: str) -> str needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError } {
+    if relative.is_empty() || relative.starts_with("/") || relative.contains("\\") || relative.contains(":") {
+        fail StageError { reason: "asset must be a relative path within the project directory: $relative" }
+    }
+    for i in 0..relative.len() {
+        if relative.byte(i) == 0 { fail StageError { reason: "asset path contains NUL" } }
+    }
+    for component in relative.split("/") {
+        if component == ".." { fail StageError { reason: "asset path cannot traverse parent directories: $relative" } }
+    }
+    let resolved = std.sys.Fs.resolve(std.path.join(base, relative))?
+    let prefix = if base.ends_with("/") { base.clone() } else { "$base/" }
+    if !resolved.starts_with(prefix) || std.sys.Fs.stat(resolved)?.kind != .File {
+        fail StageError { reason: "asset must be a file within the project directory: $relative" }
+    }
+    resolved
+}
+
+priv fn project_meshes(doc: std.json.DocNode, base: str) -> Scene needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed } {
+    if doc.get("geometry").is_none() { return Scene { objects: [] } }
+    let path = safe_asset(base, required_string(doc, "geometry", "project")?)?
+    if !path.ends_with(".bf") { fail StageError { reason: "geometry must reference a .bf script" } }
+    let source = std.sys.Fs.read_text(path)?
+    parse(source) catch {
+        ScriptError { line, reason } => fail StageError { reason: "$path: line $line: $reason" }
+    }
+}
+
+priv fn project_nodes(doc: std.json.DocNode, meshes: Scene, mut materials: Map<str, bool>) -> Vec<StageNode> fails { StageError } {
+    let result: Vec<StageNode> = []
+    let names: Set<str> = Set.new()
+    let geometry: Map<str, u64> = Map.new()
+    for i in 0..meshes.objects.len() { geometry.insert(meshes.objects[i].name.clone(), i) }
+    if doc.get("nodes") is .Some(rows) {
+        if !rows.is_array() { fail StageError { reason: "project nodes: expected an array" } }
+        let elems = rows.elems()
+        while elems.next(rows) is .Some(row) {
+            check_fields(row, ["name", "translation", "rotation", "scale", "parent", "look_at", "camera", "light", "uv_axes", "material"], "node")?
+            let name = required_string(row, "name", "node")?
+            if name.is_empty() || !names.insert(name.clone()) {
+                fail StageError { reason: "node names must be nonempty and unique: $name" }
+            }
+            if row.get("camera") is .Some(camera) { check_camera(camera, name)? }
+            if row.get("light") is .Some(light) { check_light(light, name)? }
+            check_mesh_binding(row, name, meshes, geometry, mut materials)?
+            let parent: Option<str> = if row.get("parent").is_some() {
+                .Some(required_string(row, "parent", name)?)
+            } else { .None }
+            result.push(StageNode {
+                name: name.clone(),
+                camera: row.get("camera").is_some(), light: row.get("light").is_some(),
+                parent: move parent, transform: node_transform(row, name)?,
+            })
+        }
+    }
+    for mesh in meshes.objects {
+        if names.insert(mesh.name.clone()) {
+            add_implicit_material(mesh.name, mut materials)?
+            result.push(StageNode { name: mesh.name.clone() })
+        }
+    }
+    result
+}
+
+priv fn animate(doc: std.json.DocNode, indices: Map<str, u64>, mut nodes: Vec<StageNode>, duration: f64, time: f64) -> u64
+    fails { StageError } {
+    let .Some(rows) = doc.get("tracks") else { return 0 }
+    if !rows.is_array() { fail StageError { reason: "project tracks: expected an array" } }
+    let seen: Set<u64> = Set.new()
+    let elems = rows.elems()
+    while elems.next(rows) is .Some(row) {
+        let name = required_string(row, "node", "track")?
+        let path = required_string(row, "path", "track")?
+        let label = "$name.$path"
+        let .Some(index) = indices.lookup(name) else { fail StageError { reason: "unknown track node: $name" } }
+        let channel: u64 = match path {
+            "translation" => 0,
+            "rotation" => 1,
+            "scale" => 2,
+            _ => fail StageError { reason: "invalid track path: $path" },
+        }
+        if !seen.insert(3*index+channel) { fail StageError { reason: "duplicate track: $label" } }
+        let value = sample_track(row, path, label, duration, time)?
+        if channel == 0 { nodes[index].transform.translation = value }
+        if channel == 1 { nodes[index].transform.rotation = value }
+        if channel == 2 { nodes[index].transform.scale = value }
+    }
+    rows.len()
+}
+
+priv struct StageWorld {
+    matrices: Vec<StageMatrix>
+    order: Vec<u64>
+}
+
+// Resolve iteratively so a deep, valid hierarchy does not use the call stack.
+// The output order matches the reference's parent-before-child DFS.
+priv fn world_matrices(nodes: Vec<StageNode>, indices: Map<str, u64>) -> StageWorld fails { StageError } {
+    let parent_indices: Vec<Option<u64>> = []
+    let matrices: Vec<StageMatrix> = []
+    for node in nodes {
+        if node.parent is .Some(parent) {
+            let .Some(index) = indices.lookup(parent) else { fail StageError { reason: "unknown parent: $parent" } }
+            parent_indices.push(.Some(index))
+        } else {
+            parent_indices.push(.None)
+        }
+        matrices.push(local_matrix(node.transform)?)
+    }
+    let state: Vec<u8> = Vec.filled(nodes.len(), 0)
+    let order: Vec<u64> = []
+    let chain: Vec<u64> = []
+    for initial in 0..nodes.len() {
+        let index = initial
+        while state[index] != 2 {
+            if state[index] == 1 {
+                let name = nodes[index].name
+                fail StageError { reason: "parent cycle at $name" }
+            }
+            state[index] = 1
+            chain.push(index)
+            let .Some(parent) = parent_indices[index] else { break }
+            index = parent
+        }
+        for reverse in 0..chain.len() {
+            let child = chain[chain.len() - 1 - reverse]
+            if parent_indices[child] is .Some(parent) {
+                let composed = compose(matrices[parent], matrices[child])
+                matrices[child] = composed
+            }
+            state[child] = 2
+            order.push(child)
+        }
+        chain.clear()
+    }
+    StageWorld { matrices: move matrices, order: move order }
+}
+
+priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source = std.sys.Fs.read_text(path)?
+    let parsed = std.json.Doc.parse(source)?
+    let doc = parsed.root()
+    check_fields(doc, ["version", "fps", "duration", "geometry", "nodes", "materials", "textures", "tracks"], "project")?
+    let .Some(version) = doc.get("version") else { fail StageError { reason: "expected project version 1" } }
+    if (version.as_f64() ?? 0.0) != 1.0 { fail StageError { reason: "expected project version 1" } }
+    let fps: u64 = 24
+    if doc.get("fps") is .Some(value) { fps = value.as_u64() ?? 0 }
+    let duration: f64 = 3.0
+    if doc.get("duration") is .Some(value) { duration = value.as_f64() ?? 0.0 }
+    if fps < 1 || fps > 60 || !(duration > 0.0 && duration <= 120.0) {
+        fail StageError { reason: "duration must be > 0 and <= 120 seconds and fps an integer from 1 to 60" }
+    }
+    if !std.f64.is_finite(time) || time < 0.0 || time > duration {
+        fail StageError { reason: "time must be finite and within the scene duration" }
+    }
+    let absolute = std.sys.Fs.resolve(path)?
+    let base = std.path.parent(absolute) catch { NotFound { .. } => "/" }
+    let textures = project_textures(doc, base)?
+    let materials = project_materials(doc, textures)?
+    let meshes = project_meshes(doc, base)?
+    let nodes = project_nodes(doc, meshes, mut materials)?
+    let indices: Map<str, u64> = Map.new()
+    for i in 0..nodes.len() { indices.insert(nodes[i].name.clone(), i) }
+    let tracks = animate(doc, indices, mut nodes, duration, time)?
+    let world = world_matrices(nodes, indices)?
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("axis_up", "Z")
+    w.field_str("unit", "m")
+    w.field_u64("fps", fps)
+    w.field_f64("duration", duration)
+    w.field_f64("time", time)
+    w.field_u64("nodes", nodes.len())
+    w.field_u64("meshes", meshes.objects.len())
+    w.key("cameras")
+    w.begin_array()
+    for node in nodes { if node.camera { w.str(node.name) } }
+    w.end_array()
+    w.key("lights")
+    w.begin_array()
+    for node in nodes { if node.light { w.str(node.name) } }
+    w.end_array()
+    w.key("textures")
+    w.begin_array()
+    for texture in textures { w.str(texture) }
+    w.end_array()
+    w.field_u64("tracks", tracks)
+    w.key("positions")
+    w.begin_object()
+    for index in world.order {
+        let rows = world.matrices[index].rows
+        let position: [f64; 3] = [rows[0][3], rows[1][3], rows[2][3]]
+        for axis in position {
+            if !std.f64.is_finite(axis) { fail StageError { reason: "non-finite world position" } }
+        }
+        w.key(nodes[index].name)
+        write_xyz(mut w, position)
+    }
+    w.end_object()
+    w.end_object()
+    w.newline()
+    std.json.Writer.finish(move w)
+}
+
+priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if argv.len() != 3 && (argv.len() != 5 || argv[3] != "--time") {
+        std.sys.Stdio.eprintln("usage: bloodforge stage inspect SCENE.bfs.json [--time SECONDS]")
+        return 2
+    }
+    let path = argv[2]
+    if !std.text.lower(path).ends_with(".bfs.json") {
+        std.sys.Stdio.eprintln("bloodforge stage: input must be a .bfs.json scene project")
+        return 1
+    }
+    let time: f64 = 0.0
+    if argv.len() == 5 {
+        time = std.num.parse_f64(argv[4]) catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("bloodforge stage: invalid time")
+                return 2
+            }
+        }
+    }
+    let output = inspect_project(path, time) catch {
+        StageError { reason } => {
+            std.sys.Stdio.eprintln("bloodforge stage: $reason")
+            return 1
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: unable to read project or asset: $path")
+            return 1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: input is not valid UTF-8: $path")
+            return 1
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: invalid JSON: $path")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(output) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: unable to write stdout")
+            return 1
+        }
+    }
+    0
+}

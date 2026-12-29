@@ -1,0 +1,156 @@
+namespace bloodforge
+
+priv fn number_or(row: std.json.DocNode, key: str, fallback: f64, label: str) -> f64 fails { StageError } {
+    if row.get(key) is .Some(field) { return finite_number(field, "$label.$key")? }
+    fallback
+}
+
+priv fn optional_string(row: std.json.DocNode, key: str, label: str) -> Option<str> fails { StageError } {
+    if row.get(key) is .Some(field) {
+        if !field.is_null() { return .Some(required_string(row, key, label)?) }
+    }
+    .None
+}
+
+priv fn check_camera(row: std.json.DocNode, name: str) fails { StageError } {
+    check_fields(row, ["yfov_degrees", "znear", "zfar"], "camera $name")?
+    let yfov = number_or(row, "yfov_degrees", 48.0, name)?
+    let near = number_or(row, "znear", 0.05, name)?
+    let far = number_or(row, "zfar", 100.0, name)?
+    if yfov <= 0.0 || yfov >= 180.0 || near <= 0.0 || near >= far {
+        fail StageError { reason: "$name: invalid camera parameters" }
+    }
+}
+
+priv fn check_light(row: std.json.DocNode, name: str) fails { StageError } {
+    check_fields(row, ["type", "color", "intensity", "range", "inner", "outer"], "light $name")?
+    let kind = required_string(row, "type", name)?
+    if kind != "point" && kind != "spot" && kind != "directional" {
+        fail StageError { reason: "$name: invalid light type" }
+    }
+    if number_or(row, "intensity", 1.0, name)? < 0.0 { fail StageError { reason: "$name: invalid light intensity" } }
+    if row.get("color") is .Some(value) {
+        for c in vector(value, 3, "$name.color")? {
+            if c < 0.0 || c > 1.0 { fail StageError { reason: "$name: light color must be in [0, 1]" } }
+        }
+    }
+    if row.get("range") is .Some(value) {
+        if finite_number(value, "$name.range")? <= 0.0 || kind == "directional" {
+            fail StageError { reason: "$name: invalid light range" }
+        }
+    }
+    if kind == "spot" {
+        let inner = number_or(row, "inner", 0.0, name)?
+        let outer = number_or(row, "outer", std.f64.PI/4.0, name)?
+        if inner < 0.0 || inner >= outer || outer > std.f64.PI/2.0 {
+            fail StageError { reason: "$name: invalid spot light angles" }
+        }
+    }
+}
+
+priv fn project_textures(doc: std.json.DocNode, base: str) -> Vec<str> needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError } {
+    let result: Vec<str> = []
+    let .Some(rows) = doc.get("textures") else { return result }
+    if !rows.is_object() { fail StageError { reason: "project textures: expected an object" } }
+    let fields = rows.fields()
+    let seen: Set<str> = Set.new()
+    while fields.next(rows) is .Some(field) {
+        let name = field.key_str()
+        if !seen.insert(name.clone()) { continue }
+        let relative = required_string(rows, name, "texture $name")?
+        let file = safe_asset(base, relative)?
+        let lower = std.text.lower(file)
+        if !lower.ends_with(".jpg") && !lower.ends_with(".jpeg") && !lower.ends_with(".png") {
+            fail StageError { reason: "$name: supported textures are PNG/JPEG up to 32 MiB" }
+        }
+        let fd = std.sys.Fs.open(file, .ReadNonBlockNoFollow)?
+        let stat = std.sys.Fs.stat_fd(fd) catch {
+            err => {
+                std.sys.Fs.close(move fd) ?? ()
+                fail err
+            }
+        }
+        std.sys.Fs.close(move fd)?
+        if stat.kind != .File || stat.len > 32 * 1024 * 1024 {
+            fail StageError { reason: "$name: supported textures are regular PNG/JPEG files up to 32 MiB" }
+        }
+        result.push(move name)
+    }
+    result.sort()
+    result
+}
+
+// The report only needs whether each material requires UVs, not the shading parameters.
+priv fn project_materials(doc: std.json.DocNode, textures: Vec<str>) -> Map<str, bool> fails { StageError } {
+    let materials: Map<str, bool> = Map.new()
+    let .Some(rows) = doc.get("materials") else { return materials }
+    if !rows.is_object() { fail StageError { reason: "project materials: expected an object" } }
+    let fields = rows.fields()
+    while fields.next(rows) is .Some(field) {
+        let name = field.key_str()
+        if materials.contains(name) { continue }
+        let .Some(row) = rows.get(name) else { fail StageError { reason: "missing material $name" } }
+        check_fields(row, ["base_color", "metallic", "roughness", "texture"], "material $name")?
+        let metal = number_or(row, "metallic", 0.0, name)?
+        let rough = number_or(row, "roughness", 0.7, name)?
+        if metal < 0.0 || metal > 1.0 || rough < 0.0 || rough > 1.0 {
+            fail StageError { reason: "$name: material values must be in [0, 1]" }
+        }
+        if row.get("base_color") is .Some(value) {
+            for c in vector(value, 4, "$name.base_color")? {
+                if c < 0.0 || c > 1.0 { fail StageError { reason: "$name: material values must be in [0, 1]" } }
+            }
+        }
+        let textured = row.get("texture").is_some()
+        if textured {
+            let texture = required_string(row, "texture", name)?
+            if !textures.contains(texture) { fail StageError { reason: "$name: unknown texture $texture" } }
+        }
+        materials.insert(move name, textured)
+    }
+    materials
+}
+
+priv fn add_implicit_material(name: str, mut materials: Map<str, bool>) fails { StageError } {
+    let implicit = "@$name"
+    if materials.contains(implicit) { fail StageError { reason: "$name: reserved implicit material name $implicit" } }
+    materials.insert(move implicit, false)
+}
+
+priv fn check_uv(mesh: Mesh, axes: str) fails { StageError } {
+    let (x, y): (u64, u64) = match axes {
+        "xy" => (0, 1),
+        "xz" => (0, 2),
+        "yz" => (1, 2),
+        _ => fail StageError { reason: "uv_axes must be xy, xz or yz" },
+    }
+    let m = basis(mesh)
+    let first = world(m, mesh.translation, mesh.vertices[0])
+    let seen_x = false
+    let seen_y = false
+    for vertex in mesh.vertices {
+        let p = world(m, mesh.translation, vertex)
+        if p[x] != first[x] { seen_x = true }
+        if p[y] != first[y] { seen_y = true }
+        if seen_x && seen_y { return }
+    }
+    fail StageError { reason: "degenerate UV projection" }
+}
+
+priv fn check_mesh_binding(row: std.json.DocNode, name: str, meshes: Scene, geometry: Map<str, u64>, mut materials: Map<str, bool>)
+    fails { StageError } {
+    let material = optional_string(row, "material", name)?
+    let axes = optional_string(row, "uv_axes", name)?
+    let .Some(i) = geometry.lookup(name) else {
+        if material.is_some() || axes.is_some() { fail StageError { reason: "$name: cannot assign material/UV without a mesh" } }
+        return
+    }
+    if material is .Some(binding) {
+        let .Some(textured) = materials.lookup(binding) else { fail StageError { reason: "$name: unknown material $binding" } }
+        if textured && axes.is_none() { fail StageError { reason: "$name: textured material needs uv_axes" } }
+    } else {
+        add_implicit_material(name, mut materials)?
+    }
+    if axes is .Some(projection) { check_uv(meshes.objects[i], projection)? }
+}

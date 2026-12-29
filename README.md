@@ -45,6 +45,7 @@ The former `bpy` bridge and top-level `convert` command have been removed. Use `
 ## Documentation and development
 
 - [Repository layout: what each file does](docs/repository-layout.md)
+- [Native Blood migration and single-executable target](docs/native-migration.md)
 - [Stage user guide](stage/README.md) · [`.bf` geometry language](core/README.md)
 - [Render mode design](stage/render-modes-design.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 

@@ -141,7 +141,7 @@ def emit(scene, path, force):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='bloodforge', description=__doc__)
     parser.add_argument('--version', action='version', version='BloodForge 0.1.0')
-    parser.add_argument('--core', type=pathlib.Path, default=ROOT / 'bin' / 'bloodforge-core', help=argparse.SUPPRESS)
+    parser.add_argument('--core', type=pathlib.Path, default=ROOT / 'bin' / 'bloodforge', help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest='command', required=True)
     for verb, help_text in [('build', 'evaluate a .bf scene and export OBJ, STL or JSON'), ('inspect', 'report .bf object counts and world-space bounds as JSON')]:
         command = commands.add_parser(verb, help=help_text)

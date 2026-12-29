@@ -106,7 +106,7 @@ def video(scene, args, path, world=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='bloodforge stage', description=__doc__)
     parser.add_argument('--version', action='version', version='BloodForge Stage 0.4.0')
-    parser.add_argument('--core', type=Path, default=ROOT / 'bin' / 'bloodforge-core', help=argparse.SUPPRESS)
+    parser.add_argument('--core', type=Path, default=ROOT / 'bin' / 'bloodforge', help=argparse.SUPPRESS)
     modes = parser.add_subparsers(dest='verb', required=True)
     for name in ('inspect', 'export', 'snapshot', 'video', 'beauty'):
         cmd = modes.add_parser(name)

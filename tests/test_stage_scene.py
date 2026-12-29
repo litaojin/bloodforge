@@ -33,7 +33,7 @@ class StageSceneTest(unittest.TestCase):
             base = pathlib.Path(tmp)
             (base / 'geometry.bf').write_text('box wall 2 3 0.2\n')
             (base / 'room.bfs.json').write_text('{"version":1,"geometry":"geometry.bf","nodes":[{"name":"wall","uv_axes":"xy","material":"basic"}],"materials":{"basic":{}}}')
-            scene = load_project(base / 'room.bfs.json', root / 'bin' / 'bloodforge-core')
+            scene = load_project(base / 'room.bfs.json', root / 'bin' / 'bloodforge')
         prim = scene['nodes'][0]['mesh']['primitives'][0]
         self.assertEqual(len(prim['triangles']), 12)
         self.assertEqual(prim['material'], 'basic')

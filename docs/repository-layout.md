@@ -54,6 +54,7 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 |---|---|
 | [`docs/repository-layout.md`](repository-layout.md) | This file map and entry-point guide. |
 | [`docs/repository-layout.zh-CN.md`](repository-layout.zh-CN.md) | Simplified Chinese version of the file map and entry-point guide. |
+| [`docs/native-migration.md`](native-migration.md) | Bilingual migration order and acceptance gates for the single native executable. |
 
 ## `core/` — Blood geometry executable
 
@@ -63,8 +64,13 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/README.md`](../core/README.md) | `.bf` command syntax, parameter limits, transform order, and executable contract. |
 | [`core/package.blood`](../core/package.blood) | Blood package manifest and main entry point. |
 | [`core/main.blood`](../core/main.blood) | Parses `.bf` geometry commands, builds and transforms primitive meshes, and emits a JSON scene. |
+| [`core/inspect.blood`](../core/inspect.blood) | Native `.bfs.json` inspection command, asset resolution, and JSON report generation. |
+| [`core/stage_transform.blood`](../core/stage_transform.blood) | Native transform matrices, camera orientation, and keyframe interpolation. |
+| [`core/stage_validation.blood`](../core/stage_validation.blood) | Validates native scene inputs such as cameras, lights, textures, materials, and mesh bindings. |
 | [`core/main_tests.blood`](../core/main_tests.blood) | Native Blood tests for the geometry implementation. |
 | [`core/tests/test_core.py`](../core/tests/test_core.py) | Runs the compiled program to check winding, topology, transforms, and malformed input. |
+| [`core/tests/test_stage.py`](../core/tests/test_stage.py) | Subprocess tests for the native Stage executable, including invalid projects and unsafe asset paths. |
+| [`core/tests/fixtures/nested.bfs.json`](../core/tests/fixtures/nested.bfs.json) | Small nested scene used to verify native world transforms and animation. |
 
 ## `stage/` — independent scene I/O and rendering
 
@@ -105,6 +111,7 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 |---|---|
 | [`tests/test_cli.py`](../tests/test_cli.py) | Tests legacy command behavior, export formats, overwrite protection, and error output. |
 | [`tests/test_stage_cli.py`](../tests/test_stage_cli.py) | Tests the independent Stage launcher, scene inspection, and missing-camera errors. |
+| [`tests/test_stage_blood_inspect.py`](../tests/test_stage_blood_inspect.py) | Compares native Stage inspection with the Python reference and checks the launcher with no Python on PATH. |
 | [`tests/test_stage_scene.py`](../tests/test_stage_scene.py) | Checks `.bfs.json` loading, interpolation, hierarchy, and camera orientation. |
 | [`tests/test_stage_native_cli.py`](../tests/test_stage_native_cli.py) | Checks direct `.blend` CLI errors and the read-only boundary. |
 | [`tests/test_stage_blend_mesh.py`](../tests/test_stage_blend_mesh.py) | Tests serialized Blender containers, mesh attributes, triangulation, material slots, and UVs. |

@@ -2,6 +2,18 @@
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 if [ "${1:-}" = stage ]; then
+    # The first migrated command needs neither Python nor a virtual environment.
+    case "${2:-}:${3:-}" in
+        inspect:*.[bB][fF][sS].[jJ][sS][oO][nN])
+            if [ "$#" -eq 3 ] || { [ "$#" -eq 5 ] && [ "$4" = --time ]; }; then
+                if [ ! -x "$root/bin/bloodforge" ]; then
+                    printf '%s\n' 'bloodforge is not built; run make' >&2
+                    exit 1
+                fi
+                exec "$root/bin/bloodforge" "$@"
+            fi
+            ;;
+    esac
     for arg do
         case "$arg" in
             *.[bB][lL][eE][nN][dD])

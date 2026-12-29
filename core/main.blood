@@ -301,6 +301,9 @@ priv fn parse(source: str) -> Scene fails { ScriptError } {
 
 priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let argv = std.os.args()
+    if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "inspect" {
+        return stage_inspect(argv)
+    }
     if argv.len() != 1 {
         std.sys.Stdio.eprintln("usage: bloodforge-core INPUT.bf")
         return 2
