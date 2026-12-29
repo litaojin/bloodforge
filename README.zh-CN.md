@@ -13,7 +13,7 @@ BloodForge 是面向视频制作的脚本式 3D 搭景和预演工具。几何�
 
 ## 快速开始
 
-已验证的平台是 Linux x86-64。安装 [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25)、Clang 16+、Make 和 [`uv`](https://docs.astral.sh/uv/)。Stage 的常规环境使用 Python 3.12，直接读取 `.blend` 使用隔离的 Python 3.13 环境。只有编码 MP4 才需要 FFmpeg。
+已验证的平台是 Linux x86-64。使用当前 `PATH` 上的 [Blood](https://github.com/anomalyco/blood)，以及 Clang 16+、Make 和 [`uv`](https://docs.astral.sh/uv/)。项目不锁定本地 Blood 版本，开发前也无需升级。Stage 的常规环境使用 Python 3.12，直接读取 `.blend` 使用隔离的 Python 3.13 环境。只有编码 MP4 才需要 FFmpeg。
 
 ```sh
 make

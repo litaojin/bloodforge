@@ -1,6 +1,6 @@
 # BloodForge core
 
-Requires Blood 0.0.25 and Clang 16+. The core uses the bundled Blood standard library; Python 3 is only used by the CLI tests. Run from this directory:
+Requires Blood on `PATH` and Clang 16+. The project uses the active local compiler and its bundled standard library without a package-level version pin. Python 3 is only used by the CLI tests. Run from this directory:
 
 ```sh
 blood build -o bloodforge-core

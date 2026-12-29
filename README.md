@@ -13,7 +13,7 @@ BloodForge is a scriptable 3D scene-building and previsualization tool for video
 
 ## Quick start
 
-The tested setup is Linux x86-64. Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang 16+, Make, and [`uv`](https://docs.astral.sh/uv/). Stage's standard environment uses Python 3.12; direct `.blend` input uses a separate Python 3.13 environment. FFmpeg is required for MP4 encoding only.
+The tested setup is Linux x86-64. Use the [Blood](https://github.com/anomalyco/blood) already on your `PATH`, plus Clang 16+, Make, and [`uv`](https://docs.astral.sh/uv/). The project does not pin a local Blood version or require upgrades before development. Stage's standard environment uses Python 3.12; direct `.blend` input uses a separate Python 3.13 environment. FFmpeg is required for MP4 encoding only.
 
 ```sh
 make
