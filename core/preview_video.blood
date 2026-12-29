@@ -1,5 +1,17 @@
 namespace bloodforge
 
+priv fn preview_timing_start(enabled: bool) -> Option<u64> {
+    if enabled { .Some(std.perf.now_ns()) } else { .None }
+}
+
+priv fn preview_timing(stage: str, started: Option<u64>, ok: bool, frame: Option<u64>) needs { std.sys.Stdio } {
+    let .Some(start) = started else { return }
+    let ns = std.perf.now_ns() - start
+    // Stage names are fixed internal literals; frame indices are clip-relative.
+    let frame_json = if frame is .Some(i) { ",\"frame\":$i" } else { "" }
+    std.sys.Stdio.eprintln("bloodforge timing: {\"stage\":\"$stage\",\"ns\":$ns,\"ok\":$ok$frame_json}")
+}
+
 priv fn preview_encoder_error(kind: std.sys.IoKind) -> StageError {
     let reason = match kind {
         .NotFound => "ffmpeg is required for MP4 encoding (not for snapshots)",
@@ -12,28 +24,103 @@ priv fn preview_encoder_error(kind: std.sys.IoKind) -> StageError {
 
 priv enum PreviewVideoSource {
     Project { doc: std.json.DocNode, project: StageProject, camera: PreviewCamera },
-    Blend(BlendVideoScene),
+    Blend(BlendVideoTimeline),
 }
 
-priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u64, i: u64, mut state: BlendVideoRender)
-    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
+priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u64, i: u64, mut state: BlendVideoRender, prepared: ProjectEgl)
+    -> PreviewFrame needs { BeautyCpu, PreviewTextureRead, std.sys.Stdio } fails { StageError } {
     match source {
-        .Project { doc, project, camera } => preview_frame(doc, project, camera, options.width, options.height,
-                                                          options.time + i.to_f64()/fps.to_f64())?,
+        .Project { doc, project, camera } => {
+            let time = options.time + i.to_f64()/fps.to_f64()
+            if state.egl != 0 { project_egl_frame(doc, project, camera, time, state.egl, prepared, options.width, options.height)? }
+            else { preview_frame(doc, project, camera, options.width, options.height, time)? }
+        },
         .Blend(blend) => blend_video_frame(blend, options, i, mut state)?,
     }
 }
 
-priv fn encode_preview_video(source: PreviewVideoSource, options: PreviewOptions, fps: u64, frames: u64, staging_path: str)
-    needs { std.sys.Process, BeautyCpu } fails { StageError } {
+// Draw a one-pixel safe frame over the finished clay RGB. No camera, clipping,
+// depth, or worker state is touched. Even MP4 dimensions are at least 2.
+priv fn preview_safe_frame(mut frame: PreviewFrame) {
+    let left = frame.width / 10
+    let top = frame.height / 10
+    let right = frame.width - 1 - left
+    let bottom = frame.height - 1 - top
+    let stride = frame.width * 3
+    for i in 3*left..3*(right+1) {
+        frame.rgb[top*stride+i] = 255
+        frame.rgb[bottom*stride+i] = 255
+    }
+    for y in (top+1)..bottom {
+        for i in 0..3 {
+            frame.rgb[y*stride+3*left+i] = 255
+            frame.rgb[y*stride+3*right+i] = 255
+        }
+    }
+}
+
+priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<BlendVideoInput>,
+                             options: PreviewOptions, fps: u64, frames: u64, staging_path: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } fails { StageError, std.sys.IoError } {
     let width = options.width
     let height = options.height
+    let start_egl = preview_timing_start(options.timings && options.egl_backend != 0)
+    let egl = if options.egl_backend != 0 { BeautyCpu.egl_open(options.egl_backend, width.to_u32(), height.to_u32()) } else { 0 }
+    preview_timing("egl_init", start_egl, egl != 0, .None)
+    if options.egl_backend != 0 && egl == 0 { fail blend_video_error("requested EGL backend unavailable; no fallback") }
+    defer BeautyCpu.egl_close(egl)
     // Keep material graphs and packed-image decode results (including failed
     // decodes) across frames. Only camera-dependent raster data is rebuilt.
     let handle = if options.color { BeautyCpu.create_video() } else { 0 }
     if options.color && handle == 0 { fail blend_video_error("unable to allocate color materials") }
     defer BeautyCpu.destroy(handle)
-    let state = BlendVideoRender { beauty: BlendBeauty { handle } }
+    let state = BlendVideoRender { handle, egl }
+    let prepared = ProjectEgl { models: [], lights: ProjectEglLights { sun: .None, point: .None, point_range: 0.0 } }
+    if options.extended_work {
+        state.candidates_left = BLEND_VIDEO_EXTENDED_CANDIDATES
+        state.projections_left = BLEND_VIDEO_EXTENDED_GEOMETRY
+        state.triangles_left = BLEND_VIDEO_EXTENDED_GEOMETRY
+    }
+    if move input is .Some(blend) {
+        let start_cache = preview_timing_start(options.timings)
+        // All prepared geometry and packed textures own their data. The
+        // build consumes the raw file and index before upload or rendering.
+        state.prepared = blend_prepare_video_geometry(move blend, options.color, handle) catch {
+            err => {
+                preview_timing("geometry_cache", start_cache, false, .None)
+                fail err
+            }
+        }
+        preview_timing("geometry_cache", start_cache, true, .None)
+        if egl != 0 {
+            let start_upload = preview_timing_start(options.timings)
+            blend_egl_stage(state, frames) catch {
+                err => {
+                    preview_timing("egl_upload", start_upload, false, .None)
+                    fail err
+                }
+            }
+            // Staging copied the geometry into EGL-owned memory. Release the
+            // decoded meshes before allocating the resident GL vertex buffer.
+            state.prepared.clear()
+            if BeautyCpu.egl_upload(egl) == 0 {
+                preview_timing("egl_upload", start_upload, false, .None)
+                fail blend_video_error("unable to upload static EGL geometry")
+            }
+            preview_timing("egl_upload", start_upload, true, .None)
+        }
+    } else if egl != 0 {
+        if source is .Project { doc, project, .. } {
+            let start_upload = preview_timing_start(options.timings)
+            prepared = project_egl_upload(doc, project, options.time, frames, egl, handle) catch {
+                err => {
+                    preview_timing("egl_upload", start_upload, false, .None)
+                    fail err
+                }
+            }
+            preview_timing("egl_upload", start_upload, true, .None)
+        }
+    }
     let command = std.sys.command("ffmpeg")
     command.stdout = .Null
     command.stderr = .Inherit
@@ -43,27 +130,108 @@ priv fn encode_preview_video(source: PreviewVideoSource, options: PreviewOptions
                     "-an", "-threads", "4", "-c:v", "libx264", "-preset", "fast", "-crf", "19",
                     "-maxrate", "12M", "-bufsize", "24M", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                     "-f", "mp4", "-y", "file:$staging_path"]
+    let start_encoder = preview_timing_start(options.timings)
     let child = std.sys.spawn_stdin(command) catch {
-        std.sys.IoError { kind, .. } => fail preview_encoder_error(kind)
+        std.sys.IoError { kind, .. } => {
+            preview_timing("encoder_start", start_encoder, false, .None)
+            fail preview_encoder_error(kind)
+        }
     }
+    preview_timing("encoder_start", start_encoder, true, .None)
+    let stage = if egl == 0 { "raster" } else { "egl_render" }
+    let projections: u64 = 0
+    let triangles: u64 = 0
+    if options.cpu_frame_workers == 2 {
+        for mesh in state.prepared {
+            projections += mesh.positions.len()
+            triangles += mesh.triangles.len()
+        }
+    }
+    let pending: Option<PreviewFrame> = .None
+    // Both scoped jobs join before any scratch or texture can be reused or released.
+    let first_scratch = std.sync.Mutex.new(BlendProjectionScratch {})
+    let second_scratch = std.sync.Mutex.new(BlendProjectionScratch {})
+    defer {
+        let _ = std.sync.Mutex.into_inner(move first_scratch)
+        let _ = std.sync.Mutex.into_inner(move second_scratch)
+    }
+    let announced = false
     for i in 0..frames {
-        let frame = video_frame(source, options, fps, i, mut state) catch {
+        let start_raster = preview_timing_start(options.timings)
+        let ready = std.mem.replace(mut pending, .None)
+        let buffered = ready.is_some()
+        let paired = false
+        let frame = (if ready is .Some(frame) { move frame } else {
+            let first: Option<PreviewFrame> = .None
+            // Reserve worst-case raster work and exact geometry work for both frames.
+            if options.cpu_frame_workers == 2 && i+1 < frames && triangles <= BLEND_VIDEO_FRAME_TRIANGLES &&
+               state.projections_left >= 2*projections && state.triangles_left >= 2*triangles &&
+               state.candidates_left >= 2*PREVIEW_CANDIDATE_PIXELS {
+                if source is .Blend(blend) {
+                    // Fall back on pose failure only: no raster work has started.
+                    let poses = try { (blend_video_pose(blend, i)?, blend_video_pose(blend, i+1)?) }
+                    if poses is .Ok((a, b)) {
+                        if !announced {
+                            std.sys.Stdio.eprintln("bloodforge frame workers: 2")
+                            announced = true
+                        }
+                        let settings = BlendFrameWorkerSettings { width, height, handle, color: options.color, timings: options.timings }
+                        state.projection = BlendProjectionScratch {}
+                        paired = true
+                        let (r0, r1) = blend_video_draw_pair(state.prepared.view_of(), settings, a, b,
+                                                            first_scratch, second_scratch)
+                        blend_video_work(r0.raster, i, r0.error.is_none())
+                        blend_video_work(r1.raster, i+1, r1.error.is_none())
+                        // Both jobs have joined; report the first render error in frame order.
+                        // Do not replay either frame: their work has already spent the reservation.
+                        if move r0.error is .Some(err) { fail err }
+                        if move r1.error is .Some(err) { fail err }
+                        state.projections_left -= 2*projections
+                        state.triangles_left -= 2*triangles
+                        state.candidates_left -= r0.raster.samples + r1.raster.samples
+                        first = .Some(move r0.raster.frame)
+                        pending = .Some(move r1.raster.frame)
+                    }
+                }
+            }
+            if first is .Some(frame) { move frame } else {
+                if options.cpu_frame_workers == 2 {
+                    first_scratch.with { mut scratch => scratch = BlendProjectionScratch {} }
+                    second_scratch.with { mut scratch => scratch = BlendProjectionScratch {} }
+                }
+                video_frame(source, options, fps, i, mut state, prepared)?
+            }
+        }) catch {
             StageError { reason } => {
+                preview_timing(if paired { "raster_pair" } else { stage }, start_raster, false, .Some(i))
                 std.sys.PipeChild.abort(move child)
                 fail StageError { reason: move reason }
             }
         }
+        if !buffered {
+            preview_timing(if paired { "raster_pair" } else { stage }, start_raster, true, .Some(i))
+        }
+        if options.layout { preview_safe_frame(mut frame) }
+        let start_write = preview_timing_start(options.timings)
         std.sys.PipeChild.write_all(mut child, frame.rgb.view_of()) catch {
             std.sys.IoError { kind, .. } => {
+                preview_timing("encoder_write", start_write, false, .Some(i))
                 std.sys.PipeChild.abort(move child)
                 fail preview_encoder_error(kind)
             }
         }
+        preview_timing("encoder_write", start_write, true, .Some(i))
     }
+    let start_drain = preview_timing_start(options.timings)
     let status = std.sys.PipeChild.close_exit(move child) catch {
-        std.sys.IoError { kind, .. } => fail preview_encoder_error(kind)
+        std.sys.IoError { kind, .. } => {
+            preview_timing("encoder_drain", start_drain, false, .None)
+            fail preview_encoder_error(kind)
+        }
     }
-    if status != (std.sys.Exit.Code { code: 0 }) {
+    let encoded = status == (std.sys.Exit.Code { code: 0 })
+    preview_timing("encoder_drain", start_drain, encoded, .None)
+    if !encoded {
         fail StageError { reason: "ffmpeg could not encode H.264 MP4; check libx264 support and encoder diagnostics" }
     }
 }
@@ -106,8 +274,9 @@ priv fn preview_video_samples(options: PreviewOptions, duration: f64, fps: u64) 
     samples.to_u64()
 }
 
-priv fn publish_preview_video(source: PreviewVideoSource, options: PreviewOptions, fps: u64, frames: u64)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError, std.Malformed } {
+priv fn publish_preview_video(source: PreviewVideoSource, move input: Option<BlendVideoInput>,
+                              options: PreviewOptions, fps: u64, frames: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } fails { StageError, std.sys.IoError, std.Malformed } {
     let output = options.output
     // FFmpeg writes and reopens by path. Keep its file inside a mode-0700
     // directory on the destination filesystem until the no-clobber link.
@@ -122,7 +291,7 @@ priv fn publish_preview_video(source: PreviewVideoSource, options: PreviewOption
             fail err
         }
     }
-    encode_preview_video(source, options, fps, frames, path) catch {
+    encode_preview_video(source, move input, options, fps, frames, path) catch {
         err => {
             std.sys.AtomicFile.abort(move staging)
             fail err
@@ -138,5 +307,12 @@ priv fn publish_preview_video(source: PreviewVideoSource, options: PreviewOption
         std.sys.AtomicFile.abort(move staging)
         fail StageError { reason: "ffmpeg produced no MP4 data" }
     }
-    publish_staged(output, move staging)?
+    let start_publish = preview_timing_start(options.timings)
+    publish_staged(output, move staging) catch {
+        err => {
+            preview_timing("publish", start_publish, false, .None)
+            fail err
+        }
+    }
+    preview_timing("publish", start_publish, true, .None)
 }

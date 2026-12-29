@@ -5,13 +5,24 @@ priv struct GlbMeshBinding {
     uv_axes: Option<str> = .None
 }
 
-priv fn glb_uvs(mut buffer: GlbBuffer, points: Vec<[f64; 3]>, axes: str) -> u64 fails { StageError } {
+@derive(Copy)
+priv struct StageUvProjection {
+    x: u64
+    y: u64
+    lo_x: f64
+    hi_x: f64
+    lo_y: f64
+    hi_y: f64
+}
+
+priv fn stage_uv_projection(points: Vec<[f64; 3]>, axes: str) -> StageUvProjection fails { StageError } {
     let (x, y): (u64, u64) = match axes {
         "xy" => (0, 1),
         "xz" => (0, 2),
         "yz" => (1, 2),
         _ => fail StageError { reason: "uv_axes must be xy, xz or yz" },
     }
+    if points.is_empty() { fail StageError { reason: "empty UV projection" } }
     let lo_x = points[0][x]
     let hi_x = lo_x
     let lo_y = points[0][y]
@@ -23,11 +34,16 @@ priv fn glb_uvs(mut buffer: GlbBuffer, points: Vec<[f64; 3]>, axes: str) -> u64 
         hi_y = std.num.max(hi_y, p[y])
     }
     if lo_x == hi_x || lo_y == hi_y { fail StageError { reason: "degenerate UV projection" } }
+    StageUvProjection { x, y, lo_x, hi_x, lo_y, hi_y }
+}
+
+priv fn glb_uvs(mut buffer: GlbBuffer, points: Vec<[f64; 3]>, axes: str) -> u64 fails { StageError } {
+    let uv = stage_uv_projection(points, axes)?
     glb_pad(mut buffer.data, 0)
     let offset = buffer.data.len()
     for p in points {
-        buffer.data.push_u32_le(std.f32.to_bits(std.f64.to_f32((p[x] - lo_x) / (hi_x - lo_x))))
-        buffer.data.push_u32_le(std.f32.to_bits(std.f64.to_f32((hi_y - p[y]) / (hi_y - lo_y))))
+        buffer.data.push_u32_le(std.f32.to_bits(std.f64.to_f32((p[uv.x] - uv.lo_x) / (uv.hi_x - uv.lo_x))))
+        buffer.data.push_u32_le(std.f32.to_bits(std.f64.to_f32((uv.hi_y - p[uv.y]) / (uv.hi_y - uv.lo_y))))
     }
     let view_index = glb_view(mut buffer, offset, 34962)
     glb_accessor(mut buffer, GlbAccessor { view_index, component: 5126, count: points.len(), dims: 2 })

@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "preview_material.h"
 #if defined(__linux__) || defined(__APPLE__)
 #define BEAUTY_PTHREAD 1
 #include <pthread.h>
@@ -102,7 +103,7 @@ static void *decode_realloc(void *ptr, size_t bytes) {
 #define TRI_LIMIT 4000000u
 #define MATERIAL_LIMIT 32768u
 #define LIGHT_LIMIT 256u
-#define TEXTURE_LIMIT 256u
+#define TEXTURE_LIMIT BF_PREVIEW_TEXTURE_LIMIT
 #define TEXELS_LIMIT (32u * 1024 * 1024)
 #define LEAF 6u
 #define BUILD_DEPTH 40u
@@ -496,6 +497,15 @@ uint32_t bf_preview_base_rgb(uint64_t id,uint32_t material,double u,double y) {
     // The supported direct graph replaces Base Color; it does not tint the image.
     V base=m->tex?sample_uv(s,&s->tex[m->tex-1],(float)(u-floor(u)),(float)(y-floor(y))):m->base;
     return ((uint32_t)srgb_channel(base.x)<<16) | ((uint32_t)srgb_channel(base.y)<<8) | srgb_channel(base.z);
+}
+uint32_t bf_preview_texture_view(uint64_t id, uint32_t material, const uint8_t **rgb, int *w, int *h) {
+    const Scene *s = (const Scene *)(uintptr_t)id;
+    if (!s || !material || material > s->nm) return 0;
+    uint32_t index = s->mat[material-1].tex;
+    if (!index) return 0;
+    const Tex *tex = &s->tex[index-1];
+    *rgb = tex->rgb; *w = tex->w; *h = tex->h;
+    return index;
 }
 typedef struct {
     const Scene *scene;

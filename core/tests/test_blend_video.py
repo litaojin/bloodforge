@@ -1,8 +1,10 @@
 """Exercise the executable and independently decode its Blender camera MP4."""
 import json
 import math
+import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -55,6 +57,101 @@ class BlendVideoTests(unittest.TestCase):
         self.assertEqual(len(raw), int(stream['nb_read_frames'])*n)
         return [raw[i:i+n] for i in range(0, len(raw), n)]
 
+    def test_egl_backend_requires_explicit_lit_color(self):
+        result = self.run_video('direct', '--backend', 'egl', mode='--color', env={})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--backend requires --lit-color', result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(self.cwd.glob('.bloodforge-preview*')), [])
+
+    @unittest.skipUnless(os.environ.get('BLOODFORGE_TEST_EGL') == '1',
+                         'opt in with BLOODFORGE_TEST_EGL=1 on a Mesa EGL software host')
+    def test_egl_shadow_stays_fixed_in_world_space_when_camera_moves(self):
+        native = ROOT / 'core/native'
+        shadow = self.cwd / 'shadow-check'
+        subprocess.run(['cc', '-std=c11', '-O2', '-pthread', str(FIXTURES.parent / 'egl_shadow_check.c'),
+                        str(native / 'preview_egl.c'), str(native / 'beauty.c'), '-ldl', '-lm', '-o', str(shadow)],
+                       check=True, timeout=30)
+        result = subprocess.run([shadow], text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(os.environ.get('BLOODFORGE_TEST_EGL') == '1',
+                         'opt in with BLOODFORGE_TEST_EGL=1 on a Mesa EGL software host')
+    def test_egl_indexing_preserves_corner_attributes_and_first_depth_tie(self):
+        native = ROOT / 'core/native'
+        executable = self.cwd / 'index-check'
+        subprocess.run(['cc', '-std=c11', '-O2', '-pthread', str(FIXTURES.parent / 'egl_index_check.c'),
+                        str(native / 'beauty.c'), '-ldl', '-lm', '-o', str(executable)],
+                       check=True, timeout=30)
+        result = subprocess.run([executable], text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(os.environ.get('BLOODFORGE_TEST_EGL') == '1' and FFMPEG and FFPROBE,
+                         'opt in with BLOODFORGE_TEST_EGL=1 on a Mesa EGL software host')
+    def test_explicit_egl_software_uses_saved_cameras_and_packed_color(self):
+        for prefix, fixture, projections, packed in (
+            ('camera-video', 'packed', None, True),
+            ('camera-cuts', 'three-shot', self.timeline_projections('camera-cuts', 21, 31), False),
+            ('camera-bezier', 'shot', self.timeline_projections('camera-bezier', 21, 39), False),
+        ):
+            with self.subTest(fixture=fixture):
+                result = self.run_video(fixture, '--backend', 'egl-software', '--timings', mode='--lit-color', prefix=prefix)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('EGL software', result.stderr)
+                self.assertNotIn('bloodforge raster: ', result.stderr)
+                frames = self.decode()
+                phase = 'bloodforge timing: '
+                timings = [json.loads(line[len(phase):]) for line in result.stderr.splitlines() if line.startswith(phase)]
+                self.assertEqual([x['stage'] for x in timings[:6]],
+                                 ['input', 'prepare', 'egl_init', 'geometry_cache', 'egl_upload', 'encoder_start'])
+                self.assertEqual([x['frame'] for x in timings if x['stage'] == 'egl_render'], list(range(len(frames))))
+                self.assertTrue(all(x['ok'] for x in timings))
+                if projections is None:
+                    self.assert_matches_oracle(frames, range(5), color=True, packed=packed)
+                else:
+                    self.assert_projected_landmarks(frames, projections, color=True)
+                self.output.unlink()
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
+    def test_opt_in_timings_report_each_stage_without_changing_mp4(self):
+        plain = self.run_video('direct', '--end', '.5', mode='--color')
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertNotIn('bloodforge timing:', plain.stderr)
+        self.assertNotIn('bloodforge raster: ', plain.stderr)
+        original = self.output.read_bytes()
+        self.output.unlink()
+        timed = self.run_video('direct', '--end', '.5', '--timings', mode='--color')
+        self.assertEqual(timed.returncode, 0, timed.stderr)
+        self.assertEqual(timed.stdout, plain.stdout)
+        self.assertEqual(self.output.read_bytes(), original)
+        self.assertEqual(len(self.decode()), 2)
+        prefix = 'bloodforge timing: '
+        rows = [json.loads(line[len(prefix):]) for line in timed.stderr.splitlines() if line.startswith(prefix)]
+        self.assertEqual([x['stage'] for x in rows], ['input', 'prepare', 'geometry_cache', 'encoder_start',
+                         'raster', 'encoder_write', 'raster', 'encoder_write', 'encoder_drain', 'publish'])
+        self.assertTrue(all(type(x['ns']) is int and x['ns'] >= 0 and x['ok'] is True for x in rows))
+        self.assertEqual([x['frame'] for x in rows if x['stage'] == 'raster'], [0, 1])
+        prefix = 'bloodforge raster: '
+        work = [json.loads(line[len(prefix):]) for line in timed.stderr.splitlines() if line.startswith(prefix)]
+        self.assertEqual([r['frame'] for r in work], [0, 1])
+        for r in work:
+            self.assertTrue(r['complete'])
+            self.assertTrue(0 < r['depth_writes'] <= r['covered'] <= r['candidate_work'] <= r['bbox_pixels'])
+            self.assertGreater(r['fully_inside'], 0)
+            self.assertLess(r['clip_planes'], 6*r['submitted'])
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
+    def test_video_reuses_screen_projection_for_shared_vertices(self):
+        result = self.run_video('direct', '--end', '.25', '--timings', mode='--color')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prefix = 'bloodforge raster: '
+        work, = [json.loads(line[len(prefix):]) for line in result.stderr.splitlines() if line.startswith(prefix)]
+        # Two wholly visible quads: four triangles, but only eight vertices.
+        self.assertEqual(work['fully_inside'], 4)
+        self.assertEqual(work['inside_screen_vertices'], 8)
+        self.assert_matches_oracle(self.decode(), range(1), color=True)
+
     @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
     def test_clay_video_follows_blender_projected_geometry_at_every_frame(self):
         result = self.run_video('direct')
@@ -83,12 +180,14 @@ class BlendVideoTests(unittest.TestCase):
         self.assertEqual(len(set(frames)), len(frames))
         self.assert_projected_landmarks(frames, [(i, oracle[i]['uv']) for i in indices], color=color, packed=packed)
 
-    def assert_projected_landmarks(self, frames, projections, *, color, packed=False):
+    def assert_projected_landmarks(self, frames, projections, *, color, packed=False, ignore=()):
         self.assertEqual(len(frames), len(projections))
         for frame, (index, quads) in zip(frames, projections):
             expected = [set(), set()]
             actual = [set(), set()]
             for i in range(W*H):
+                if i in ignore:
+                    continue
                 x, y = (i % W + .5)/W, 1-(i//W+.5)/H
                 for q, quad in enumerate(quads):
                     if inside(quad, x, y):
@@ -124,6 +223,35 @@ class BlendVideoTests(unittest.TestCase):
                 self.assertEqual(result.stdout, f'{self.output}\n')
                 self.assert_projected_landmarks(self.decode(), projections, color=mode == '--color')
                 self.output.unlink()
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
+    def test_layout_safe_frame_preserves_cut_camera_projection(self):
+        result = self.run_video('three-shot', '--time', '.75', '--end', '2.25',
+                                mode='--layout', prefix='camera-cuts', program=self.install_launcher())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f'{self.output}\n')
+        frames = self.decode()
+        left, right, top, bottom = 12, 115, 9, 86  # 10% inset, rounded down, on 128×96
+        for frame in frames:
+            for x, y in ((left, H//2), (right, H//2), (W//2, top), (W//2, bottom)):
+                pixel = 3*(y*W+x)
+                self.assertGreater(min(frame[pixel:pixel+3]), 220)
+        # Ignore the guide and its immediate lossy codec halo, not the landmarks.
+        guide = {y*W+x for y in range(H) for x in range(W)
+                 if ((abs(x-left) <= 2 or abs(x-right) <= 2) and top-2 <= y <= bottom+2)
+                 or ((abs(y-top) <= 2 or abs(y-bottom) <= 2) and left-2 <= x <= right+2)}
+        self.assert_projected_landmarks(frames, self.timeline_projections('camera-cuts', 24, 29),
+                                        color=False, ignore=guide)
+
+    def test_layout_rejects_other_render_modes_without_output(self):
+        for mode, args in (('--clay', ()), ('--color', ()), ('--lit-color', ('--backend', 'egl-software'))):
+            with self.subTest(mode=mode):
+                result = self.run_video('direct', mode, *args, mode='--layout', env={'PATH': '/nonexistent'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('--layout is exclusive', result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertFalse(self.output.exists())
+                self.assertEqual(list(self.cwd.glob('.bloodforge-preview*')), [])
 
     @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
     def test_bezier_shot_matches_blender_at_each_frame_in_both_modes(self):
@@ -210,6 +338,65 @@ class BlendVideoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_matches_oracle(self.decode(), range(5), color=True, packed=True)
 
+    @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
+    def test_opt_in_cpu_frame_workers_preserve_packed_video_and_account_for_odd_tail(self):
+        def records(result, prefix):
+            return [json.loads(line[len(prefix):]) for line in result.stderr.splitlines() if line.startswith(prefix)]
+
+        args = ('--extended-work', '--timings')
+        serial = self.run_video('packed', *args, mode='--color')
+        self.assertEqual(serial.returncode, 0, serial.stderr)
+        original = self.output.read_bytes()
+        self.output.unlink()
+        paired = self.run_video('packed', *args, '--cpu-frame-workers', '2', mode='--color',
+                                program=self.install_launcher())
+        self.assertEqual(paired.returncode, 0, paired.stderr)
+        self.assertEqual(paired.stdout, serial.stdout)
+        self.assertEqual(self.output.read_bytes(), original)
+        self.assert_matches_oracle(self.decode(), range(5), color=True, packed=True)
+        for result, expected in ((serial, [('raster', i) for i in range(5)]),
+                                 (paired, [('raster_pair', 0), ('raster_pair', 2), ('raster', 4)])):
+            timings = records(result, 'bloodforge timing: ')
+            self.assertEqual([(x['stage'], x['frame']) for x in timings if x['stage'].startswith('raster')], expected)
+            self.assertEqual([x['frame'] for x in timings if x['stage'] == 'encoder_write'], list(range(5)))
+            self.assertTrue(all(x['ok'] for x in timings))
+        self.assertEqual(records(serial, 'bloodforge raster: '), records(paired, 'bloodforge raster: '))
+
+    @unittest.skipUnless(FFMPEG and shutil.which('zstd'), 'requires ffmpeg and zstd')
+    def test_failed_cpu_frame_pair_reports_partial_work_without_serial_retry(self):
+        # Corrupt a vertex in the second quad, after the first quad has drawn.
+        raw = subprocess.check_output(['zstd', '-dc', FIXTURES / 'camera-video-direct.blend'], timeout=10)
+        vertex = struct.pack('<3f', .19, .05, -.4)
+        self.assertEqual(raw.count(vertex), 1)
+        self.source.write_bytes(raw.replace(vertex, struct.pack('<3f', float('nan'), .05, -.4)))
+        result = subprocess.run([BIN, 'stage', 'video', self.source, '--clay', '--end', '.5',
+                                 '--extended-work', '--cpu-frame-workers', '2', '--timings', '-o', self.output],
+                                cwd=self.cwd, env=self.env, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('mesh transform is outside preview numeric limits', result.stderr)
+        self.assertEqual(result.stdout, '')
+        prefix = 'bloodforge timing: '
+        timings = [json.loads(line[len(prefix):]) for line in result.stderr.splitlines() if line.startswith(prefix)]
+        self.assertEqual([(x['stage'], x['frame'], x['ok']) for x in timings if 'frame' in x],
+                         [('raster_pair', 0, False)], result.stderr)
+        prefix = 'bloodforge raster: '
+        work = [json.loads(line[len(prefix):]) for line in result.stderr.splitlines() if line.startswith(prefix)]
+        self.assertEqual([(x['frame'], x['complete']) for x in work], [(0, False), (1, False)])
+        self.assertTrue(all(x['candidate_work'] > 0 for x in work))
+        self.assertEqual({p.name for p in self.cwd.iterdir()}, {'source.BLEND', 'tools'})
+
+    def test_cpu_frame_workers_reject_invalid_values_and_egl(self):
+        for mode, args, diagnostic in (
+            ('--color', ('--cpu-frame-workers', '3'), '--cpu-frame-workers must be 1 or 2'),
+            ('--lit-color', ('--backend', 'egl', '--cpu-frame-workers', '1'), 'CPU frame workers do not apply to EGL'),
+        ):
+            with self.subTest(args=args):
+                result = self.run_video('direct', *args, mode=mode, env={})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertFalse(self.output.exists())
+
     def test_unsupported_authored_features_fail_before_encoder(self):
         for name, diagnostic in [('lens', 'Camera data'),
                                  ('parent', 'unparented'), ('nla', 'NLA'), ('mesh', 'static mesh'),
@@ -249,11 +436,47 @@ class BlendVideoTests(unittest.TestCase):
         single = self.run_video('backdrop', *args, '--end', '.25')
         self.assertEqual(single.returncode, 0, single.stderr)
         self.output.unlink()
-        full = self.run_video('backdrop', *args)
+        full = self.run_video('backdrop', *args, '--timings')
         self.assertIn('preview raster work limit exceeded', full.stderr)
         self.assertEqual(full.returncode, 1, full.stderr)
         self.assertEqual(full.stdout, '')
+        prefix = 'bloodforge timing: '
+        rows = [json.loads(line[len(prefix):]) for line in full.stderr.splitlines() if line.startswith(prefix)]
+        self.assertEqual(rows[-1]['stage'], 'raster')
+        self.assertFalse(rows[-1]['ok'])
+        self.assertGreater(rows[-1]['frame'], 0)
+        self.assertNotIn('publish', {x['stage'] for x in rows})
+        work_prefix = 'bloodforge raster: '
+        work = [json.loads(line[len(work_prefix):]) for line in full.stderr.splitlines() if line.startswith(work_prefix)]
+        self.assertEqual(work[-1]['frame'], rows[-1]['frame'])
+        self.assertFalse(work[-1]['complete'])
+        self.assertGreater(sum(x['candidate_work'] for x in work), 150_000_000)
         self.assertEqual({p.name for p in self.cwd.iterdir()}, {'source.BLEND', 'tools'})
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
+    def test_explicit_extended_work_budget_completes_the_same_backdrop_clip(self):
+        plain = self.run_video('backdrop', '--width', '4096', '--height', '3072', '--end', '.25')
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        first = self.output.read_bytes()
+        self.output.unlink()
+        extended = self.run_video('backdrop', '--width', '4096', '--height', '3072', '--end', '.25',
+                                  '--extended-work')
+        self.assertEqual(extended.returncode, 0, extended.stderr)
+        self.assertEqual(self.output.read_bytes(), first)
+        self.output.unlink()
+        full = self.run_video('backdrop', '--width', '4096', '--height', '3072', '--extended-work', '--timings')
+        self.assertEqual(full.returncode, 0, full.stderr)
+        prefix = 'bloodforge raster: '
+        work = [json.loads(line[len(prefix):]) for line in full.stderr.splitlines() if line.startswith(prefix)]
+        self.assertEqual([x['frame'] for x in work], list(range(5)))
+        self.assertGreater(sum(x['candidate_work'] for x in work), 150_000_000)
+        self.assertTrue(all(x['complete'] for x in work))
+        self.assertTrue(all(x['candidate_work'] <= 150_000_000 for x in work))
+        report = json.loads(subprocess.check_output([FFPROBE, '-v', 'error', '-select_streams', 'v:0',
+            '-count_frames', '-show_entries', 'stream=codec_name,width,height,avg_frame_rate,nb_read_frames',
+            '-of', 'json', self.output]))
+        self.assertEqual(report['streams'], [dict(codec_name='h264', width=4096, height=3072,
+                                                   avg_frame_rate='4/1', nb_read_frames='5')])
 
     def test_encoder_absence_and_no_clobber(self):
         result = self.run_video('direct', env={'PATH': '/nonexistent'})

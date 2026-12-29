@@ -10,6 +10,14 @@ extern service BeautyCpu {
     fn triangle(handle: u64, vertices_uv: [f64], material: u32) -> u32 = "bf_beauty_triangle";
     fn light(handle: u64, values: [f64], kind: u32, disk: u32, normalize: u32) -> u32 = "bf_beauty_light";
     fn render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, threads: u32, mut rgb: [u8]) -> u32 = "bf_beauty_render";
+    fn egl_open(backend: u32, w: u32, h: u32) -> u64 = "bf_egl_open";
+    fn egl_close(egl: u64) = "bf_egl_close";
+    fn egl_model(egl: u64, index: u32, rows: [f64]) -> u32 = "bf_egl_model";
+    fn egl_sun(egl: u64, values: [f64]) -> u32 = "bf_egl_sun";
+    fn egl_point(egl: u64, values: [f64]) -> u32 = "bf_egl_point";
+    fn egl_triangle(egl: u64, handle: u64, vertices_uv: [f64], rgb: u32, material: u32) -> u32 = "bf_egl_triangle";
+    fn egl_upload(egl: u64) -> u32 = "bf_egl_upload";
+    fn egl_render(egl: u64, camera: [f64], mut rgb: [u8]) -> u32 = "bf_egl_render";
 }
 
 @derive(Copy)
@@ -127,7 +135,7 @@ priv fn beauty_options(argv: Vec<str>) -> BeautyOptions fails { StageError } {
 }
 
 priv fn render_blend_beauty(path: str, options: BeautyOptions)
-    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
     let data = blend_read(path)?
     let handle = BeautyCpu.create()
     if handle == 0 { fail StageError { reason: "unable to allocate beauty scene" } }
@@ -135,7 +143,7 @@ priv fn render_blend_beauty(path: str, options: BeautyOptions)
     render_blend_mode(data, options.preview, handle, options.tuning)?
 }
 
-priv fn stage_blend_beauty(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } {
+priv fn stage_blend_beauty(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } {
     if argv.len() < 3 {
         std.sys.Stdio.eprintln("usage: bloodforge stage beauty FILE.blend [--camera NAME] [--width W] [--height H] [--spp N] [--depth N] [--threads 1..64 (default: auto)] [--exposure STOPS] -o OUT.png")
         return 2

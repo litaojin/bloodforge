@@ -1,19 +1,30 @@
 namespace bloodforge
 
+priv const BLEND_VIDEO_CACHE_BYTES: u64 = 384 * 1024 * 1024
+priv const BLEND_VIDEO_GEOMETRY_WORK: u64 = 30000000
+priv const BLEND_VIDEO_FRAME_TRIANGLES: u64 = 20000000
+// Explicit opt-in for trusted offline clips; never changes the render settings
+// or removes the independent limits on preparation, output and each frame.
+priv const BLEND_VIDEO_EXTENDED_CANDIDATES: u64 = 6000000000
+priv const BLEND_VIDEO_EXTENDED_GEOMETRY: u64 = 300000000
+
 priv struct BlendVideoMesh {
     object: BlendBlock
     mesh: BlendBlock
     matrix: StageMatrix
 }
 
-priv struct BlendVideoScene {
+priv struct BlendVideoInput {
     data: Vec<u8>
     ctx: BlendContext
+    meshes: Vec<BlendVideoMesh>
+    material_output: BlendOutputPolicy
+}
+
+priv struct BlendVideoTimeline {
     cameras: Vec<BlendVideoCamera>
     cuts: Vec<BlendCameraCut>
     first_frame: i64
-    meshes: Vec<BlendVideoMesh>
-    material_output: BlendOutputPolicy
 }
 
 priv struct BlendVideoCamera {
@@ -40,10 +51,48 @@ priv struct BlendCameraMarker {
 }
 
 priv struct BlendVideoRender {
-    beauty: BlendBeauty
-    clay_materials: Map<u64, bool> = Map.new()
+    handle: u64
+    egl: u64 = 0
+    prepared: Vec<BlendPreparedMesh> = []
+    projection: BlendProjectionScratch = BlendProjectionScratch {}
     candidates_left: u64 = PREVIEW_CANDIDATE_PIXELS
-    tessellation_left: Option<u64> = .Some(30000000)
+    projections_left: u64 = BLEND_VIDEO_GEOMETRY_WORK
+    triangles_left: u64 = BLEND_VIDEO_GEOMETRY_WORK
+}
+
+// Reuse at most 96 MiB of projection arrays in the serial renderer.
+// Larger meshes still use the existing draw-local lifetime.
+priv const BLEND_RETAINED_PROJECTION_VERTICES: u64 = (96 * 1024 * 1024) / 64
+
+priv struct BlendProjectionScratch {
+    capacity: u64 = 0
+    points: Vec<[f64; 4]> = []
+    masks: Vec<u64> = []
+    screen: Vec<[f64; 3]> = []
+}
+
+priv fn blend_projection_scratch(n: u64) -> BlendProjectionScratch {
+    BlendProjectionScratch {
+        capacity: n,
+        points: Vec.with_capacity<[f64; 4]>(n),
+        masks: Vec.with_capacity<u64>(n),
+        screen: Vec.with_capacity<[f64; 3]>(n),
+    }
+}
+
+@derive(Copy)
+priv struct BlendPreparedTriangle {
+    vertices: [u32; 3]
+    corners: [u32; 3]
+    rgb: u32
+    textured: u32
+}
+
+priv struct BlendPreparedMesh {
+    matrix: StageMatrix
+    positions: Vec<[f64; 4]>
+    triangles: Vec<BlendPreparedTriangle>
+    uv: Vec<[f64; 2]>
 }
 
 priv fn blend_video_camera(data: [u8], ctx: BlendContext, block: BlendBlock, aspect: f64)
@@ -181,7 +230,7 @@ priv fn blend_video_material_static(data: [u8], ctx: BlendContext, addr: u64) fa
     }
 }
 
-priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, frames: u64, color: bool)
+priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, color: bool)
     -> Vec<BlendVideoMesh> fails { StageError } {
     let meshes: Vec<BlendVideoMesh> = []
     let seen: Set<u64> = Set.new()
@@ -222,10 +271,10 @@ priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
         let corners = blend_integer(data, ctx.dna, m, "totloop")?
         if vertices < 0 || corners < 0 { fail blend_video_error("invalid mesh geometry counts") }
         geometry += (vertices + corners).to_u64()
-        if geometry > 30000000/frames || meshes.len() >= 4096 {
-            fail blend_video_error("geometry work limit exceeded; shorten the video or use fewer mesh objects/vertices")
+        if geometry > BLEND_VIDEO_GEOMETRY_WORK || meshes.len() >= 4096 {
+            fail blend_video_error("geometry preparation work limit exceeded; use fewer mesh objects/vertices")
         }
-        // Per-frame mesh setup may scan attributes up to five times and visit
+        // One-time preparation may scan attributes up to five times and visit
         // every material slot, even for a mesh with very little geometry.
         let attrs = blend_embedded(ctx.dna, m, "attribute_storage", "AttributeStorage")?
         let count = blend_integer(data, ctx.dna, attrs, "dna_attributes_num")?
@@ -234,8 +283,8 @@ priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
             fail blend_video_error("invalid mesh metadata counts")
         }
         metadata += 1 + 5*count.to_u64() + slots.to_u64()
-        if metadata > 2000000/frames {
-            fail blend_video_error("mesh metadata work limit exceeded; shorten the video or simplify material slots and attributes")
+        if metadata > 2000000 {
+            fail blend_video_error("mesh metadata work limit exceeded; simplify material slots and attributes")
         }
         if color {
             for addr in blend_slot_addresses(data, ctx, ob, mesh)? {
@@ -248,8 +297,193 @@ priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
     meshes
 }
 
-priv fn blend_video_frame(source: BlendVideoScene, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
-    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
+priv fn blend_video_charge_cache(mut left: u64, vertices: u64, triangles: u64, uv_rows: u64) fails { StageError } {
+    // Capacities originate from bounded, validated mesh counts. Array payloads
+    // use 32 bytes per position or triangle and 16 bytes per corner UV.
+    let bytes = 32*vertices + 32*triangles + 16*uv_rows
+    if bytes > left { fail blend_video_error("prepared mesh memory limit exceeded") }
+    left -= bytes
+}
+
+test "Blender video cache charges allocated arrays before accepting another mesh" {
+    let left: u64 = 128
+    blend_video_charge_cache(mut left, 1, 1, 2)?
+    assert left == 32
+    let rejected = false
+    blend_video_charge_cache(mut left, 1, 0, 1) catch {
+        StageError { reason } => {
+            rejected = reason.contains("prepared mesh memory limit exceeded")
+        }
+    }
+    assert rejected && left == 32
+    blend_video_charge_cache(mut left, 1, 0, 0)?
+    assert left == 0
+}
+
+priv fn blend_prepare_video_mesh(source: BlendVideoInput, item: BlendVideoMesh, color: bool,
+                                mut masks: Map<u64, bool>, mut beauty: BlendBeauty,
+                                mut bytes_left: u64, mut tessellation_left: Option<u64>)
+    -> Option<BlendPreparedMesh> needs { BeautyCpu } fails { StageError } {
+    let data = source.data.view_of()
+    let ctx = source.ctx
+    let mesh = item.mesh
+    let .Some(a) = blend_mesh_arrays(data, ctx, mesh)? else { return .None }
+    let masks_for_mesh = if color { [] } else { blend_surface_slots(data, ctx, item.object, mesh, mut masks)? }
+    let color_slots: Vec<BeautyMaterial> = []
+    let fallback = if color { beauty_material(data, ctx, 0, mut beauty)? } else { BeautyMaterial {} }
+    let wants_uv = false
+    if color {
+        for addr in blend_slot_addresses(data, ctx, item.object, mesh)? {
+            let mat = beauty_material(data, ctx, addr, mut beauty)?
+            wants_uv = wants_uv || mat.textured != 0
+            color_slots.push(mat)
+        }
+    }
+    let uv_array: Option<BlendArray> = if wants_uv { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? } else { .None }
+    let slot_indices: Option<BlendArray> = if (masks_for_mesh.contains(true) && masks_for_mesh.len() > 1) || color_slots.len() > 1 {
+        blend_attribute(data, ctx, mesh, a.attrs, a.attr_count, "material_index", 2, 3, a.nf, 4)?
+    } else { .None }
+    // At most (n - 2) triangles per face. Charge reserved capacity before
+    // allocating, including faces that will be skipped and unused UV rows.
+    let max_triangles = a.nc - 2*a.nf
+    let uv_count = if uv_array.is_some() { a.nc } else { 0 }
+    blend_video_charge_cache(mut bytes_left, a.nv, max_triangles, uv_count)?
+    let positions = Vec.with_capacity<[f64; 4]>(a.nv)
+    for i in 0..a.nv { positions.push(blend_mesh_point(data, a.positions, i)) }
+    let uv = Vec.with_capacity<[f64; 2]>(uv_count)
+    if uv_array is .Some(array) {
+        for i in 0..a.nc {
+            let at = blend_array_at(array, i, 8)
+            uv.push([blend_f32(data, at), blend_f32(data, at+4)])
+        }
+    }
+    let triangles = Vec.with_capacity<BlendPreparedTriangle>(max_triangles)
+    let refs: Vec<u64> = []
+    let tess: Vec<[u64; 3]> = []
+    let first: u64 = 0
+    for i in 0..a.nf {
+        let start = first
+        first = blend_face_end(data, a, i, first)?
+        let slot = if slot_indices is .Some(array) { std.bytes.load_i32_le(data, blend_array_at(array, i, 4)).to_i64() } else { 0 }
+        if slot >= 0 && slot.to_u64() < masks_for_mesh.len() && masks_for_mesh[slot.to_u64()] { continue }
+        let mat = if slot >= 0 && slot.to_u64() < color_slots.len() { color_slots[slot.to_u64()] } else { fallback }
+        if mat.omit { continue }
+        if !blend_face_triangles(data, a, positions, start, first, mut refs, mut tess, mut tessellation_left)? { continue }
+        let rgb = if color { BeautyCpu.base_rgb(beauty.handle, mat.plain, 0.0, 0.0) } else { 0 }
+        for tri in tess {
+            let vertices: [u32; 3] = [0; 3]
+            let corners: [u32; 3] = [0; 3]
+            let textured = if uv_count != 0 { mat.textured } else { 0 }
+            for k in 0..3 {
+                vertices[k] = refs[tri[k]].to_u32()
+                let corner = start + tri[k]
+                corners[k] = corner.to_u32()
+                if textured != 0 {
+                    for x in uv[corner] {
+                        if !std.f64.is_finite(x) || std.f64.abs(x) > 1e12 { textured = 0 }
+                    }
+                }
+            }
+            triangles.push(BlendPreparedTriangle { vertices, corners, rgb, textured })
+        }
+    }
+    .Some(BlendPreparedMesh { matrix: item.matrix.clone(), positions: move positions, triangles: move triangles, uv: move uv })
+}
+
+priv fn blend_prepare_video_geometry(move source: BlendVideoInput, color: bool, handle: u64)
+    -> Vec<BlendPreparedMesh> needs { BeautyCpu } fails { StageError } {
+    let masks: Map<u64, bool> = Map.new()
+    let beauty = BlendBeauty { handle, material_output: source.material_output }
+    let prepared: Vec<BlendPreparedMesh> = []
+    let bytes_left = BLEND_VIDEO_CACHE_BYTES
+    let tessellation_left: Option<u64> = .Some(BLEND_VIDEO_GEOMETRY_WORK)
+    for item in source.meshes {
+        if blend_prepare_video_mesh(source, item, color, mut masks, mut beauty, mut bytes_left, mut tessellation_left)? is .Some(mesh) {
+            prepared.push(move mesh)
+        }
+    }
+    move prepared
+}
+
+priv fn blend_draw_prepared_video_mesh(mesh: BlendPreparedMesh, camera: PreviewCamera, view: StageMatrix,
+                                      handle: u64, color: bool, mut raster: PreviewRaster,
+                                      mut scratch: BlendProjectionScratch) needs { PreviewTextureRead } fails { StageError } {
+    let model_view = compose(view, mesh.matrix)
+    let planes = preview_planes(camera)
+    scratch.points.clear()
+    scratch.masks.clear()
+    scratch.screen.clear()
+    let width = raster.frame.width
+    let height = raster.frame.height
+    let inside: u64 = 0
+    for p in mesh.positions {
+        let point = preview_vertex(model_view, [p[0], p[1], p[2]])?
+        let mask = preview_plane_mask(point, planes)
+        scratch.masks.push(mask)
+        scratch.points.push(point)
+        // Only triangles with three inside vertices use the cached screen
+        // coordinates. Mixed triangles still clip the original view points.
+        if mask == 0 {
+            scratch.screen.push(preview_screen(camera, width, height, point))
+            inside += 1
+        } else { scratch.screen.push([0.0; 3]) }
+    }
+    if raster.measure { raster.inside_screen_vertices += inside }
+    let points = scratch.points.view_of()
+    let masks = scratch.masks.view_of()
+    let screen = scratch.screen.view_of()
+    for tri in mesh.triangles {
+        let ia = tri.vertices[0].to_u64()
+        let ib = tri.vertices[1].to_u64()
+        let ic = tri.vertices[2].to_u64()
+        let plane = preview_first_plane(masks[ia], masks[ib], masks[ic])
+        let paint: Option<PreviewPaint> = if color { .Some(PreviewPaint { rgb: tri.rgb, handle, textured: tri.textured }) } else { .None }
+        let uv: [[f64; 2]; 3] = if tri.textured != 0 {
+            [mesh.uv[tri.corners[0].to_u64()], mesh.uv[tri.corners[1].to_u64()], mesh.uv[tri.corners[2].to_u64()]]
+        } else { [[0.0; 2]; 3] }
+        if plane == 6 {
+            if raster.measure {
+                raster.submitted += 1
+                raster.fully_inside += 1
+            }
+            let .Some(rgb) = preview_face_rgb(points[ia], points[ib], points[ic], paint) else { continue }
+            preview_fill(mut raster, screen[ia], screen[ib], screen[ic], PreviewPaint { rgb, handle, textured: tri.textured }, uv)?
+        } else { preview_face_from_plane(mut raster, camera, points[ia], points[ib], points[ic], paint, uv, plane)? }
+    }
+}
+
+priv fn blend_video_draw_frame(camera: PreviewCamera, view: StageMatrix, color: bool, mut state: BlendVideoRender,
+                               mut raster: PreviewRaster) needs { PreviewTextureRead } fails { StageError } {
+    let frame_triangles: u64 = 0
+    let handle = state.handle
+    for mesh in state.prepared {
+        if mesh.positions.len() > state.projections_left { fail blend_video_error("video projection work limit exceeded") }
+        if mesh.triangles.len() > state.triangles_left { fail blend_video_error("video triangle work limit exceeded") }
+        state.projections_left -= mesh.positions.len()
+        state.triangles_left -= mesh.triangles.len()
+        frame_triangles += mesh.triangles.len()
+        if frame_triangles > BLEND_VIDEO_FRAME_TRIANGLES { fail StageError { reason: "Blender preview triangle work limit exceeded" } }
+        let n = mesh.positions.len()
+        if n <= BLEND_RETAINED_PROJECTION_VERTICES {
+            if n > state.projection.capacity {
+                state.projection = BlendProjectionScratch {}
+                state.projection = blend_projection_scratch(n)
+            }
+            blend_draw_prepared_video_mesh(mesh, camera, view, handle, color, mut raster, mut state.projection)?
+        } else {
+            state.projection = BlendProjectionScratch {}
+            let scratch = blend_projection_scratch(n)
+            blend_draw_prepared_video_mesh(mesh, camera, view, handle, color, mut raster, mut scratch)?
+        }
+    }
+}
+
+priv fn blend_video_work(raster: PreviewRaster, i: u64, complete: bool) needs { std.sys.Stdio } {
+    if !raster.measure { return }
+    std.sys.Stdio.eprintln("bloodforge raster: {\"frame\":$i,\"complete\":$complete,\"bbox_pixels\":${raster.bounding_samples},\"candidate_work\":${raster.samples},\"covered\":${raster.covered},\"depth_writes\":${raster.depth_writes},\"submitted\":${raster.submitted},\"outside\":${raster.outside},\"clipped\":${raster.clipped},\"fully_inside\":${raster.fully_inside},\"trivial_outside\":${raster.trivial_outside},\"clip_planes\":${raster.clip_planes},\"inside_screen_vertices\":${raster.inside_screen_vertices}}")
+}
+
+priv fn blend_video_pose(source: BlendVideoTimeline, i: u64) -> (PreviewCamera, StageMatrix) fails { StageError } {
     let frame = source.first_frame + i.to_i64()
     let index = blend_video_camera_index(source.cuts, frame)
     let .Some(camera) = source.cameras.get_view(index) else { fail blend_video_error("invalid camera timeline") }
@@ -257,24 +491,29 @@ priv fn blend_video_frame(source: BlendVideoScene, options: PreviewOptions, i: u
         .Fixed(view) => view,
         .Animated(motion) => preview_view(blend_camera_matrix(motion, frame.to_f64())?)?,
     }
+    (camera.optics, view)
+}
+
+priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
+    -> PreviewFrame needs { BeautyCpu, PreviewTextureRead, std.sys.Stdio } fails { StageError } {
+    let (camera, view) = blend_video_pose(source, i)?
+    if state.egl != 0 { return egl_preview_frame(state.egl, camera, view, options.width, options.height)? }
     let raster = preview_raster(options.width, options.height)
-    raster.sample_limit = state.candidates_left
-    raster.tessellation_left = state.tessellation_left
-    state.beauty.material_output = source.material_output
-    let stats = BlendPreviewStats {}
-    for mesh in source.meshes {
-        blend_draw_mesh(source.data, source.ctx, mesh.object, mesh.mesh, camera.optics,
-                        compose(view, mesh.matrix), options.color, mut raster, mut state.clay_materials, mut stats, mut state.beauty)?
+    raster.sample_limit = std.num.min(PREVIEW_CANDIDATE_PIXELS, state.candidates_left)
+    raster.measure = options.timings
+    blend_video_draw_frame(camera, view, options.color, mut state, mut raster) catch {
+        err => {
+            blend_video_work(raster, i, false)
+            fail err
+        }
     }
+    blend_video_work(raster, i, true)
     state.candidates_left -= raster.samples
-    state.tessellation_left = raster.tessellation_left
     move raster.frame
 }
 
-priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError, std.Malformed } {
-    let output = options.output
-    if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
+priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions)
+    -> (BlendVideoInput, BlendVideoTimeline, u64, u64) fails { StageError } {
     if !options.camera.is_empty() { fail blend_video_error("uses the saved active camera or timeline cameras; omit --camera") }
     let ctx = blend_context(data)?
     if !ctx.index.linked.is_empty() { fail blend_video_error("linked Blender IDs are not supported") }
@@ -340,15 +579,34 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
     // R_NO_CAMERA_SWITCH leaves Scene.camera in effect even if markers exist.
     let (cameras, cuts) = blend_video_cameras(data, ctx, scene_block.owner, scene,
         width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame)?
-    let meshes = blend_video_meshes(data, ctx, links, frames, options.color)?
+    let meshes = blend_video_meshes(data, ctx, links, options.color)?
     let material_output = if options.color { blend_color_output(data, dna, r) } else { BlendOutputPolicy.Clay }
-    let camera_label = if cameras.len() == 1 { cameras[0].name.clone() } else { "timeline cameras" }
-    let source = BlendVideoScene { data: move data, ctx: move ctx, cameras: move cameras, cuts: move cuts,
-                                   first_frame, meshes: move meshes, material_output }
-    let mode = if options.color { "color" } else { "clay" }
-    let mesh_count = source.meshes.len()
-    let input = PreviewVideoSource.Blend(move source)
-    publish_preview_video(input, options, fps.to_u64(), frames)?
+    let input = BlendVideoInput { data: move data, ctx: move ctx, meshes: move meshes, material_output }
+    let timeline = BlendVideoTimeline { cameras: move cameras, cuts: move cuts, first_frame }
+    (move input, move timeline, fps.to_u64(), frames)
+}
+
+priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } fails { StageError, std.sys.IoError, std.Malformed } {
+    let output = options.output
+    if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
+    let start = preview_timing_start(options.timings)
+    let (input, timeline, fps, frames) = prepare_blend_video(move data, mut options) catch {
+        err => {
+            preview_timing("prepare", start, false, .None)
+            fail err
+        }
+    }
+    preview_timing("prepare", start, true, .None)
+    let camera_label = if timeline.cameras.len() == 1 { timeline.cameras[0].name.clone() } else { "timeline cameras" }
+    let mode = if options.egl_backend != 0 { "lit-color" } else if options.color { "color" } else { "clay" }
+    let width = options.width
+    let height = options.height
+    let mesh_count = input.meshes.len()
+    let source = PreviewVideoSource.Blend(move timeline)
+    publish_preview_video(source, .Some(move input), options, fps, frames)?
     std.sys.Stdio.eprintln("bloodforge stage: Blender native $mode camera preview ($camera_label; $frames frames at $fps fps; $width x $height; $mesh_count static mesh objects)")
-    std.sys.Stdio.eprintln("bloodforge stage: fixed cameras or direct camera location and XYZ Euler keys, native raster only; no Blender lighting, shader evaluation, compositing or depth of field")
+    if options.egl_backend == 0 {
+        std.sys.Stdio.eprintln("bloodforge stage: fixed cameras or direct camera location and XYZ Euler keys, native raster only; no Blender lighting, shader evaluation, compositing or depth of field")
+    }
 }

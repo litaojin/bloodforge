@@ -182,7 +182,7 @@ priv fn blend_preview_scene(data: [u8], ctx: BlendContext) -> (BlendBlock, Blend
 }
 
 priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuning: BeautyTuning)
-    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
     let ctx = blend_context(data)?

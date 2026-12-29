@@ -142,6 +142,191 @@ class PreviewTests(unittest.TestCase):
         self.failure(self.run_preview('video', ROOM, *common, '--end', '0.1'), 'ffmpeg is required')
         self.assertFalse(list(self.base.iterdir()))
 
+    def test_project_lit_video_requires_an_explicit_backend(self):
+        output = self.base / 'room.mp4'
+        result = self.run_preview('video', ROOM, '--camera', 'Wide', '--lit-color', '-o', output)
+        self.assertEqual(result.returncode, 2)
+        self.failure(result, '--lit-color requires explicit --backend')
+        self.assertFalse(list(self.base.iterdir()))
+
+    @unittest.skipUnless(os.environ.get('BLOODFORGE_TEST_EGL') == '1' and shutil.which('ffmpeg'),
+                         'opt in with BLOODFORGE_TEST_EGL=1 on a Mesa EGL software host')
+    def test_lit_project_video_follows_parent_animation_with_a_fixed_camera(self):
+        ffmpeg = shutil.which('ffmpeg')
+        scene = self.scene('box Child 0.6 0.6 0.2\nmove Child 0 0 -3\n', {}, fps=4, duration=1,
+                           nodes=[{'name': 'Cam', 'camera': {'yfov_degrees': 60}},
+                                  {'name': 'Parent', 'translation': [-1, 0, 0]},
+                                  {'name': 'Child', 'parent': 'Parent', 'material': 'Red'}],
+                           materials={'Red': {'base_color': [0.85, 0.02, 0.01, 1]}},
+                           tracks=[{'node': 'Parent', 'path': 'translation', 'times': [0, 0.75],
+                                    'values': [[-1, 0, 0], [1, 0, 0]]}])
+        output = self.base / 'parent.mp4'
+        result = self.run_preview('video', scene, '--camera', 'Cam', '--lit-color',
+                                  '--backend', 'egl-software', '--width', '96', '--height', '64',
+                                  '--timings', '-o', output, path=Path(ffmpeg).parent)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f'{output}\n')
+        self.assertIn('EGL software', result.stderr)
+        timing = 'bloodforge timing: '
+        rows = [json.loads(line[len(timing):]) for line in result.stderr.splitlines() if line.startswith(timing)]
+        self.assertEqual(sum(r['stage'] == 'egl_upload' and r['ok'] for r in rows), 1)
+        self.assertEqual([r['frame'] for r in rows if r['stage'] == 'egl_render' and r['ok']], list(range(4)))
+        raw = subprocess.check_output([ffmpeg, '-v', 'error', '-threads', '1', '-i', output,
+                                       '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+        self.assertEqual(len(raw), 4 * 96 * 64 * 3)
+        for i, world_x in enumerate((-1, -1/3, 1/3, 1)):
+            frame = raw[i * 96 * 64 * 3:(i + 1) * 96 * 64 * 3]
+            row = frame[32 * 96 * 3:33 * 96 * 3]
+            red = [x for x, (r, g) in enumerate(zip(row[::3], row[1::3])) if r > 120 and r > 2*g]
+            self.assertGreater(len(red), 7)
+            expected = 48 + 32*world_x/(3 * (3**-0.5))
+            self.assertAlmostEqual(sum(red)/len(red) + 0.5, expected, delta=2)
+
+    @unittest.skipUnless(os.environ.get('BLOODFORGE_TEST_EGL') == '1' and shutil.which('ffmpeg'),
+                         'opt in with BLOODFORGE_TEST_EGL=1 on a Mesa EGL software host')
+    def test_lit_project_video_projects_texture_in_authored_uv_orientation(self):
+        ffmpeg = shutil.which('ffmpeg')
+        def chunk(name, data):
+            return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+        top, bottom = bytes([245, 40, 35]), bytes([35, 205, 230])
+        image = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 8, 8, 8, 2, 0, 0, 0))
+        image += chunk(b'IDAT', zlib.compress((b'\0' + top*8)*4 + (b'\0' + bottom*8)*4)) + chunk(b'IEND', b'')
+        (self.base / 'pattern.png').write_bytes(image)
+        scene = self.scene('box Board 2 2 0.05\nmove Board 0 0 -3\n', {}, fps=1, duration=1,
+                           nodes=[{'name': 'Cam', 'camera': {'yfov_degrees': 60}},
+                                  {'name': 'Board', 'material': 'Pattern', 'uv_axes': 'xy'}],
+                           textures={'Mark': 'pattern.png'},
+                           materials={'Pattern': {'texture': 'Mark', 'base_color': [0.4, 1, 1, 1]}})
+        output = self.base / 'pattern.mp4'
+        args = ('--camera', 'Cam', '--lit-color', '--backend', 'egl-software', '--width', '96', '--height', '64', '-o', output)
+        absent = self.run_preview('video', scene, *args)
+        self.failure(absent, 'ffmpeg is required')
+        self.assertCountEqual([p.name for p in self.base.iterdir()], ['pattern.png', 'geometry.bf', scene.name])
+        result = self.run_preview('video', scene, *args, path=Path(ffmpeg).parent)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rgb = subprocess.check_output([ffmpeg, '-v', 'error', '-threads', '1', '-i', output,
+                                       '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+        self.assertEqual(len(rgb), 96*64*3)
+        upper = rgb[(22*96 + 48)*3:(22*96 + 49)*3]
+        lower = rgb[(42*96 + 48)*3:(42*96 + 49)*3]
+        self.assertTrue(130 < upper[0] < 190 and upper[1] < 65 and upper[2] < 65, upper)
+        self.assertTrue(lower[0] < 65 and lower[1] > 150 and lower[2] > 180, lower)
+
+    @unittest.skipUnless(os.environ.get('BLOODFORGE_TEST_EGL') == '1' and shutil.which('ffmpeg'),
+                         'opt in with BLOODFORGE_TEST_EGL=1 on a Mesa EGL software host')
+    def test_project_directional_light_colors_receiver_and_moves_shadow(self):
+        ffmpeg = shutil.which('ffmpeg')
+        width, height = 96, 64
+        geometry = 'box Blocker 0.6 0.6 0.2\nmove Blocker 0 0 -3\nbox Wall 6 4 0.1\nmove Wall 0 0 -5\n'
+        # Light's local -Z points toward the receiver. At +/-45 degrees the
+        # wall shadow is ~2 world units away from the screen-centered blocker.
+        a = [0, 0.382683432365, 0, 0.923879532511]
+        b = [0, -a[1], 0, a[3]]
+
+        def render(label, intensity):
+            scene = self.scene(geometry, {}, fps=2, duration=1,
+                               nodes=[{'name': 'Cam', 'camera': {'yfov_degrees': 60}},
+                                      {'name': 'Wall', 'material': 'Gray'},
+                                      {'name': 'Aim', 'rotation': a},
+                                      {'name': 'Sun', 'parent': 'Aim', 'light': {
+                                          'type': 'directional', 'intensity': intensity, 'color': [1, 0, 0]}}],
+                               materials={'Gray': {'base_color': [0.45, 0.45, 0.45, 1]}},
+                               tracks=[{'node': 'Aim', 'path': 'rotation', 'times': [0, 0.5], 'values': [a, b]}])
+            output = self.base / f'{label}.mp4'
+            result = self.run_preview('video', scene, '--camera', 'Cam', '--lit-color',
+                                      '--backend', 'egl-software', '--width', str(width), '--height', str(height),
+                                      '-o', output, path=Path(ffmpeg).parent)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            raw = subprocess.check_output([ffmpeg, '-v', 'error', '-threads', '1', '-i', output,
+                                           '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+            self.assertEqual(len(raw), 2 * width * height * 3)
+            return raw
+
+        def rgb(raw, frame, x):
+            start = ((frame * height + 32) * width + x) * 3
+            return tuple(raw[start:start + 3])
+
+        strong, weak = render('strong', 1.5), render('weak', 0.2)
+        for frame, shadow_x, lit_x in [(0, 26, 70), (1, 70, 26)]:
+            lit, shadow, dim = rgb(strong, frame, lit_x), rgb(strong, frame, shadow_x), rgb(weak, frame, lit_x)
+            self.assertGreater(lit[0], shadow[0] + 35, (frame, lit, shadow))
+            self.assertGreater(lit[0], dim[0] + 25, (frame, lit, dim))
+            self.assertGreater(lit[0], max(lit[1:]) + 35, lit)
+            self.assertLess(max(shadow) - min(shadow), 10, shadow)
+
+    @unittest.skipUnless(os.environ.get('BLOODFORGE_TEST_EGL') == '1' and shutil.which('ffmpeg'),
+                         'opt in with BLOODFORGE_TEST_EGL=1 on a Mesa EGL software host')
+    def test_project_point_light_attenuates_and_follows_animated_parent(self):
+        ffmpeg = shutil.which('ffmpeg')
+        w, h = 96, 64
+        scene = self.scene('box Wall 6 4 0.1\nmove Wall 0 0 -5\n', {}, fps=3, duration=1,
+                           nodes=[{'name': 'Cam', 'camera': {'yfov_degrees': 60}},
+                                  {'name': 'Wall', 'material': 'Gray'},
+                                  {'name': 'Rig'},
+                                  {'name': 'Lamp', 'parent': 'Rig', 'translation': [0, 0, -3],
+                                   'light': {'type': 'point', 'intensity': 6, 'color': [1, 0, 0], 'range': 4}}],
+                           materials={'Gray': {'base_color': [0.35, 0.35, 0.35, 1]}},
+                           tracks=[{'node': 'Rig', 'path': 'translation', 'times': [0, 1/3, 2/3],
+                                    'values': [[-2, 0, 0], [-2, 0, 0.8], [2, 0, 0]]}])
+        output = self.base / 'point.mp4'
+        result = self.run_preview('video', scene, '--camera', 'Cam', '--lit-color',
+                                  '--backend', 'egl-software', '--width', str(w), '--height', str(h),
+                                  '-o', output, path=Path(ffmpeg).parent)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        raw = subprocess.check_output([ffmpeg, '-v', 'error', '-threads', '1', '-i', output,
+                                       '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+        self.assertEqual(len(raw), 3 * w * h * 3)
+
+        def rgb(frame, x):
+            start = ((frame * h + h//2) * w + x) * 3
+            return tuple(raw[start:start + 3])
+
+        # The wall samples are at x ~= +/-2, z=-4.95. The opposite sample
+        # is beyond the range of 4 even before accounting for its depth.
+        near, far, outside = rgb(0, 25), rgb(1, 25), rgb(2, 25)
+        self.assertGreater(near[0], far[0] + 30, (near, far))
+        self.assertGreater(far[0], outside[0] + 20, (far, outside))
+        self.assertLess(max(outside) - min(outside), 8, outside)
+        self.assertLess(max(abs(a-b) for a, b in zip(outside, rgb(0, 70))), 8)
+        moved = rgb(2, 70)
+        self.assertGreater(moved[0], max(moved[1:]) + 50, moved)
+        self.assertLess(abs(moved[0] - near[0]), 8, (moved, near))
+        self.assertIn('authored point light (unshadowed)', result.stderr)
+
+    def test_layout_changes_only_safe_frame_pixels_in_animated_room(self):
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('ffmpeg is required for video verification')
+        tools = self.base / 'tools'
+        tools.mkdir()
+        raw = self.base / 'raw.rgb'
+        encoder = tools / 'ffmpeg'
+        encoder.write_text(f'#!{sys.executable}\n'
+                           'import pathlib, subprocess, sys\n'
+                           'pixels = sys.stdin.buffer.read()\n'
+                           f'pathlib.Path({str(raw)!r}).write_bytes(pixels)\n'
+                           f'raise SystemExit(subprocess.run([{ffmpeg!r}, *sys.argv[1:]], input=pixels).returncode)\n')
+        encoder.chmod(0o700)
+        outputs = []
+        for mode in ('clay', 'layout'):
+            output = self.base / f'{mode}.mp4'
+            result = self.run_preview('video', ROOM, '--camera', 'Follow', '--end', '.25',
+                                      '--width', '160', '--height', '90', f'--{mode}', '-o', output, path=tools)
+            self.success(result, output)
+            outputs.append(raw.read_bytes())
+        clean, layout = outputs
+        stride = 160*90*3
+        self.assertEqual(len(clean), 6*stride)
+        self.assertGreater(len({clean[i:i+stride] for i in range(0, len(clean), stride)}), 1)
+        expected = bytearray(clean)
+        for base in range(0, len(clean), stride):
+            for y in range(9, 81):
+                for x in range(16, 144):
+                    if x in (16, 143) or y in (9, 80):
+                        offset = base + (y*160+x)*3
+                        expected[offset:offset+3] = b'\xff\xff\xff'
+        self.assertTrue(layout == expected, 'layout differs from the clean RGB plus the safe frame')
+
     def test_video_encodes_animated_room_at_scene_fps(self):
         ffmpeg, ffprobe = shutil.which('ffmpeg'), shutil.which('ffprobe')
         if not ffmpeg or not ffprobe:

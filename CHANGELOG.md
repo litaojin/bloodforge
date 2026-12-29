@@ -2,6 +2,14 @@
 
 ## Unreleased / 未发布
 
+- `stage video --layout` adds an opt-in framing guide to the native CPU clay render for `.blend` and `.bfs.json`, without changing saved camera motion or clean modes. / `.blend` 和 `.bfs.json` 视频可显式用 `--layout` 在 CPU 白模上加构图安全框，不改已保存的运镜或干净输出。
+- Linux video has an experimental explicit EGL lit-color mode for `.blend` and `.bfs.json`. Projects reuse uploaded geometry and textures, and sample one authored directional light with shadows and one unshadowed point light. `.blend` uses fixed directional lighting. A hardware request never falls back to software. / Linux 的 `.blend` 和 `.bfs.json` 视频支持实验性的显式 EGL 光照模式。工程复用已上传的几何和贴图，支持一个带阴影的自定义方向光及一个不投影的点光；`.blend` 使用固定方向光。硬件请求不回退到软件。
+- Native `.blend` video reuses screen projections for triangles wholly in view. Trusted local clips may explicitly opt into `--extended-work` for larger job-wide budgets without changing frame limits or render settings. / 原生 `.blend` 视频复用完全在视锥内的三角形的屏幕投影；可信的本地片段可显式使用 `--extended-work` 放宽作业累计预算，不改单帧上限或渲染设置。
+- CPU `.blend` video accepts `--cpu-frame-workers 2` for bounded two-frame batches when the remaining budget permits. Serial is still the default; encoded order and work limits are unchanged. / CPU `.blend` 视频可显式启用 `--cpu-frame-workers 2`，只在剩余预算充足时成对渲染；默认仍串行，编码顺序和工作上限不变。
+- Native `.blend` video reuses frustum plane classifications at shared vertices and skips unchanged clipping passes. Intersecting faces keep the original clipping and interpolation order. / 原生 `.blend` 视频复用共享顶点的视锥分类，跳过不会改变几何的裁剪步骤；相交面保留原有裁剪与插值顺序。
+- The native preview raster narrows wide triangle scans before the existing pixel tests. `.blend` video `--timings` also reports per-frame raster work. / 原生预览在原有逐像素判定前收窄宽三角形的扫描范围；`.blend` 视频的 `--timings` 另报逐帧光栅工作量。
+- Native `.blend` video supports optional `--timings` diagnostics on stderr for input, scene setup, frame work and FFmpeg interaction. / 原生 `.blend` 视频可用 `--timings` 在 stderr 分段记录读入、场景准备、逐帧工作和 FFmpeg 交互耗时。
+- Native `.blend` video prepares static mesh positions, triangulation, material bindings and corner UVs once per clip. Camera projection and clipping remain per frame, with separate preparation, cache memory and render work limits. / 原生 `.blend` 视频在每段开始时只准备一次静态网格坐标、三角化、材质绑定和面角 UV；相机投影和裁剪仍逐帧执行，准备、缓存内存和渲染工作量分别设限。
 - The source checkout now runs the same native CLI as the standalone executable. `bloodforge INPUT.bf` writes mesh JSON to stdout. The Python CLI, its setup targets, top-level `build` and `inspect`, and OBJ/STL output were removed. GLB rendering and re-export, older Blender compatibility, Mitsuba and OIDN workflows, `--look`, and beauty video have no replacement in the current CLI.
 - 源码目录现使用与独立可执行程序相同的原生 CLI。`bloodforge INPUT.bf` 将网格 JSON 写到标准输出。已移除 Python CLI 及其环境安装目标、顶层 `build` 和 `inspect` 以及 OBJ/STL 输出。当前 CLI 不提供 GLB 渲染和转存、旧版 Blender 兼容、Mitsuba 和 OIDN 流程、`--look` 或 beauty 视频的替代功能。
 

@@ -1,0 +1,37 @@
+namespace bloodforge
+
+priv fn blend_egl_stage(state: BlendVideoRender, frames: u64) needs { BeautyCpu } fails { StageError } {
+    let total: u64 = 0
+    for mesh in state.prepared { total += mesh.triangles.len() }
+    if total > state.triangles_left/frames { fail blend_video_error("EGL video triangle work limit exceeded") }
+    for mesh in state.prepared {
+        let world = Vec.with_capacity<[f64; 4]>(mesh.positions.len())
+        for p in mesh.positions { world.push(preview_vertex(mesh.matrix, [p[0], p[1], p[2]])?) }
+        for tri in mesh.triangles {
+            let a = world[tri.vertices[0].to_u64()]
+            let b = world[tri.vertices[1].to_u64()]
+            let c = world[tri.vertices[2].to_u64()]
+            let uv: [[f64; 2]; 3] = if tri.textured == 0 { [[0.0; 2]; 3] }
+                     else { [mesh.uv[tri.corners[0].to_u64()], mesh.uv[tri.corners[1].to_u64()], mesh.uv[tri.corners[2].to_u64()]] }
+            let vertices: [f64; 15] = [a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2],
+                                       uv[0][0], uv[0][1], uv[1][0], uv[1][1], uv[2][0], uv[2][1]]
+            if BeautyCpu.egl_triangle(state.egl, state.handle, vertices, tri.rgb, tri.textured) == 0 {
+                fail blend_video_error("unable to stage EGL geometry or texture within preview limits")
+            }
+        }
+    }
+}
+
+priv fn egl_preview_frame(egl: u64, optics: PreviewCamera, view: StageMatrix, width: u64, height: u64)
+    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
+    let a = view.rows[0]
+    let b = view.rows[1]
+    let c = view.rows[2]
+    let camera: [f64; 18] = [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3],
+                             optics.near, optics.far, optics.half_x, optics.half_y, optics.shift_x, optics.shift_y]
+    let rgb: Vec<u8> = Vec.filled(width*height*3, 0)
+    if BeautyCpu.egl_render(egl, camera, mut rgb.items.slice_mut(0, width*height*3)) == 0 {
+        fail StageError { reason: "EGL frame rendering or readback failed" }
+    }
+    PreviewFrame { width, height, rgb: move rgb }
+}

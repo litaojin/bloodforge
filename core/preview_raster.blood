@@ -1,5 +1,10 @@
 namespace bloodforge
 
+// Rendering workers may sample prepared textures, but cannot create or mutate them.
+shareable extern service PreviewTextureRead {
+    fn sample_rgb(handle: u64, material: u32, u: f64, v: f64) -> u32 = "bf_preview_base_rgb";
+}
+
 @derive(Copy)
 priv struct PreviewCamera {
     index: u64
@@ -23,6 +28,17 @@ priv struct PreviewRaster {
     frame: PreviewFrame
     depth: Vec<f64>
     samples: u64 = 0
+    bounding_samples: u64 = 0
+    measure: bool = false
+    covered: u64 = 0
+    depth_writes: u64 = 0
+    submitted: u64 = 0
+    outside: u64 = 0
+    clipped: u64 = 0
+    fully_inside: u64 = 0
+    inside_screen_vertices: u64 = 0
+    trivial_outside: u64 = 0
+    clip_planes: u64 = 0
     sample_limit: u64 = PREVIEW_CANDIDATE_PIXELS
     tessellation_left: Option<u64> = .None
 }
@@ -138,7 +154,7 @@ priv fn preview_screen(camera: PreviewCamera, width: u64, height: u64, point: [f
 }
 
 priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f64; 3], paint: PreviewPaint,
-                     uv: [[f64; 2]; 3]) needs { BeautyCpu } fails { StageError } {
+                     uv: [[f64; 2]; 3]) needs { PreviewTextureRead } fails { StageError } {
     let abx = b[0] - a[0]
     let aby = b[1] - a[1]
     let acx = c[0] - a[0]
@@ -151,22 +167,62 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     let y0 = std.f64.floor(std.num.min(a[1], std.num.min(b[1], c[1]))).to_u64()
     let x1 = std.num.min(width, std.f64.ceil(std.num.max(a[0], std.num.max(b[0], c[0]))).to_u64())
     let y1 = std.num.min(height, std.f64.ceil(std.num.max(a[1], std.num.max(b[1], c[1]))).to_u64())
-    raster.samples += (x1 - x0) * (y1 - y0)
-    if raster.samples > raster.sample_limit { fail StageError { reason: "preview raster work limit exceeded" } }
+    let columns = x1 - x0
+    let rows = y1 - y0
+    if raster.measure { raster.bounding_samples += columns * rows }
+    let narrow_span = columns >= 16 && columns * rows >= 256
+    if !narrow_span {
+        raster.samples += columns * rows
+        if raster.samples > raster.sample_limit { fail StageError { reason: "preview raster work limit exceeded" } }
+    }
+    let sign = if area < 0.0 { -1.0 } else { 1.0 }
+    let magnitude = std.f64.abs(area)
+    // Signed numerators of wb, wc and wa, expressed as slope*dx + bias.
+    // The slack covers the original barycentric tolerance and rounding in
+    // the rearrangement, using bounds on every product over the viewport.
+    let slopes = [sign*acy, -sign*aby, sign*(aby-acy)]
+    let bias_y = [-sign*acx, sign*abx, sign*(acx-abx)]
+    let slack = magnitude*1e-10 + 1e-14*(magnitude + width.to_f64()*(std.f64.abs(acy)+std.f64.abs(aby))
+                                         + height.to_f64()*(std.f64.abs(acx)+std.f64.abs(abx)))
     // Reciprocal depth is affine over the projected triangle. The near-plane
     // normalization keeps it in [0, 1]; larger values are closer to the camera.
     let inv_area = 1.0/area
     for y in y0..y1 {
         let dy = y.to_f64() + 0.5 - a[1]
-        for x in x0..x1 {
+        let lo = x0
+        let hi = x1
+        if narrow_span {
+            let left = x0.to_f64()
+            let right = x1.to_f64()
+            for edge in 0..3 {
+                let slope = slopes[edge]
+                if std.f64.abs(slope) < 1e-15 { continue }
+                let bias = (if edge == 2 { magnitude } else { 0.0 }) + bias_y[edge]*dy
+                let cut = (-slack-bias)/slope + a[0] - 0.5
+                // Round outward by at least one pixel. Final inclusion,
+                // interpolation, and depth ties still use the old equations.
+                if slope > 0.0 {
+                    left = std.num.max(left, std.f64.floor(cut)-1.0)
+                } else {
+                    right = std.num.min(right, std.f64.ceil(cut)+2.0)
+                }
+            }
+            lo = std.num.clamp(left, x0.to_f64(), x1.to_f64()).to_u64()
+            hi = std.num.clamp(right, lo.to_f64(), x1.to_f64()).to_u64()
+            raster.samples += std.num.max(1, hi-lo)
+            if raster.samples > raster.sample_limit { fail StageError { reason: "preview raster work limit exceeded" } }
+        }
+        for x in lo..hi {
             let dx = x.to_f64() + 0.5 - a[0]
             let wb = (dx * acy - dy * acx) * inv_area
             let wc = (abx * dy - aby * dx) * inv_area
             let wa = 1.0 - wb - wc
             if wa < -1e-10 || wb < -1e-10 || wc < -1e-10 { continue }
+            if raster.measure { raster.covered += 1 }
             let depth = wa*a[2] + wb*b[2] + wc*c[2]
             let pixel = y * width + x
             if depth > raster.depth[pixel] {
+                if raster.measure { raster.depth_writes += 1 }
                 raster.depth[pixel] = depth
                 let p = 3*pixel
                 let rgb = paint.rgb
@@ -177,7 +233,7 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
                     let uc = wc*c[2]
                     let u = (ua*uv[0][0] + ub*uv[1][0] + uc*uv[2][0])/depth
                     let v = (ua*uv[0][1] + ub*uv[1][1] + uc*uv[2][1])/depth
-                    rgb = BeautyCpu.base_rgb(paint.handle, paint.textured, u, v)
+                    rgb = PreviewTextureRead.sample_rgb(paint.handle, paint.textured, u, v)
                 }
                 raster.frame.rgb[p] = (rgb >> 16).to_u8()
                 raster.frame.rgb[p+1] = ((rgb >> 8) & 255).to_u8()
@@ -187,13 +243,88 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     }
 }
 
+test "preview skips empty regions of a thin diagonal without dropping pixels" {
+    let raster = preview_raster(128, 128)
+    raster.sample_limit = 4096
+    let a: [f64; 3] = [0.0, 0.0, 0.5]
+    let b: [f64; 3] = [128.0, 127.0, 0.5]
+    let c: [f64; 3] = [127.0, 128.0, 0.5]
+    provide { PreviewTextureRead } {
+        preview_fill(mut raster, a, b, c, PreviewPaint { rgb: 16777215 }, [[0.0; 2]; 3])?
+    }
+    // Independent integer half-plane check, using doubled pixel centers.
+    // (127.5, 127.5) lies exactly on the edge opposite a.
+    for y in 0..128 {
+        for x in 0..128 {
+            let px = 2*x + 1
+            let py = 2*y + 1
+            let expected = 127*px <= 128*py && 127*py <= 128*px && px+py <= 510
+            assert (raster.depth[y*128+x] > 0.0) == expected
+        }
+    }
+    assert raster.samples < 4096
+}
+
 priv fn preview_face(mut raster: PreviewRaster, camera: PreviewCamera, a: [f64; 4], b: [f64; 4], c: [f64; 4])
-    needs { BeautyCpu } fails { StageError } {
+    needs { PreviewTextureRead } fails { StageError } {
     preview_face_paint(mut raster, camera, a, b, c, .None, [[0.0; 2]; 3])?
 }
 
 priv fn preview_face_paint(mut raster: PreviewRaster, camera: PreviewCamera, a: [f64; 4], b: [f64; 4], c: [f64; 4],
-                          color: Option<PreviewPaint>, uv: [[f64; 2]; 3]) needs { BeautyCpu } fails { StageError } {
+                          color: Option<PreviewPaint>, uv: [[f64; 2]; 3]) needs { PreviewTextureRead } fails { StageError } {
+    preview_face_from_plane(mut raster, camera, a, b, c, color, uv, 0)?
+}
+
+priv fn preview_planes(camera: PreviewCamera) -> [[f64; 4]; 6] {
+    [
+        [0.0, 0.0, 1.0, -camera.near], [0.0, 0.0, -1.0, camera.far],
+        [1.0, 0.0, camera.half_x - camera.shift_x, 0.0], [-1.0, 0.0, camera.half_x + camera.shift_x, 0.0],
+        [0.0, 1.0, camera.half_y - camera.shift_y, 0.0], [0.0, -1.0, camera.half_y + camera.shift_y, 0.0],
+    ]
+}
+
+priv fn preview_plane_mask(point: [f64; 4], planes: [[f64; 4]; 6]) -> u64 {
+    let mask: u64 = 0
+    for i in 0..6 {
+        if !(preview_dot(point, planes[i]) + planes[i][3] >= 0.0) { mask |= 1 << i }
+    }
+    mask
+}
+
+// Skip only the unchanged prefix of clipping. After the first mixed plane,
+// generated intersections must see all later planes in the original order.
+priv fn preview_first_plane(a: u64, b: u64, c: u64) -> u64 {
+    let any = a | b | c
+    if any == 0 { return 6 }
+    let all = a & b & c
+    for i in 0..6 {
+        let bit: u64 = 1 << i
+        if (any & bit) != 0 { return if (all & bit) != 0 { 7 } else { i } }
+    }
+    6
+}
+
+test "preview outcodes respect saved plane order and on-plane vertices" {
+    assert preview_first_plane(0, 0, 0) == 6
+    assert preview_first_plane(8, 8, 8) == 7
+    assert preview_first_plane(9, 8, 8) == 0
+    assert preview_first_plane(0, 16, 16) == 4
+    let planes = preview_planes(PreviewCamera { index: 0, near: 0.5, far: 4.0, half_x: 1.0, half_y: 1.0 })
+    assert preview_plane_mask([-0.5, 0.5, 0.5, 0.0], planes) == 0
+    assert preview_plane_mask([-0.6, 0.6, 0.5, 0.0], planes) == 36
+}
+
+priv fn preview_face_from_plane(mut raster: PreviewRaster, camera: PreviewCamera, a: [f64; 4], b: [f64; 4], c: [f64; 4],
+                                color: Option<PreviewPaint>, uv: [[f64; 2]; 3], first_plane: u64)
+    needs { PreviewTextureRead } fails { StageError } {
+    if raster.measure { raster.submitted += 1 }
+    if first_plane == 7 {
+        if raster.measure {
+            raster.outside += 1
+            raster.trivial_outside += 1
+        }
+        return
+    }
     let clipped = PreviewPolygon {}
     clipped.points[0] = a
     clipped.points[1] = b
@@ -202,22 +333,25 @@ priv fn preview_face_paint(mut raster: PreviewRaster, camera: PreviewCamera, a: 
     let textured = paint.textured != 0
     if textured { for i in 0..3 { clipped.uv[i] = uv[i] } }
     clipped.size = 3
-    let planes: [[f64; 4]; 6] = [
-        [0.0, 0.0, 1.0, -camera.near], [0.0, 0.0, -1.0, camera.far],
-        [1.0, 0.0, camera.half_x - camera.shift_x, 0.0], [-1.0, 0.0, camera.half_x + camera.shift_x, 0.0],
-        [0.0, 1.0, camera.half_y - camera.shift_y, 0.0], [0.0, -1.0, camera.half_y + camera.shift_y, 0.0],
-    ]
+    let cut = false
+    let planes = preview_planes(camera)
     let axes: [u64; 6] = [2, 2, 0, 0, 1, 1]
-    for i in 0..6 {
+    for i in first_plane..6 {
+        if raster.measure { raster.clip_planes += 1 }
+        if raster.measure && !cut {
+            for j in 0..clipped.size {
+                if preview_dot(clipped.points[j], planes[i]) + planes[i][3] < 0.0 { cut = true }
+            }
+        }
         clipped = clip_preview(clipped, planes[i], axes[i], textured)
-        if clipped.size < 3 { return }
+        if clipped.size < 3 {
+            if raster.measure { raster.outside += 1 }
+            return
+        }
     }
-    // Flat neutral clay under a camera-relative key, with ambient fill.
-    // Convert the cross product back from the positive-depth handedness.
-    let n = normalize(cross(preview_sub(b, a), preview_sub(c, a))) catch { StageError { .. } => return }
-    let light = 0.334*n[0] - 0.459*n[1] + 0.835*n[2]
-    let shade = (105.0 + 125.0*std.num.clamp(light, 0.0, 1.0)).to_u8().to_u32()
-    if color.is_none() { paint.rgb = shade * 65793 }
+    if cut { raster.clipped += 1 }
+    let .Some(rgb) = preview_face_rgb(a, b, c, color) else { return }
+    paint.rgb = rgb
     let w = raster.frame.width
     let h = raster.frame.height
     let first = preview_screen(camera, w, h, clipped.points[0])
@@ -230,12 +364,26 @@ priv fn preview_face_paint(mut raster: PreviewRaster, camera: PreviewCamera, a: 
     }
 }
 
+priv fn preview_face_rgb(a: [f64; 4], b: [f64; 4], c: [f64; 4], color: Option<PreviewPaint>) -> Option<u32> {
+    let normal = cross(preview_sub(b, a), preview_sub(c, a))
+    if color is .Some(paint) {
+        // preview_vertex limits coordinates to 1e100. Their cross product and
+        // its length are finite; unlit color only needs the zero-area check.
+        if normal[0] == 0.0 && normal[1] == 0.0 && normal[2] == 0.0 { return .None }
+        return .Some(paint.rgb)
+    }
+    // Flat neutral clay under a camera-relative key, with ambient fill.
+    // Convert the cross product back from the positive-depth handedness.
+    let n = normalize(normal) catch { StageError { .. } => return .None }
+    let light = 0.334*n[0] - 0.459*n[1] + 0.835*n[2]
+    let shade = (105.0 + 125.0*std.num.clamp(light, 0.0, 1.0)).to_u8().to_u32()
+    .Some(shade * 65793)
+}
+
 priv fn preview_frame(doc: std.json.DocNode, project: StageProject, camera: PreviewCamera, width: u64, height: u64, time: f64)
-    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
+    -> PreviewFrame needs { PreviewTextureRead } fails { StageError } {
     let indices = project.indices
-    let nodes = project.nodes.clone()
-    let _ = animate(doc, indices, mut nodes, project.duration, time)?
-    let stage = world_matrices(nodes, indices)?
+    let stage = project_preview_world(doc, project, time)?
     let view = preview_view(stage.matrices[camera.index])?
     let raster = preview_raster(width, height)
     for mesh in project.meshes.objects {

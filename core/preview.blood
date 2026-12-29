@@ -2,6 +2,11 @@ namespace bloodforge
 
 priv struct PreviewOptions {
     color: bool = false
+    layout: bool = false
+    timings: bool = false
+    extended_work: bool = false
+    cpu_frame_workers: u64 = 1
+    egl_backend: u32 = 0 // 0 = existing CPU, 1 = hardware, 2 = explicit software
     camera: str = ""
     output: str = ""
     width: u64 = 0
@@ -46,9 +51,14 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         if !seen.insert(flag.clone()) { fail StageError { reason: "duplicate option: $flag" } }
         i += 1
         if flag == "--clay" { continue }
+        if flag == "--layout" && video { options.layout = true; continue }
         if flag == "--color" && blend { options.color = true; continue }
+        if flag == "--lit-color" && video { options.color = true; continue }
+        if flag == "--timings" && video { options.timings = true; continue }
+        if flag == "--extended-work" && video && blend { options.extended_work = true; continue }
         if flag != "--camera" && flag != "--width" && flag != "--height" && flag != "--time" &&
-           flag != "--output" && !(flag == "--end" && video) {
+           flag != "--output" && !(flag == "--end" && video) && !(flag == "--backend" && video) &&
+           !(flag == "--cpu-frame-workers" && video && blend) {
             fail StageError { reason: "unsupported native preview option: $flag" }
         }
         if i >= argv.len() || argv[i].is_empty() { fail StageError { reason: "missing value for $flag" } }
@@ -59,10 +69,35 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         if flag == "--time" { options.time = preview_seconds(value, flag)? }
         if flag == "--end" { options.end = .Some(preview_seconds(value, flag)?) }
         if flag == "--output" { options.output = value.clone() }
+        if flag == "--cpu-frame-workers" {
+            options.cpu_frame_workers = match value {
+                "1" => 1,
+                "2" => 2,
+                _ => fail StageError { reason: "--cpu-frame-workers must be 1 or 2" },
+            }
+        }
+        if flag == "--backend" {
+            options.egl_backend = match value {
+                "egl" => 1,
+                "egl-software" => 2,
+                _ => fail StageError { reason: "--backend must be egl or egl-software" },
+            }
+        }
         i += 1
     }
+    if options.layout && (seen.contains("--clay") || options.color) {
+        fail StageError { reason: "--layout is exclusive with --clay, --color, and --lit-color" }
+    }
+    if seen.contains("--lit-color") {
+        if seen.contains("--clay") || seen.contains("--color") { fail StageError { reason: "--lit-color is exclusive with --clay and --color" } }
+        if options.egl_backend == 0 { fail StageError { reason: "--lit-color requires explicit --backend egl or egl-software" } }
+    } else if options.egl_backend != 0 { fail StageError { reason: "--backend requires --lit-color" } }
+    if options.egl_backend != 0 && seen.contains("--cpu-frame-workers") { fail StageError { reason: "CPU frame workers do not apply to EGL" } }
     if options.color && seen.contains("--clay") { fail StageError { reason: "--clay and --color are mutually exclusive" } }
-    if !options.color && !seen.contains("--clay") { fail StageError { reason: "native previews require explicit --clay (or --color for .blend)" } }
+    if !options.layout && !options.color && !seen.contains("--clay") {
+        let more = if video { "; video also accepts --layout or --lit-color with an explicit backend" } else { "" }
+        fail StageError { reason: "native previews require explicit --clay (or --color for .blend)$more" }
+    }
     if !blend && options.camera.is_empty() { fail StageError { reason: "specify --camera NAME" } }
     if options.output.is_empty() { fail StageError { reason: "specify -o or --output" } }
     let expected = if video { "mp4" } else { "png" }
@@ -141,14 +176,22 @@ priv fn png_chunk(mut file: std.bytes.Bytes, kind: str, data: [u8]) {
 }
 
 priv fn render_preview(path: str, move options: PreviewOptions, video: bool, blend: bool)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu, PreviewTextureRead, std.tasks.Tasks }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if blend {
-        let data = blend_read(path)?
         if video {
+            let start = preview_timing_start(options.timings)
+            let data = blend_read(path) catch {
+                err => {
+                    preview_timing("input", start, false, .None)
+                    fail err
+                }
+            }
+            preview_timing("input", start, true, .None)
             render_blend_video(move data, move options)?
             return
         }
+        let data = blend_read(path)?
         let handle = if options.color { BeautyCpu.create() } else { 0 }
         if options.color && handle == 0 { fail StageError { reason: "unable to allocate color snapshot materials" } }
         defer BeautyCpu.destroy(handle)
@@ -157,8 +200,11 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
     }
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
+    let start = preview_timing_start(options.timings)
     let source = std.sys.Fs.read_text(path)?
     let parsed = std.json.Doc.parse(source)?
+    preview_timing("input", start, true, .None)
+    let start_project = preview_timing_start(options.timings)
     let doc = parsed.root()
     let project = load_stage_project(doc, path)?
     if options.time > project.duration { fail StageError { reason: "time must be within the scene duration" } }
@@ -168,22 +214,27 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
     if video {
         let fps = project.fps
         let frames = preview_video_samples(options, project.duration, fps)?
+        preview_timing("prepare", start_project, true, .None)
         let source = PreviewVideoSource.Project { doc, project: move project, camera }
-        publish_preview_video(source, options, fps, frames)?
+        publish_preview_video(source, .None, options, fps, frames)?
     } else {
         let frame = preview_frame(doc, project, camera, options.width, options.height, options.time)?
         publish_bytes(output, preview_png(frame))?
     }
 }
 
-priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, BeautyCpu } {
+priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } {
     let verb = if video { "video" } else { "snapshot" }
     if argv.len() < 3 {
         let end = if video { " [--end SECONDS]" } else { "" }
         let extension = if video { "mp4" } else { "png" }
-        std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json --camera NAME [--time SECONDS]$end [--width W] [--height H] --clay -o OUTPUT.$extension")
+        let mode = if video { "(--clay | --layout)" } else { "--clay" }
+        std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json --camera NAME [--time SECONDS]$end [--width W] [--height H] $mode -o OUTPUT.$extension")
         if video {
-            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color) [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.mp4")
+            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--timings] [--extended-work] -o OUTPUT.mp4")
+            std.sys.Stdio.eprintln("         CPU .blend video also accepts --cpu-frame-workers (1 | 2); default 1")
+            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --lit-color --backend (egl | egl-software) [same video options]")
+            std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --camera NAME --lit-color --backend (egl | egl-software) [--timings] -o OUTPUT.mp4")
         } else {
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend (--clay | --color) [--camera NAME] [--width W] [--height H] -o OUTPUT.png")
         }

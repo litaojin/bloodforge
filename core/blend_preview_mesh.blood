@@ -180,14 +180,24 @@ priv fn blend_tessellate(points: Vec<[f64; 4]>, refs: [u64], mut triangles: Vec<
     true
 }
 
-priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock, camera: PreviewCamera,
-                       model_view: StageMatrix, color: bool, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
-                       mut stats: BlendPreviewStats, mut beauty: BlendBeauty) needs { BeautyCpu } fails { StageError } {
+priv struct BlendMeshArrays {
+    row: BlendRecord
+    nf: u64
+    nv: u64
+    nc: u64
+    attrs: Option<BlendBlock>
+    attr_count: u64
+    positions: BlendArray
+    corners: BlendArray
+    offsets: BlendArray
+}
+
+priv fn blend_mesh_arrays(data: [u8], ctx: BlendContext, mesh: BlendBlock) -> Option<BlendMeshArrays> fails { StageError } {
     let row = blend_record(ctx.dna, mesh, "Mesh")?
     let face_count = blend_integer(data, ctx.dna, row, "totpoly")?
     let vertex_count = blend_integer(data, ctx.dna, row, "totvert")?
     let corner_count = blend_integer(data, ctx.dna, row, "totloop")?
-    if face_count == 0 { return }
+    if face_count == 0 { return .None }
     if face_count < 0 || vertex_count <= 0 || corner_count <= 0 || face_count > corner_count / 3 {
         fail StageError { reason: "invalid Blender mesh geometry counts" }
     }
@@ -210,6 +220,37 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
     if std.bytes.load_i32_le(data, offsets.at) != 0 || std.bytes.load_i32_le(data, offsets.at + 4*nf).to_i64() != corner_count {
         fail StageError { reason: "invalid Blender mesh face offset endpoints" }
     }
+    .Some(BlendMeshArrays { row, nf, nv, nc, attrs, attr_count: size.to_u64(), positions, corners, offsets })
+}
+
+priv fn blend_mesh_point(data: [u8], positions: BlendArray, i: u64) -> [f64; 4] {
+    let at = blend_array_at(positions, i, 12)
+    [blend_f32(data, at), blend_f32(data, at+4), blend_f32(data, at+8), 0.0]
+}
+
+priv fn blend_face_end(data: [u8], arrays: BlendMeshArrays, face: u64, first: u64) -> u64 fails { StageError } {
+    let end = std.bytes.load_i32_le(data, arrays.offsets.at + 4*(face+1)).to_i64()
+    if end < first.to_i64() + 3 || end > arrays.nc.to_i64() { fail StageError { reason: "invalid Blender mesh face offsets" } }
+    end.to_u64()
+}
+
+priv fn blend_face_triangles(data: [u8], arrays: BlendMeshArrays, local: Vec<[f64; 4]>, first: u64, end: u64,
+                            mut refs: Vec<u64>, mut tris: Vec<[u64; 3]>, mut budget: Option<u64>) -> bool fails { StageError } {
+    if end - first > 512 { return false }
+    refs.clear()
+    for j in first..end {
+        let index = std.bytes.load_i32_le(data, blend_array_at(arrays.corners, j, 4)).to_i64()
+        if index < 0 || index >= arrays.nv.to_i64() { fail StageError { reason: "Blender mesh corner references an invalid vertex" } }
+        refs.push(index.to_u64())
+    }
+    if refs.len() == 3 { tris.clear(); tris.push([0,1,2]); return true }
+    blend_tessellate(local, refs.view_of(), mut tris, mut budget)?
+}
+
+priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock, camera: PreviewCamera,
+                       model_view: StageMatrix, color: bool, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
+                       mut stats: BlendPreviewStats, mut beauty: BlendBeauty) needs { BeautyCpu, PreviewTextureRead } fails { StageError } {
+    let .Some(arrays) = blend_mesh_arrays(data, ctx, mesh)? else { return }
     let native = beauty.handle != 0
     let slots = if native { [] } else { blend_surface_slots(data, ctx, object, mesh, mut materials)? }
     let beauty_slots: Vec<BeautyMaterial> = []
@@ -222,27 +263,24 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
             beauty_slots.push(mat)
         }
     }
-    let uv: Option<BlendArray> = if wants_uv { blend_uv_array(data, ctx, mesh, row, attrs, size.to_u64(), nc)? } else { .None }
+    let uv: Option<BlendArray> = if wants_uv { blend_uv_array(data, ctx, mesh, arrays.row, arrays.attrs, arrays.attr_count, arrays.nc)? } else { .None }
     let slot_indices: Option<BlendArray> = if (slots.contains(true) && slots.len() > 1) || beauty_slots.len() > 1 {
-        blend_attribute(data, ctx, mesh, attrs, size.to_u64(), "material_index", 2, 3, nf, 4)?
+        blend_attribute(data, ctx, mesh, arrays.attrs, arrays.attr_count, "material_index", 2, 3, arrays.nf, 4)?
     } else { .None }
-    let local = Vec.with_capacity<[f64; 4]>(nv)
-    let projected = Vec.with_capacity<[f64; 4]>(nv)
-    for i in 0..nv {
-        let at = blend_array_at(positions, i, 12)
-        let v = [blend_f32(data, at), blend_f32(data, at+4), blend_f32(data, at+8)]
-        local.push([v[0], v[1], v[2], 0.0])
-        projected.push(preview_vertex(model_view, v)?)
+    let local = Vec.with_capacity<[f64; 4]>(arrays.nv)
+    let projected = Vec.with_capacity<[f64; 4]>(arrays.nv)
+    for i in 0..arrays.nv {
+        let v = blend_mesh_point(data, arrays.positions, i)
+        local.push(v)
+        projected.push(preview_vertex(model_view, [v[0], v[1], v[2]])?)
     }
     let refs: Vec<u64> = []
     let tris: Vec<[u64; 3]> = []
     let first: u64 = 0
     let before = stats.triangles
-    for i in 0..nf {
-        let end = std.bytes.load_i32_le(data, offsets.at + 4*(i+1)).to_i64()
-        if end < first.to_i64() + 3 || end > corner_count { fail StageError { reason: "invalid Blender mesh face offsets" } }
+    for i in 0..arrays.nf {
         let start = first
-        first = end.to_u64()
+        first = blend_face_end(data, arrays, i, first)?
         let slot = if slot_indices is .Some(array) { std.bytes.load_i32_le(data, blend_array_at(array, i, 4)).to_i64() } else { 0 }
         if slot >= 0 && slot.to_u64() < slots.len() && slots[slot.to_u64()] {
             stats.omitted_faces += 1
@@ -250,18 +288,7 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
         }
         let mat = if slot >= 0 && slot.to_u64() < beauty_slots.len() { beauty_slots[slot.to_u64()] } else { fallback }
         if mat.omit { stats.omitted_faces += 1; continue }
-        if first - start > 512 {
-            stats.bad_polys += 1
-            continue
-        }
-        refs.clear()
-        for j in start..first {
-            let index = std.bytes.load_i32_le(data, blend_array_at(corners, j, 4)).to_i64()
-            if index < 0 || index >= vertex_count { fail StageError { reason: "Blender mesh corner references an invalid vertex" } }
-            refs.push(index.to_u64())
-        }
-        if refs.len() == 3 { tris.clear(); tris.push([0,1,2]) }
-        else if !blend_tessellate(local, refs.view_of(), mut tris, mut raster.tessellation_left)? {
+        if !blend_face_triangles(data, arrays, local, start, first, mut refs, mut tris, mut raster.tessellation_left)? {
             stats.bad_polys += 1
             continue
         }
