@@ -64,12 +64,20 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/README.md`](../core/README.md) | 说明 `.bf` 语法、参数范围、变换顺序和命令输入输出约定。 |
 | [`core/package.blood`](../core/package.blood) | Blood 包清单，声明主程序入口。 |
 | [`core/main.blood`](../core/main.blood) | 解析 `.bf` 几何指令，构建和变换基本网格，输出 JSON 场景。 |
-| [`core/inspect.blood`](../core/inspect.blood) | 原生 `.bfs.json` 检查命令，负责解析资产路径和生成 JSON 报告。 |
+| [`core/inspect.blood`](../core/inspect.blood) | 原生检查入口、共用 `.bfs.json` 加载和工程检查报告。 |
+| [`core/glb_read.blood`](../core/glb_read.blood) | 解析 GLB 容器、遍历活动场景并生成检查报告。 |
+| [`core/glb_read_animation.blood`](../core/glb_read_animation.blood) | GLB 动画轨道的求值与插值。 |
+| [`core/glb_read_assets.blood`](../core/glb_read_assets.blood) | 校验 GLB 数据访问器、网格及相关资产。 |
+| [`core/glb_read.md`](../core/glb_read.md) | 原生 GLB 检查支持的子集及已知限制。 |
+| [`core/glb_write.blood`](../core/glb_write.blood) | 原生工程转 GLB，写入几何、层级和动画。 |
+| [`core/glb_write_materials.blood`](../core/glb_write_materials.blood) | 导出材质、贴图、相机和灯光的辅助函数。 |
 | [`core/stage_transform.blood`](../core/stage_transform.blood) | 原生变换矩阵、相机朝向和关键帧插值。 |
 | [`core/stage_validation.blood`](../core/stage_validation.blood) | 校验原生场景的摄影机、灯光、贴图、材质和网格绑定。 |
 | [`core/main_tests.blood`](../core/main_tests.blood) | 用 Blood 编写的原生几何测试。 |
 | [`core/tests/test_core.py`](../core/tests/test_core.py) | 运行编译后的程序，检查面绕序、拓扑、变换和非法输入。 |
 | [`core/tests/test_stage.py`](../core/tests/test_stage.py) | 原生 Stage 子进程测试，覆盖非法工程和不安全的资产路径。 |
+| [`core/tests/test_glb_read.py`](../core/tests/test_glb_read.py) | 原生 GLB 读取测试，覆盖格式不合法和不支持的输入。 |
+| [`core/tests/test_glb_write.py`](../core/tests/test_glb_write.py) | 测试原生 GLB 导出的内容、可移植性和输出安全性。 |
 | [`core/tests/fixtures/nested.bfs.json`](../core/tests/fixtures/nested.bfs.json) | 用于验证层级世界变换和动画的小型场景。 |
 
 ## `stage/` — 独立场景读写与渲染
@@ -112,6 +120,7 @@ tests/            命令、文件格式和渲染回归测试
 | [`tests/test_cli.py`](../tests/test_cli.py) | 测试旧版命令、导出格式、覆盖保护和错误输出。 |
 | [`tests/test_stage_cli.py`](../tests/test_stage_cli.py) | 测试独立 Stage 启动入口、场景检查和缺少机位时的报错。 |
 | [`tests/test_stage_blood_inspect.py`](../tests/test_stage_blood_inspect.py) | 对比原生 Stage 检查与 Python 参考实现，并验证 PATH 不含 Python 时的启动行为。 |
+| [`tests/test_stage_blood_glb.py`](../tests/test_stage_blood_glb.py) | 验证 Blood 与 Python 双向 GLB 互操作，以及无虚拟环境的启动路由。 |
 | [`tests/test_stage_scene.py`](../tests/test_stage_scene.py) | 检查 `.bfs.json` 加载、关键帧插值、场景层级和摄影机朝向。 |
 | [`tests/test_stage_native_cli.py`](../tests/test_stage_native_cli.py) | 检查原生 `.blend` 的命令行错误提示，以及只读边界。 |
 | [`tests/test_stage_blend_mesh.py`](../tests/test_stage_blend_mesh.py) | 测试序列化 Blender 容器、网格属性、三角化、材质槽和 UV。 |

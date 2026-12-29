@@ -1,0 +1,98 @@
+namespace bloodforge
+
+@derive(Copy)
+priv struct GlbrSample {
+    value: [f64; 4]
+    end: f64
+}
+
+priv fn glbr_interp(bin: [u8], input: GlbrAccessor, output: GlbrAccessor, rotation: bool, step: bool, time: f64, duration: Option<f64>)
+    -> GlbrSample fails { StageError } {
+    if input.count != output.count { fail glbr_error("animation input and output counts differ") }
+    let previous: f64 = -1.0
+    let left_at: f64 = -1.0
+    let right_at: f64 = -1.0
+    let left: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let right = left
+    for i in 0..input.count {
+        let at = glbr_binary_float(bin, input.start+i*input.stride)?
+        if at < 0.0 || at <= previous { fail glbr_error("animation key times must be nonnegative and strictly increasing") }
+        // The writer stores keys in float32, but scene metadata retains the
+        // original duration. A matching rounded final key belongs at duration.
+        if i+1 == input.count && at > 0.0 {
+            if duration is .Some(declared) {
+                let tolerance = std.num.max(at, declared)*0.00000011920928955078125
+                if std.f64.abs(declared-at) <= tolerance && declared.to_f32().to_f64() == at { at = declared }
+            }
+        }
+        let value = glbr_float_row(bin, output, i)?
+        if rotation { value = normalize(value)? }
+        if at <= time || i == 0 {
+            left = value
+            left_at = at
+        } else if right_at < 0.0 {
+            right = value
+            right_at = at
+        }
+        previous = at
+    }
+    if step || time <= left_at || right_at < 0.0 { return GlbrSample { value: left, end: previous } }
+    let weight = (time-left_at)/(right_at-left_at)
+    let value = if rotation { slerp(left, right, weight)? } else { mix(left, right, 1.0-weight, weight) }
+    GlbrSample { value, end: previous }
+}
+
+priv fn glbr_animate(doc: std.json.DocNode, graph: GlbrGraph, bin: [u8], mut nodes: Vec<StageNode>, mut summary: GlbrSummary, time: f64)
+    fails { StageError } {
+    let .Some(animations) = glbr_table(doc, "animations")? else { return }
+    if animations.len() == 0 { return }
+    if animations.len() != 1 { fail glbr_error("only one animation is supported") }
+    let animation = glbr_entry(animations, 0, "animation")?
+    check_fields(animation, ["name", "channels", "samplers", "extras"], "GLB animation")?
+    let channels = glbr_required_table(animation, "channels")?
+    let samplers = glbr_required_table(animation, "samplers")?
+    if channels.len() == 0 || samplers.len() == 0 { fail glbr_error("animation requires nonempty channels and samplers") }
+    let indices: Vec<u64> = Vec.filled(graph.active.len(), nodes.len())
+    let next: u64 = 0
+    for i in 0..graph.active.len() {
+        if graph.active[i] {
+            indices[i] = next
+            next += 1
+        }
+    }
+    let seen: Set<u64> = Set.new()
+    let it = channels.elems()
+    let end: f64 = 0.0
+    while it.next(channels) is .Some(channel) {
+        check_fields(channel, ["sampler", "target", "extras"], "GLB animation channel")?
+        let target = glbr_field(channel, "target")?
+        check_fields(target, ["node", "path", "extras"], "GLB animation target")?
+        let src = glbr_get_index(target, "node")?
+        if src >= indices.len() || !graph.active[src] { fail glbr_error("animation targets an invalid or inactive scene node") }
+        let index = indices[src]
+        let path = required_string(target, "path", "GLB animation target")?
+        let lane: u64 = match path {
+            "translation" => 0,
+            "rotation" => 1,
+            "scale" => 2,
+            _ => fail glbr_error("unsupported animation target $path; only TRS is supported"),
+        }
+        if !seen.insert(3*index+lane) { fail glbr_error("duplicate animation target $path on node $src") }
+        let sampler = glbr_entry(samplers, glbr_get_index(channel, "sampler")?, "animation sampler")?
+        check_fields(sampler, ["input", "output", "interpolation", "extras"], "GLB animation sampler")?
+        let interpolation = if sampler.get("interpolation").is_some() { required_string(sampler, "interpolation", "GLB animation sampler")? } else { "LINEAR" }
+        if interpolation != "LINEAR" && interpolation != "STEP" { fail glbr_error("unsupported $interpolation animation interpolation") }
+        let input = glbr_accessor(doc, glbr_get_index(sampler, "input")?, bin.len(), "SCALAR", "time")?
+        let kind = if lane == 1 { "VEC4" } else { "VEC3" }
+        let output = glbr_accessor(doc, glbr_get_index(sampler, "output")?, bin.len(), kind, "animation")?
+        let key = glbr_interp(bin, input, output, lane == 1, interpolation == "STEP", time, summary.declared_duration)?
+        end = std.num.max(end, key.end)
+        if lane == 0 { nodes[index].transform.translation = key.value }
+        if lane == 1 { nodes[index].transform.rotation = key.value }
+        if lane == 2 { nodes[index].transform.scale = key.value }
+    }
+    if summary.declared_duration is .Some(declared) {
+        if end > declared { fail glbr_error("declared duration is shorter than the animation") }
+    } else { summary.duration = end }
+    summary.tracks = channels.len()
+}

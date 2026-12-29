@@ -17,11 +17,14 @@ One `bloodforge` executable per platform. Runtime does not require Python, Blend
 | **3. Native `.blend` and offline rendering / `.blend` 与离线渲染** | Replace the Python data reader and render bindings with independently tested native components. Repeat the original `.blend`-only Autumn run without Python, Blender, GLB conversion or an auxiliary look file. |
 | **4. Package and retire transition paths / 打包与移除过渡入口** | Build a platform package, verify the supported commands inside a clean runtime image, and remove the replaced launch paths. Keep Python tests and example tooling separate from production requirements. |
 
-The first native path does not include GLB, `.blend` import, look overrides, or rendering. Existing Python commands stay available during the migration. Do not assume that `bin/bloodforge` already implements all of the repository launcher's subcommands.
+Native today: inspect `.bfs.json` and the [supported GLB subset](../core/glb_read.md), and export `.bfs.json` to self-contained GLB. GLB inspection reports scene data; it does not open the scene in a native renderer. The legacy Python paths still handle preview, `.blend` input, GLB-to-GLB export, and offline rendering.
 
-第一段迁移不包含 GLB、原生 `.blend` 读取、外观覆盖或渲染；原有 Python 功能在迁移期间继续使用。`bin/bloodforge` 暂未覆盖仓库启动脚本的全部命令。
+目前已原生化 `.bfs.json` 和[受支持的 GLB 子集](../core/glb_read.md)的场景检查，以及 `.bfs.json` 到自包含 GLB 的导出。GLB 检查仅报告场景数据，不使用原生渲染器。预览、`.blend` 输入、GLB 转存 GLB 和离线渲染仍使用过渡期 Python 实现。
 
 ```sh
 make
 bin/bloodforge stage inspect examples/room/room.bfs.json --time 1.5
+mkdir -p out
+bin/bloodforge stage export examples/room/room.bfs.json -o out/room.glb
+bin/bloodforge stage inspect out/room.glb --time 1.5
 ```

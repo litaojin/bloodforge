@@ -1,0 +1,559 @@
+namespace bloodforge
+
+@derive(Copy)
+priv struct GlbView {
+    offset: u64
+    length: u64
+    target: u64 = 0
+}
+
+priv struct GlbAccessor {
+    view_index: u64
+    component: u64
+    count: u64
+    dims: u64
+    bounds: bool = false
+    minimum: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    maximum: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+}
+
+priv struct GlbBuffer {
+    data: std.bytes.Bytes
+    views: Vec<GlbView>
+    accessors: Vec<GlbAccessor>
+}
+
+priv fn glb_pad(mut bytes: std.bytes.Bytes, value: u8) {
+    while bytes.len() % 4 != 0 { bytes.push_byte(value) }
+}
+
+priv fn glb_view(mut buffer: GlbBuffer, offset: u64, target: u64) -> u64 {
+    let i = buffer.views.len()
+    buffer.views.push(GlbView { offset, length: buffer.data.len() - offset, target })
+    i
+}
+
+priv fn glb_accessor(mut buffer: GlbBuffer, move entry: GlbAccessor) -> u64 {
+    let index = buffer.accessors.len()
+    buffer.accessors.push(move entry)
+    index
+}
+
+priv fn glb_numbers(mut w: std.json.Writer, values: [f64; 4], count: u64) {
+    w.begin_array()
+    for i in 0..count { w.f64(values[i]) }
+    w.end_array()
+}
+
+priv fn glb_field_numbers(mut w: std.json.Writer, key: str, values: [f64; 4], count: u64) {
+    w.key(key)
+    glb_numbers(mut w, values, count)
+}
+
+priv fn glb_tables(mut w: std.json.Writer, buffer: GlbBuffer) {
+    if !buffer.data.is_empty() {
+        w.key("buffers")
+        w.begin_array()
+        w.begin_object()
+        w.field_u64("byteLength", buffer.data.len())
+        w.end_object()
+        w.end_array()
+    }
+    if !buffer.views.is_empty() {
+        w.key("bufferViews")
+        w.begin_array()
+        for entry in buffer.views {
+            w.begin_object()
+            w.field_u64("buffer", 0)
+            w.field_u64("byteOffset", entry.offset)
+            w.field_u64("byteLength", entry.length)
+            if entry.target != 0 { w.field_u64("target", entry.target) }
+            w.end_object()
+        }
+        w.end_array()
+    }
+    if !buffer.accessors.is_empty() {
+        w.key("accessors")
+        w.begin_array()
+        for entry in buffer.accessors {
+            w.begin_object()
+            w.field_u64("bufferView", entry.view_index)
+            w.field_u64("componentType", entry.component)
+            w.field_u64("count", entry.count)
+            let kind = match entry.dims {
+                1 => "SCALAR",
+                2 => "VEC2",
+                3 => "VEC3",
+                _ => "VEC4",
+            }
+            w.field_str("type", kind)
+            if entry.bounds {
+                glb_field_numbers(mut w, "min", entry.minimum, entry.dims)
+                glb_field_numbers(mut w, "max", entry.maximum, entry.dims)
+            }
+            w.end_object()
+        }
+        w.end_array()
+    }
+}
+
+priv fn glb_f32(value: f64) -> f32 fails { StageError } {
+    let stored = std.f64.to_f32(value)
+    if !std.f32.is_finite(stored) { fail StageError { reason: "GLB value is not finite in float32" } }
+    stored
+}
+
+priv fn glb_positions(mut buffer: GlbBuffer, points: Vec<[f64; 3]>) -> u64 fails { StageError } {
+    glb_pad(mut buffer.data, 0)
+    let offset = buffer.data.len()
+    let minimum: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let maximum = minimum
+    for i in 0..points.len() {
+        for j in 0..3 {
+            let stored = glb_f32(points[i][j])?
+            let value = std.f32.to_f64(stored)
+            if i == 0 || value < minimum[j] { minimum[j] = value }
+            if i == 0 || value > maximum[j] { maximum[j] = value }
+            buffer.data.push_u32_le(std.f32.to_bits(stored))
+        }
+    }
+    let view_index = glb_view(mut buffer, offset, 34962)
+    glb_accessor(mut buffer, GlbAccessor {
+        view_index, component: 5126, count: points.len(), dims: 3, bounds: true, minimum, maximum,
+    })
+}
+
+priv fn glb_indices(mut buffer: GlbBuffer, mesh: Mesh) -> u64 {
+    glb_pad(mut buffer.data, 0)
+    let offset = buffer.data.len()
+    let short = mesh.vertices.len() <= 65535
+    for triangle in mesh.faces {
+        for i in triangle {
+            if short { buffer.data.push_u16_le(i.to_u16()) }
+            else { buffer.data.push_u32_le(i.to_u32()) }
+        }
+    }
+    let view_index = glb_view(mut buffer, offset, 34963)
+    glb_accessor(mut buffer, GlbAccessor {
+        view_index, component: if short { 5123 } else { 5125 }, count: 3 * mesh.faces.len(), dims: 1,
+    })
+}
+
+priv fn glb_meshes(mut w: std.json.Writer, mut buffer: GlbBuffer, meshes: Scene,
+    bindings: Vec<GlbMeshBinding>, materials: Map<str, u64>) fails { StageError } {
+    if meshes.objects.is_empty() { return }
+    w.key("meshes")
+    w.begin_array()
+    for i in 0..meshes.objects.len() {
+        let mesh = meshes.objects[i]
+        let transform = basis(mesh)
+        let points: Vec<[f64; 3]> = []
+        for p in mesh.vertices { points.push(world(transform, mesh.translation, p)) }
+        let position = glb_positions(mut buffer, points)?
+        let indices = glb_indices(mut buffer, mesh)
+        let binding = bindings[i]
+        let name = binding.material ?? "@${mesh.name}"
+        let .Some(material) = materials.lookup(name) else { fail StageError { reason: "unknown material $name" } }
+        w.begin_object()
+        w.field_str("name", mesh.name)
+        w.key("primitives")
+        w.begin_array()
+        w.begin_object()
+        w.field_u64("mode", 4)
+        w.field_u64("indices", indices)
+        w.field_u64("material", material)
+        w.key("attributes")
+        w.begin_object()
+        w.field_u64("POSITION", position)
+        if binding.uv_axes is .Some(axes) { w.field_u64("TEXCOORD_0", glb_uvs(mut buffer, points, axes)?) }
+        w.end_object()
+        w.end_object()
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+}
+
+// Left-multiply each root TRS by -90 degrees around X. Leave child TRS and mesh data unchanged.
+priv fn glb_basis(path: str, value: [f64; 4], root: bool) -> [f64; 4] {
+    if !root { return value }
+    if path == "translation" { return [value[0], value[2], -value[1], 0.0] }
+    if path == "rotation" {
+        let c = std.f64.sqrt(0.5)
+        let s = -c
+        let x = value[0]
+        let y = value[1]
+        let z = value[2]
+        let w = value[3]
+        return [c*x + s*w, c*y - s*z, c*z + s*y, c*w - s*x]
+    }
+    value
+}
+
+priv fn glb_nodes(mut w: std.json.Writer, project: StageProject, mesh_indices: Map<str, u64>) fails { StageError } {
+    if project.nodes.is_empty() { return }
+    let children: Vec<Vec<u64>> = []
+    for _ in 0..project.nodes.len() { children.push([]) }
+    for i in 0..project.nodes.len() {
+        if project.nodes[i].parent is .Some(name) {
+            let .Some(parent) = project.indices.lookup(name) else { fail StageError { reason: "unknown parent: $name" } }
+            children[parent].push(i)
+        }
+    }
+    w.key("nodes")
+    w.begin_array()
+    let cameras: u64 = 0
+    let lights: u64 = 0
+    for i in 0..project.nodes.len() {
+        let node = project.nodes[i]
+        w.begin_object()
+        w.field_str("name", node.name)
+        let root = node.parent.is_none()
+        glb_field_numbers(mut w, "translation", glb_basis("translation", node.transform.translation, root), 3)
+        glb_field_numbers(mut w, "rotation", glb_basis("rotation", node.transform.rotation, root), 4)
+        glb_field_numbers(mut w, "scale", node.transform.scale, 3)
+        if mesh_indices.lookup(node.name) is .Some(mesh) { w.field_u64("mesh", mesh) }
+        if !children[i].is_empty() {
+            w.key("children")
+            w.begin_array()
+            for child in children[i] { w.u64(child) }
+            w.end_array()
+        }
+        if node.camera {
+            w.field_u64("camera", cameras)
+            cameras += 1
+        }
+        if node.light {
+            w.key("extensions")
+            w.begin_object()
+            w.key("KHR_lights_punctual")
+            w.begin_object()
+            w.field_u64("light", lights)
+            w.end_object()
+            w.end_object()
+            lights += 1
+        }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+priv fn glb_cameras(mut w: std.json.Writer, doc: std.json.DocNode) fails { StageError } {
+    let .Some(rows) = doc.get("nodes") else { return }
+    let elems = rows.elems()
+    let started = false
+    while elems.next(rows) is .Some(row) {
+        let .Some(camera) = row.get("camera") else { continue }
+        let name = required_string(row, "name", "node")?
+        if !started {
+            w.key("cameras")
+            w.begin_array()
+            started = true
+        }
+        w.begin_object()
+        w.field_str("name", name)
+        w.field_str("type", "perspective")
+        w.key("perspective")
+        w.begin_object()
+        w.field_f64("yfov", number_or(camera, "yfov_degrees", 48.0, name)? * (PI / 180.0))
+        w.field_f64("znear", number_or(camera, "znear", 0.05, name)?)
+        w.field_f64("zfar", number_or(camera, "zfar", 100.0, name)?)
+        w.end_object()
+        w.end_object()
+    }
+    if started { w.end_array() }
+}
+
+priv fn glb_lights(mut w: std.json.Writer, doc: std.json.DocNode) fails { StageError } {
+    let .Some(rows) = doc.get("nodes") else { return }
+    let elems = rows.elems()
+    let started = false
+    while elems.next(rows) is .Some(row) {
+        let .Some(light) = row.get("light") else { continue }
+        let name = required_string(row, "name", "node")?
+        let kind = required_string(light, "type", name)?
+        if kind != "spot" && (light.get("inner").is_some() || light.get("outer").is_some()) {
+            fail StageError { reason: "$name: cone angles require a spot light" }
+        }
+        if !started {
+            w.key("extensionsUsed")
+            w.begin_array()
+            w.str("KHR_lights_punctual")
+            w.end_array()
+            w.key("extensions")
+            w.begin_object()
+            w.key("KHR_lights_punctual")
+            w.begin_object()
+            w.key("lights")
+            w.begin_array()
+            started = true
+        }
+        let color: [f64; 4] = [1.0, 1.0, 1.0, 0.0]
+        if light.get("color") is .Some(value) { color = vector(value, 3, "$name.color")? }
+        w.begin_object()
+        w.field_str("name", name)
+        w.field_str("type", kind)
+        glb_field_numbers(mut w, "color", color, 3)
+        w.field_f64("intensity", number_or(light, "intensity", 1.0, name)?)
+        if light.get("range") is .Some(value) { w.field_f64("range", finite_number(value, "$name.range")?) }
+        if kind == "spot" {
+            w.key("spot")
+            w.begin_object()
+            w.field_f64("innerConeAngle", number_or(light, "inner", 0.0, name)?)
+            w.field_f64("outerConeAngle", number_or(light, "outer", std.f64.PI / 4.0, name)?)
+            w.end_object()
+        }
+        w.end_object()
+    }
+    if started {
+        w.end_array()
+        w.end_object()
+        w.end_object()
+    }
+}
+
+priv fn glb_track_sampler(mut w: std.json.Writer, mut buffer: GlbBuffer, row: std.json.DocNode,
+    path: str, root: bool) fails { StageError } {
+    let .Some(times) = row.get("times") else { fail StageError { reason: "track missing times" } }
+    let .Some(values) = row.get("values") else { fail StageError { reason: "track missing values" } }
+    let size: u64 = if path == "rotation" { 4 } else { 3 }
+    let first: f64 = -1.0
+    let last: f64 = -1.0
+    glb_pad(mut buffer.data, 0)
+    let offset = buffer.data.len()
+    let elems = times.elems()
+    while elems.next(times) is .Some(time) {
+        let stored = glb_f32(finite_number(time, "animation time")?)?
+        let current = std.f32.to_f64(stored)
+        if current <= last { fail StageError { reason: "GLB animation times must strictly increase in float32" } }
+        if first < 0.0 { first = current }
+        last = current
+        buffer.data.push_u32_le(std.f32.to_bits(stored))
+    }
+    let input_view = glb_view(mut buffer, offset, 0)
+    let input = glb_accessor(mut buffer, GlbAccessor {
+        view_index: input_view, component: 5126, count: times.len(), dims: 1, bounds: true,
+        minimum: [first, 0.0, 0.0, 0.0], maximum: [last, 0.0, 0.0, 0.0],
+    })
+    let output_offset = buffer.data.len()
+    let elems_out = values.elems()
+    while elems_out.next(values) is .Some(value) {
+        let components = vector(value, size, "animation value")?
+        if path == "rotation" { components = normalize(components)? }
+        let converted = glb_basis(path, components, root)
+        for i in 0..size {
+            let stored = glb_f32(converted[i])?
+            if path == "scale" && std.f32.to_f64(stored) == 0.0 {
+                fail StageError { reason: "GLB scale key must remain positive in float32" }
+            }
+            buffer.data.push_u32_le(std.f32.to_bits(stored))
+        }
+    }
+    let output_view = glb_view(mut buffer, output_offset, 0)
+    let output = glb_accessor(mut buffer, GlbAccessor {
+        view_index: output_view, component: 5126, count: values.len(), dims: size,
+    })
+    let interpolation = if row.get("interpolation").is_some() {
+        required_string(row, "interpolation", "track")?
+    } else { "LINEAR" }
+    w.begin_object()
+    w.field_u64("input", input)
+    w.field_u64("output", output)
+    w.field_str("interpolation", interpolation)
+    w.end_object()
+}
+
+priv fn glb_animation(mut w: std.json.Writer, mut buffer: GlbBuffer, doc: std.json.DocNode,
+    mut project: StageProject) fails { StageError } {
+    // Validate all original keys with the same rules as inspect. Static TRS is already emitted.
+    let count = animate(doc, project.indices, mut project.nodes, project.duration, 0.0)?
+    if count == 0 { return }
+    let .Some(tracks) = doc.get("tracks") else { return }
+    w.key("animations")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("name", "Timeline")
+    w.key("samplers")
+    w.begin_array()
+    let elems = tracks.elems()
+    while elems.next(tracks) is .Some(track) {
+        check_fields(track, ["node", "path", "times", "values", "interpolation"], "track")?
+        let name = required_string(track, "node", "track")?
+        let path = required_string(track, "path", "track")?
+        let .Some(node) = project.indices.lookup(name) else { fail StageError { reason: "unknown track node: $name" } }
+        glb_track_sampler(mut w, mut buffer, track, path, project.nodes[node].parent.is_none())?
+    }
+    w.end_array()
+    w.key("channels")
+    w.begin_array()
+    let channels = tracks.elems()
+    let index: u64 = 0
+    while channels.next(tracks) is .Some(track) {
+        let name = required_string(track, "node", "track")?
+        let .Some(node) = project.indices.lookup(name) else { fail StageError { reason: "unknown track node: $name" } }
+        w.begin_object()
+        w.field_u64("sampler", index)
+        w.key("target")
+        w.begin_object()
+        w.field_u64("node", node)
+        w.field_str("path", required_string(track, "path", "track")?)
+        w.end_object()
+        w.end_object()
+        index += 1
+    }
+    w.end_array()
+    w.end_object()
+    w.end_array()
+}
+
+priv fn glb_scenes(mut w: std.json.Writer, project: StageProject) {
+    w.field_u64("scene", 0)
+    w.key("scenes")
+    w.begin_array()
+    w.begin_object()
+    if !project.nodes.is_empty() {
+        w.key("nodes")
+        w.begin_array()
+        for i in 0..project.nodes.len() {
+            if project.nodes[i].parent.is_none() { w.u64(i) }
+        }
+        w.end_array()
+    }
+    w.key("extras")
+    w.begin_object()
+    w.key("bloodforge")
+    w.begin_object()
+    w.field_u64("fps", project.fps)
+    w.field_f64("duration", project.duration)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.end_array()
+}
+
+priv fn glb_pack(json: std.bytes.Bytes, binary: std.bytes.Bytes) -> std.bytes.Bytes fails { StageError } {
+    let json_pad = (4 - json.len() % 4) % 4
+    let bin_pad = (4 - binary.len() % 4) % 4
+    let json_size = json.len() + json_pad
+    let bin_size = binary.len() + bin_pad
+    let total = 20 + json_size + (if bin_size != 0 { 8 + bin_size } else { 0 })
+    if total > std.u32.MAX.to_u64() { fail StageError { reason: "GLB exceeds the 32-bit container length" } }
+    let file = std.bytes.Bytes.with_capacity(total)
+    file.push_str("glTF")
+    file.push_u32_le(2)
+    file.push_u32_le(total.to_u32())
+    file.push_u32_le(json_size.to_u32())
+    file.push_str("JSON")
+    file.push_bytes(json.view_of())
+    glb_pad(mut file, ' ')
+    if bin_size != 0 {
+        file.push_u32_le(bin_size.to_u32())
+        file.push_str("BIN")
+        file.push_byte(0)
+        file.push_bytes(binary.view_of())
+        glb_pad(mut file, 0)
+    }
+    file
+}
+
+// Publish a complete file without overwriting a file or symlink created concurrently.
+priv fn glb_publish(output: str, file: std.bytes.Bytes) needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError } {
+    let staging = std.sys.AtomicFile.create(output, 384)?
+    std.sys.AtomicFile.write_all(staging, file.view_of()) catch {
+        err => {
+            std.sys.AtomicFile.abort(move staging)
+            fail err
+        }
+    }
+    let source = std.sys.AtomicFile.temp_path(staging)
+    std.sys.Fs.link_os(source, std.path.OsPath.from_str(output)) catch {
+        err => {
+            std.sys.AtomicFile.abort(move staging)
+            if err.kind == .Exists { fail StageError { reason: "output already exists: $output" } }
+            fail err
+        }
+    }
+    std.sys.AtomicFile.abort(move staging)
+}
+
+priv fn glb_export_project(path: str, output: str) needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source = std.sys.Fs.read_text(path)?
+    let parsed = std.json.Doc.parse(source)?
+    let doc = parsed.root()
+    let project = load_stage_project(doc, path)?
+    let _ = world_matrices(project.nodes, project.indices)?
+    let w = std.json.Writer.new()
+    let buffer = GlbBuffer { data: std.bytes.Bytes.new(), views: [], accessors: [] }
+    w.begin_object()
+    w.key("asset")
+    w.begin_object()
+    w.field_str("version", "2.0")
+    w.field_str("generator", "BloodForge")
+    w.end_object()
+    glb_scenes(mut w, project)
+    let mesh_indices: Map<str, u64> = Map.new()
+    for i in 0..project.meshes.objects.len() { mesh_indices.insert(project.meshes.objects[i].name.clone(), i) }
+    let bindings = glb_mesh_bindings(doc, project.meshes, mesh_indices)?
+    glb_texture_tables(mut w, mut buffer, doc, project)?
+    let materials = glb_materials(mut w, doc, project, bindings)?
+    glb_meshes(mut w, mut buffer, project.meshes, bindings, materials)?
+    glb_nodes(mut w, project, mesh_indices)?
+    glb_cameras(mut w, doc)?
+    glb_lights(mut w, doc)?
+    glb_animation(mut w, mut buffer, doc, mut project)?
+    glb_tables(mut w, buffer)
+    w.end_object()
+    let json = std.json.Writer.finish_bytes(move w)
+    let file = glb_pack(json, buffer.data)?
+    glb_publish(output, file)?
+}
+
+priv fn stage_export(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if argv.len() != 5 || (argv[3] != "-o" && argv[3] != "--output") || argv[4].is_empty() {
+        std.sys.Stdio.eprintln("usage: bloodforge stage export SCENE.bfs.json -o OUTPUT.glb")
+        return 2
+    }
+    let path = argv[2]
+    let output = argv[4]
+    if !std.text.lower(path).ends_with(".bfs.json") {
+        std.sys.Stdio.eprintln("bloodforge stage: input must be a .bfs.json scene project")
+        return 1
+    }
+    let extension = std.path.extension(output) catch {
+        NotFound { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: output must end in .glb")
+            return 1
+        }
+    }
+    if std.text.lower(extension) != "glb" {
+        std.sys.Stdio.eprintln("bloodforge stage: output must end in .glb")
+        return 1
+    }
+    glb_export_project(path, output) catch {
+        StageError { reason } => {
+            std.sys.Stdio.eprintln("bloodforge stage: $reason")
+            return 1
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: unable to read project/assets or write GLB: $path -> $output")
+            return 1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: input is not valid UTF-8: $path")
+            return 1
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: invalid JSON: $path")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out("$output\n") catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: unable to write stdout")
+            return 1
+        }
+    }
+    0
+}

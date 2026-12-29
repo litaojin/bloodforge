@@ -1,0 +1,305 @@
+namespace bloodforge
+
+priv fn glbr_error(reason: str) -> StageError { StageError { reason: "GLB: $reason" } }
+
+priv fn glbr_uint(data: [u8], start: u64, width: u64) -> u64 {
+    let value: u64 = 0
+    for i in 0..width { value |= data[start+i].to_u64() << (8*i) }
+    value
+}
+
+@derive(Copy)
+priv struct GlbrChunks {
+    json_end: u64
+    bin_start: u64 = 0
+    bin_len: u64 = 0
+}
+
+priv fn glbr_chunks(data: [u8]) -> GlbrChunks fails { StageError } {
+    if data.len() < 20 || glbr_uint(data, 0, 4) != 0x46546c67 || glbr_uint(data, 4, 4) != 2 || glbr_uint(data, 8, 4) != data.len() {
+        fail glbr_error("invalid GLB 2 header or file length")
+    }
+    let json_len = glbr_uint(data, 12, 4)
+    if glbr_uint(data, 16, 4) != 0x4e4f534a || json_len % 4 != 0 || json_len > data.len()-20 {
+        fail glbr_error("invalid JSON chunk")
+    }
+    let chunks = GlbrChunks { json_end: 20+json_len }
+    let offset = chunks.json_end
+    while offset < data.len() {
+        if data.len()-offset < 8 { fail glbr_error("truncated chunk header") }
+        let length = glbr_uint(data, offset, 4)
+        let kind = glbr_uint(data, offset+4, 4)
+        offset += 8
+        if length % 4 != 0 || length > data.len()-offset { fail glbr_error("invalid chunk length") }
+        if kind != 0x004e4942 || chunks.bin_start != 0 {
+            fail glbr_error("unsupported chunk type or duplicate BIN chunk")
+        }
+        chunks.bin_start = offset
+        chunks.bin_len = length
+        offset += length
+    }
+    chunks
+}
+
+priv fn glbr_field(row: std.json.DocNode, key: str) -> std.json.DocNode from { row } fails { StageError } {
+    let .Some(value) = row.get(key) else { fail glbr_error("missing $key") }
+    value
+}
+
+priv fn glbr_table(row: std.json.DocNode, key: str) -> Option<std.json.DocNode> from { row } fails { StageError } {
+    if row.get(key) is .Some(value) {
+        if !value.is_array() { fail glbr_error("$key must be an array") }
+        return .Some(value)
+    }
+    .None
+}
+
+priv fn glbr_index(value: std.json.DocNode, label: str) -> u64 fails { StageError } {
+    let .Some(index) = value.as_u64() else { fail glbr_error("expected a nonnegative integer for $label") }
+    index
+}
+
+priv fn glbr_at(rows: std.json.DocNode, i: u64, label: str) -> std.json.DocNode from { rows } fails { StageError } {
+    let .Some(row) = rows.at(i) else { fail glbr_error("invalid $label index $i") }
+    row
+}
+
+priv fn glbr_names(rows: std.json.DocNode, prefix: str) -> Vec<str> fails { StageError } {
+    let used: Set<str> = Set.new()
+    let names: Vec<str> = []
+    let elems = rows.elems()
+    let i: u64 = 0
+    while elems.next(rows) is .Some(row) {
+        if !row.is_object() { fail glbr_error("$prefix $i must be an object") }
+        let base = if row.get("name").is_some() { required_string(row, "name", prefix)? } else { "" }
+        if base.is_empty() { base = "${prefix}_$i" }
+        let name = base.clone()
+        let suffix: u64 = 1
+        while !used.insert(name.clone()) {
+            suffix += 1
+            name = "${base}_$suffix"
+        }
+        names.push(move name)
+        i += 1
+    }
+    names
+}
+
+priv struct GlbrSummary {
+    fps: u64 = 24
+    duration: f64 = 0.0
+    declared_duration: Option<f64> = .None
+    meshes: u64 = 0
+    tracks: u64 = 0
+    textures: Vec<str> = []
+}
+
+priv struct GlbrGraph {
+    parents: Vec<u64>
+    active: Vec<bool>
+}
+
+// Use the table length as the no-parent sentinel. Mark on discovery so duplicate
+// roots, repeated children, multiple parents and reachable cycles share one check.
+priv fn glbr_graph(rows: Option<std.json.DocNode>, roots: Option<std.json.DocNode>, implicit: bool) -> GlbrGraph fails { StageError } {
+    let count = if rows is .Some(table) { table.len() } else { 0 }
+    let graph = GlbrGraph { parents: Vec.filled(count, count), active: Vec.filled(count, false) }
+    let children: Vec<Vec<u64>> = []
+    let referenced: Vec<bool> = Vec.filled(count, false)
+    if rows is .Some(table) {
+        let elems = table.elems()
+        while elems.next(table) is .Some(row) {
+            let list: Vec<u64> = []
+            if glbr_table(row, "children")? is .Some(links) {
+                let links_it = links.elems()
+                while links_it.next(links) is .Some(link) {
+                    let child = glbr_index(link, "child")?
+                    if child >= count { fail glbr_error("invalid child index $child") }
+                    referenced[child] = true
+                    list.push(child)
+                }
+            }
+            children.push(move list)
+        }
+    }
+    let queue: Vec<u64> = []
+    if roots is .Some(list) {
+        let elems = list.elems()
+        while elems.next(list) is .Some(link) {
+            let index = glbr_index(link, "scene node")?
+            if index >= count || graph.active[index] { fail glbr_error("invalid or duplicated scene root $index") }
+            queue.push(index)
+            graph.active[index] = true
+        }
+    } else if implicit {
+        for index in 0..count {
+            if !referenced[index] {
+                queue.push(index)
+                graph.active[index] = true
+            }
+        }
+    }
+    let i: u64 = 0
+    while i < queue.len() {
+        let parent = queue[i]
+        for index in children[parent] {
+            if graph.active[index] { fail glbr_error("node $index has multiple parents or a hierarchy cycle") }
+            graph.parents[index] = parent
+            graph.active[index] = true
+            queue.push(index)
+        }
+        i += 1
+    }
+    if implicit && queue.len() != count { fail glbr_error("node hierarchy cycle") }
+    graph
+}
+
+priv fn glbr_nodes(doc: std.json.DocNode, rows: Option<std.json.DocNode>, graph: GlbrGraph, bin: [u8], mut summary: GlbrSummary) -> Vec<StageNode> fails { StageError } {
+    let nodes: Vec<StageNode> = []
+    let .Some(table) = rows else { return nodes }
+    let names = glbr_names(table, "node")?
+    let checked_meshes: Set<u64> = Set.new()
+    let elems = table.elems()
+    let i: u64 = 0
+    while elems.next(table) is .Some(row) {
+        let index = i
+        i += 1
+        if !graph.active[index] { continue }
+        if row.get("matrix").is_some() { fail glbr_error("matrix transforms are unsupported; use TRS") }
+        check_fields(row, ["name", "translation", "rotation", "scale", "children", "mesh", "camera", "extensions", "extras"], "GLB node")?
+        if row.get("mesh") is .Some(value) {
+            let mesh = glbr_index(value, "mesh")?
+            if checked_meshes.insert(mesh) { glbr_mesh(doc, mesh, bin)? }
+            summary.meshes += 1
+        }
+        let camera = row.get("camera").is_some()
+        if camera { glbr_camera(doc, glbr_get_index(row, "camera")?)? }
+        let light = false
+        if row.get("extensions") is .Some(ext) {
+            check_fields(ext, [GLBR_LIGHT], "GLB node extensions")?
+            if ext.get(GLBR_LIGHT) is .Some(punctual) {
+                check_fields(punctual, ["light"], "GLB punctual light reference")?
+                glbr_light(doc, glbr_get_index(punctual, "light")?)?
+                light = true
+            }
+        }
+        let parent = graph.parents[index]
+        let transform = StageTransform {}
+        if row.get("translation") is .Some(value) { transform.translation = vector(value, 3, "GLB translation")? }
+        if row.get("rotation") is .Some(value) { transform.rotation = normalize(vector(value, 4, "GLB rotation")?)? }
+        if row.get("scale") is .Some(value) { transform.scale = vector(value, 3, "GLB scale")? }
+        nodes.push(StageNode {
+            name: names[index].clone(), transform: move transform, camera, light,
+            parent: if parent == table.len() { .None } else { .Some(names[parent].clone()) },
+        })
+    }
+    nodes
+}
+
+priv fn glbr_report(nodes: Vec<StageNode>, summary: GlbrSummary, time: f64) -> str fails { StageError } {
+    let indices: Map<str, u64> = Map.new()
+    for i in 0..nodes.len() { indices.insert(nodes[i].name.clone(), i) }
+    let world = world_matrices(nodes, indices)?
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("axis_up", "Z")
+    w.field_str("unit", "m")
+    w.field_u64("fps", summary.fps)
+    w.field_f64("duration", summary.duration)
+    w.field_f64("time", time)
+    w.field_u64("nodes", nodes.len())
+    w.field_u64("meshes", summary.meshes)
+    w.key("cameras")
+    w.begin_array()
+    for node in nodes { if node.camera { w.str(node.name) } }
+    w.end_array()
+    w.key("lights")
+    w.begin_array()
+    for node in nodes { if node.light { w.str(node.name) } }
+    w.end_array()
+    w.key("textures")
+    w.begin_array()
+    for name in summary.textures { w.str(name) }
+    w.end_array()
+    w.field_u64("tracks", summary.tracks)
+    w.key("positions")
+    w.begin_object()
+    for i in world.order {
+        let rows = world.matrices[i].rows
+        // Build in glTF coordinates, then left-multiply each world matrix by
+        // +90 degrees about X. Only the last column is needed for inspection.
+        let xyz: [f64; 3] = [rows[0][3], -rows[2][3], rows[1][3]]
+        for value in xyz {
+            if !std.f64.is_finite(value) { fail glbr_error("non-finite world position") }
+        }
+        w.key(nodes[i].name)
+        write_xyz(mut w, xyz)
+    }
+    w.end_object()
+    w.end_object()
+    w.newline()
+    std.json.Writer.finish(move w)
+}
+
+priv fn inspect_glb(path: str, time: f64) -> str needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let data = std.sys.Fs.read(path)?
+    let chunks = glbr_chunks(data)?
+    let source = std.text.from_utf8_slice(data.view_of()[20..chunks.json_end])?
+    let parsed = std.json.Doc.parse(source)?
+    let doc = parsed.root()
+    glbr_obj(doc, "document")?
+    let asset = glbr_field(doc, "asset")?
+    check_fields(asset, ["version", "minVersion", "copyright", "generator", "extras"], "GLB asset")?
+    if required_string(asset, "version", "GLB asset")? != "2.0" {
+        fail glbr_error("only glTF 2.0 assets are supported")
+    }
+    if asset.get("minVersion").is_some() && required_string(asset, "minVersion", "GLB asset")? != "2.0" {
+        fail glbr_error("unsupported glTF minVersion; only 2.0 is supported")
+    }
+    let size = glbr_buffers(doc, chunks)?
+    let bin = data.view_of()[chunks.bin_start..chunks.bin_start+size]
+    glbr_extensions(doc)?
+    if glbr_table(doc, "scenes")? is .Some(scenes) {
+        if scenes.len() > 0 {
+            let index: u64 = if doc.get("scene") is .Some(value) { glbr_index(value, "scene")? } else { 0 }
+            let scene = glbr_at(scenes, index, "scene")?
+            if !scene.is_object() { fail glbr_error("scene must be an object") }
+            return glbr_inspect_scene(doc, .Some(scene), bin, time)?
+        }
+    }
+    glbr_inspect_scene(doc, .None, bin, time)?
+}
+
+priv fn glbr_timing(scene: std.json.DocNode, mut summary: GlbrSummary) fails { StageError } {
+    if scene.get("extras") is .Some(extras) {
+        if extras.get("bloodforge") is .Some(timing) {
+            glbr_obj(timing, "timing metadata")?
+            summary.fps = glbr_default_index(timing, "fps", 24)?
+            if summary.fps == 0 { fail glbr_error("fps must be positive") }
+            if timing.get("duration") is .Some(value) {
+                summary.duration = finite_number(value, "GLB duration")?
+                if summary.duration < 0.0 { fail glbr_error("duration cannot be negative") }
+                summary.declared_duration = .Some(summary.duration)
+            }
+        }
+    }
+}
+
+priv fn glbr_inspect_scene(doc: std.json.DocNode, scene: Option<std.json.DocNode>, bin: [u8], time: f64) -> str fails { StageError } {
+    let rows = glbr_table(doc, "nodes")?
+    let summary = GlbrSummary { textures: glbr_textures(doc, bin.len())? }
+    glbr_materials(doc)?
+    let graph = if scene is .Some(active) {
+        check_fields(active, ["name", "nodes", "extras"], "GLB scene")?
+        glbr_timing(active, mut summary)?
+        glbr_graph(rows, glbr_table(active, "nodes")?, false)?
+    } else { glbr_graph(rows, .None, true)? }
+    let nodes = glbr_nodes(doc, rows, graph, bin, mut summary)?
+    if !std.f64.is_finite(time) || time < 0.0 { fail glbr_error("time must be finite and within the scene duration") }
+    glbr_animate(doc, graph, bin, mut nodes, mut summary, time)?
+    if time > summary.duration {
+        fail glbr_error("time must be finite and within the scene duration")
+    }
+    glbr_report(nodes, summary, time)?
+}

@@ -304,6 +304,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "inspect" {
         return stage_inspect(argv)
     }
+    if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "export" {
+        return stage_export(argv)
+    }
     if argv.len() != 1 {
         std.sys.Stdio.eprintln("usage: bloodforge-core INPUT.bf")
         return 2

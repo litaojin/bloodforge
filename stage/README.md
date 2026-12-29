@@ -1,6 +1,6 @@
 # Blender-free scene authoring and previs
 
-`bloodforge stage` uses a Python 3.12 environment with NumPy and Pillow, or a separate Python 3.13 environment for native `.blend` input. Stage runs the Blood geometry executable when loading a project that references a `.bf` script. It does not load `bpy` or start Blender. FFmpeg is only used to encode MP4 files; snapshot, inspection, and GLB exchange do not require it. The default CPU renderer is intended for preview; use the optional path tracer for offline rendering.
+Project/GLB inspection and project-to-GLB export run in `bin/bloodforge` without Python. Rendering still uses a Python 3.12 environment with NumPy and Pillow, or a separate Python 3.13 environment for direct `.blend` input. Stage does not load `bpy` or start Blender. FFmpeg is only used to encode MP4 files. The default CPU renderer is intended for preview; use the optional path tracer for offline rendering.
 
 ```sh
 make
@@ -15,7 +15,7 @@ sh bloodforge stage inspect out/room.glb --time 1.5
 
 ## Project format
 
-To inspect a `.bfs.json` project without a Python runtime, build the native executable with `make` and run `bin/bloodforge stage inspect FILE.bfs.json --time SECONDS`. The repository launcher also routes this form to the native executable. Optional look overrides, other input formats, and rendering still use the existing Python runtime during the [native migration](../docs/native-migration.md).
+Build with `make` and run `bin/bloodforge stage inspect FILE.bfs.json --time SECONDS`, `bin/bloodforge stage export FILE.bfs.json -o OUTPUT.glb`, or `bin/bloodforge stage inspect FILE.glb --time SECONDS`. The repository launcher also routes these forms to the native executable. Optional look overrides, other routes, and rendering still use the existing Python runtime during the [native migration](../docs/native-migration.md).
 
 A `.bfs.json` project is the editable source. Its `version` is `1`. `geometry` points to a `.bf` file relative to the project; Blood compiles the procedural geometry. Nodes named in the `.bf` become meshes automatically. A node record of the same name can assign a material, planar `uv_axes` (`xy`, `xz`, or `yz`), parent, or local transform without changing the Blood source. `textures` maps names to local PNG/JPEG assets. `materials` maps names to linear `base_color` RGBA plus optional `metallic`, `roughness`, and named base-color `texture`.
 
@@ -48,6 +48,8 @@ Both paths use the same animation and cameras. `--depth` sets path depth; `--exp
 Use `make denoise-setup` and add `--denoise` to `stage beauty` or `stage video --beauty`. Intel Open Image Denoise runs on the CPU using the linear HDR color buffer before exposure and tone mapping. The feature is optional, requires no GPU or Blender, and is verified for Linux x86-64. It is color-only and per-frame; it can soften very fine detail at low sample counts and does not guarantee temporal stability. It does not remove scene artifacts such as visible emitter geometry.
 
 ## Exchange limits
+
+The [native GLB inspector](../core/glb_read.md) checks the active scene and rejects unsupported inputs rather than silently omitting them. Native export from `.bfs.json` embeds PNG/JPEG textures, writes indexed triangles with optional planar UV0, preserves the hierarchy, perspective cameras, punctual lights and one LINEAR/STEP TRS clip, and refuses to overwrite an existing output. It does not generate normals; procedural projects do not supply authored normals. GLB-to-GLB export and rendering from GLB still use the Python implementation described below.
 
 GLB supports indexed triangles, normals/UV0, opaque previews with base-color texture, the metal/roughness factors, perspective cameras, point/spot/directional lights, and one TRS animation with LINEAR/STEP interpolation. The renderer previews direct lighting and visibility, not cast shadows, transparency, volumetrics, or global illumination. Blender-specific nodes, rigs, constraints and editor state are not reconstructed. Import reports unsupported optional information and rejects unsupported required extensions, matrix nodes, and sparse accessors. For fixed-aspect cameras, match the Blender shot's aspect when choosing preview dimensions.
 

@@ -186,11 +186,18 @@ priv fn world_matrices(nodes: Vec<StageNode>, indices: Map<str, u64>) -> StageWo
     StageWorld { matrices: move matrices, order: move order }
 }
 
-priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
-    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
-    let source = std.sys.Fs.read_text(path)?
-    let parsed = std.json.Doc.parse(source)?
-    let doc = parsed.root()
+priv struct StageProject {
+    fps: u64
+    duration: f64
+    base: str
+    textures: Vec<str>
+    meshes: Scene
+    nodes: Vec<StageNode>
+    indices: Map<str, u64>
+}
+
+priv fn load_stage_project(doc: std.json.DocNode, path: str) -> StageProject needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed } {
     check_fields(doc, ["version", "fps", "duration", "geometry", "nodes", "materials", "textures", "tracks"], "project")?
     let .Some(version) = doc.get("version") else { fail StageError { reason: "expected project version 1" } }
     if (version.as_f64() ?? 0.0) != 1.0 { fail StageError { reason: "expected project version 1" } }
@@ -201,9 +208,6 @@ priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
     if fps < 1 || fps > 60 || !(duration > 0.0 && duration <= 120.0) {
         fail StageError { reason: "duration must be > 0 and <= 120 seconds and fps an integer from 1 to 60" }
     }
-    if !std.f64.is_finite(time) || time < 0.0 || time > duration {
-        fail StageError { reason: "time must be finite and within the scene duration" }
-    }
     let absolute = std.sys.Fs.resolve(path)?
     let base = std.path.parent(absolute) catch { NotFound { .. } => "/" }
     let textures = project_textures(doc, base)?
@@ -212,6 +216,25 @@ priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
     let nodes = project_nodes(doc, meshes, mut materials)?
     let indices: Map<str, u64> = Map.new()
     for i in 0..nodes.len() { indices.insert(nodes[i].name.clone(), i) }
+    StageProject { fps, duration, base: move base, textures: move textures, meshes: move meshes,
+                   nodes: move nodes, indices: move indices }
+}
+
+priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source = std.sys.Fs.read_text(path)?
+    let parsed = std.json.Doc.parse(source)?
+    let doc = parsed.root()
+    let project = load_stage_project(doc, path)?
+    let fps = project.fps
+    let duration = project.duration
+    if !std.f64.is_finite(time) || time < 0.0 || time > duration {
+        fail StageError { reason: "time must be finite and within the scene duration" }
+    }
+    let meshes = project.meshes
+    let textures = project.textures
+    let nodes = project.nodes
+    let indices = project.indices
     let tracks = animate(doc, indices, mut nodes, duration, time)?
     let world = world_matrices(nodes, indices)?
     let w = std.json.Writer.new()
@@ -255,12 +278,14 @@ priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
 
 priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if argv.len() != 3 && (argv.len() != 5 || argv[3] != "--time") {
-        std.sys.Stdio.eprintln("usage: bloodforge stage inspect SCENE.bfs.json [--time SECONDS]")
+        std.sys.Stdio.eprintln("usage: bloodforge stage inspect SCENE.bfs.json|SCENE.glb [--time SECONDS]")
         return 2
     }
     let path = argv[2]
-    if !std.text.lower(path).ends_with(".bfs.json") {
-        std.sys.Stdio.eprintln("bloodforge stage: input must be a .bfs.json scene project")
+    let lower = std.text.lower(path)
+    let is_glb = lower.ends_with(".glb")
+    if !is_glb && !lower.ends_with(".bfs.json") {
+        std.sys.Stdio.eprintln("bloodforge stage: input must be a .bfs.json scene project or .glb file")
         return 1
     }
     let time: f64 = 0.0
@@ -272,7 +297,7 @@ priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
             }
         }
     }
-    let output = inspect_project(path, time) catch {
+    let output = inspect_stage_input(path, time, is_glb) catch {
         StageError { reason } => {
             std.sys.Stdio.eprintln("bloodforge stage: $reason")
             return 1
@@ -297,4 +322,10 @@ priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
         }
     }
     0
+}
+
+priv fn inspect_stage_input(path: str, time: f64, is_glb: bool) -> str needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if is_glb { return inspect_glb(path, time)? }
+    inspect_project(path, time)?
 }

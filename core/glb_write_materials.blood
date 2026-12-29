@@ -1,0 +1,163 @@
+namespace bloodforge
+
+priv struct GlbMeshBinding {
+    material: Option<str> = .None
+    uv_axes: Option<str> = .None
+}
+
+priv fn glb_uvs(mut buffer: GlbBuffer, points: Vec<[f64; 3]>, axes: str) -> u64 fails { StageError } {
+    let (x, y): (u64, u64) = match axes {
+        "xy" => (0, 1),
+        "xz" => (0, 2),
+        "yz" => (1, 2),
+        _ => fail StageError { reason: "uv_axes must be xy, xz or yz" },
+    }
+    let lo_x = points[0][x]
+    let hi_x = lo_x
+    let lo_y = points[0][y]
+    let hi_y = lo_y
+    for p in points {
+        lo_x = std.num.min(lo_x, p[x])
+        hi_x = std.num.max(hi_x, p[x])
+        lo_y = std.num.min(lo_y, p[y])
+        hi_y = std.num.max(hi_y, p[y])
+    }
+    if lo_x == hi_x || lo_y == hi_y { fail StageError { reason: "degenerate UV projection" } }
+    glb_pad(mut buffer.data, 0)
+    let offset = buffer.data.len()
+    for p in points {
+        buffer.data.push_u32_le(std.f32.to_bits(std.f64.to_f32((p[x] - lo_x) / (hi_x - lo_x))))
+        buffer.data.push_u32_le(std.f32.to_bits(std.f64.to_f32((hi_y - p[y]) / (hi_y - lo_y))))
+    }
+    let view_index = glb_view(mut buffer, offset, 34962)
+    glb_accessor(mut buffer, GlbAccessor { view_index, component: 5126, count: points.len(), dims: 2 })
+}
+
+priv fn glb_texture_tables(mut w: std.json.Writer, mut buffer: GlbBuffer, doc: std.json.DocNode, project: StageProject)
+    needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
+    if project.textures.is_empty() { return }
+    let .Some(rows) = doc.get("textures") else { return }
+    w.key("images")
+    w.begin_array()
+    for name in project.textures {
+        let file = safe_asset(project.base, required_string(rows, name, "texture $name")?)?
+        let lower = std.text.lower(file)
+        let png = lower.ends_with(".png")
+        if !png && !lower.ends_with(".jpg") && !lower.ends_with(".jpeg") {
+            fail StageError { reason: "$name: expected a PNG or JPEG image path" }
+        }
+        let data = std.sys.Fs.read_regular_bounded_nofollow(file, 32 * 1024 * 1024)?
+        let bytes = data.view_of()
+        if png {
+            let signature: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+            if bytes.len() < 33 { fail StageError { reason: "$name: expected a PNG image" } }
+            for i in 0..8 {
+                if bytes[i] != signature[i] { fail StageError { reason: "$name: expected a PNG image" } }
+            }
+        } else if bytes.len() < 4 || bytes[0] != 255 || bytes[1] != 216 || bytes[2] != 255 {
+            fail StageError { reason: "$name: expected a JPEG image" }
+        }
+        glb_pad(mut buffer.data, 0)
+        let offset = buffer.data.len()
+        buffer.data.push_bytes(bytes)
+        let view_index = glb_view(mut buffer, offset, 0)
+        w.begin_object()
+        w.field_str("name", name)
+        w.field_u64("bufferView", view_index)
+        w.field_str("mimeType", if png { "image/png" } else { "image/jpeg" })
+        w.end_object()
+    }
+    w.end_array()
+    w.key("textures")
+    w.begin_array()
+    for i in 0..project.textures.len() {
+        w.begin_object()
+        w.field_str("name", project.textures[i])
+        w.field_u64("source", i)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+priv fn glb_mesh_bindings(doc: std.json.DocNode, meshes: Scene, indices: Map<str, u64>) -> Vec<GlbMeshBinding>
+    fails { StageError } {
+    let bindings: Vec<GlbMeshBinding> = []
+    for _ in meshes.objects { bindings.push(GlbMeshBinding {}) }
+    if doc.get("nodes") is .Some(nodes) {
+        let elems = nodes.elems()
+        while elems.next(nodes) is .Some(node) {
+            let name = required_string(node, "name", "node")?
+            if indices.lookup(name) is .Some(index) {
+                bindings[index] = GlbMeshBinding { material: optional_string(node, "material", name)?,
+                                                   uv_axes: optional_string(node, "uv_axes", name)? }
+            }
+        }
+    }
+    bindings
+}
+
+priv fn glb_material(mut w: std.json.Writer, name: str, color: [f64; 4], metallic: f64, roughness: f64,
+    texture: Option<u64>) {
+    w.begin_object()
+    w.field_str("name", name)
+    if color[3] < 1.0 { w.field_str("alphaMode", "BLEND") }
+    w.key("pbrMetallicRoughness")
+    w.begin_object()
+    glb_field_numbers(mut w, "baseColorFactor", color, 4)
+    w.field_f64("metallicFactor", metallic)
+    w.field_f64("roughnessFactor", roughness)
+    if texture is .Some(index) {
+        w.key("baseColorTexture")
+        w.begin_object()
+        w.field_u64("index", index)
+        w.end_object()
+    }
+    w.end_object()
+    w.end_object()
+}
+
+priv fn glb_materials(mut w: std.json.Writer, doc: std.json.DocNode, project: StageProject,
+    bindings: Vec<GlbMeshBinding>) -> Map<str, u64> fails { StageError } {
+    let indices: Map<str, u64> = Map.new()
+    let rows = doc.get("materials")
+    let implicit = false
+    for binding in bindings { if binding.material.is_none() { implicit = true } }
+    let explicit: u64 = 0
+    if rows is .Some(row) { explicit = row.len() }
+    if !implicit && explicit == 0 { return indices }
+    let textures: Map<str, u64> = Map.new()
+    for i in 0..project.textures.len() { textures.insert(project.textures[i].clone(), i) }
+    w.key("materials")
+    w.begin_array()
+    if rows is .Some(materials) {
+        let fields = materials.fields()
+        while fields.next(materials) is .Some(field) {
+            let name = field.key_str()
+            if indices.contains(name) { continue }
+            let .Some(material) = materials.get(name) else { fail StageError { reason: "missing material $name" } }
+            let color: [f64; 4] = [1.0, 1.0, 1.0, 1.0]
+            if material.get("base_color") is .Some(value) { color = vector(value, 4, name)? }
+            let texture: Option<u64> = .None
+            if material.get("texture").is_some() {
+                let key = required_string(material, "texture", name)?
+                let .Some(index) = textures.lookup(key) else { fail StageError { reason: "$name: unknown texture $key" } }
+                texture = .Some(index)
+            }
+            glb_material(mut w, name, color, number_or(material, "metallic", 0.0, name)?,
+                         number_or(material, "roughness", 0.7, name)?, texture)
+            let index = indices.len()
+            indices.insert(move name, index)
+        }
+    }
+    for i in 0..bindings.len() {
+        if bindings[i].material.is_some() { continue }
+        let mesh = project.meshes.objects[i]
+        let name = "@${mesh.name}"
+        let rgb = mesh.color
+        glb_material(mut w, name, [rgb[0], rgb[1], rgb[2], 1.0], 0.0, 0.7, .None)
+        let index = indices.len()
+        indices.insert(move name, index)
+    }
+    w.end_array()
+    indices
+}

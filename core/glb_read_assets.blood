@@ -1,0 +1,293 @@
+namespace bloodforge
+
+priv fn glbr_obj(row: std.json.DocNode, label: str) fails { StageError } {
+    if !row.is_object() { fail glbr_error("$label must be an object") }
+}
+
+priv fn glbr_get_index(row: std.json.DocNode, key: str) -> u64 fails { StageError } {
+    glbr_index(glbr_field(row, key)?, key)?
+}
+
+priv fn glbr_default_index(row: std.json.DocNode, key: str, fallback: u64) -> u64 fails { StageError } {
+    if row.get(key) is .Some(field) { return glbr_index(field, key)? }
+    fallback
+}
+
+priv fn glbr_required_table(doc: std.json.DocNode, key: str) -> std.json.DocNode from { doc } fails { StageError } {
+    let .Some(rows) = doc.get(key) else { fail glbr_error("missing $key table") }
+    if !rows.is_array() { fail glbr_error("$key must be an array") }
+    rows
+}
+
+priv fn glbr_entry(rows: std.json.DocNode, index: u64, table: str) -> std.json.DocNode from { rows } fails { StageError } {
+    let .Some(row) = rows.at(index) else { fail glbr_error("invalid $table index $index") }
+    glbr_obj(row, table)?
+    row
+}
+
+priv fn glbr_buffers(doc: std.json.DocNode, chunks: GlbrChunks) -> u64 fails { StageError } {
+    if glbr_table(doc, "buffers")? is .Some(rows) {
+        if rows.len() > 0 {
+            let row = glbr_at(rows, 0, "buffer")?
+            glbr_obj(row, "buffer")?
+            if rows.len() != 1 || row.get("uri").is_some() || chunks.bin_start == 0 {
+                fail glbr_error("requires exactly one embedded BIN buffer; external buffers are unsupported")
+            }
+            let size = glbr_get_index(row, "byteLength")?
+            if size == 0 || size > chunks.bin_len || chunks.bin_len-size > 3 {
+                fail glbr_error("BIN buffer size does not match its declaration")
+            }
+            return size
+        }
+    }
+    if chunks.bin_start != 0 { fail glbr_error("BIN chunk is missing a buffer declaration") }
+    0
+}
+
+@derive(Copy)
+priv struct GlbrView {
+    start: u64
+    length: u64
+    stride: Option<u64> = .None
+}
+
+priv fn glbr_view(doc: std.json.DocNode, i: u64, size: u64) -> GlbrView fails { StageError } {
+    let entries = glbr_required_table(doc, "bufferViews")?
+    let view = glbr_entry(entries, i, "bufferViews")?
+    check_fields(view, ["buffer", "byteOffset", "byteLength", "byteStride", "target", "name", "extras"], "GLB bufferView")?
+    let start = glbr_default_index(view, "byteOffset", 0)?
+    let length = glbr_get_index(view, "byteLength")?
+    if glbr_get_index(view, "buffer")? != 0 || start > size || length == 0 || length > size-start {
+        fail glbr_error("invalid bufferView range at $i")
+    }
+    let stride: Option<u64> = if view.get("byteStride") is .Some(value) { .Some(glbr_index(value, "byteStride")?) } else { .None }
+    GlbrView { start, length, stride }
+}
+
+@derive(Copy)
+priv struct GlbrAccessor {
+    start: u64
+    stride: u64
+    count: u64
+    width: u64
+    dims: u64
+    floating: bool
+}
+
+// layout is bounded by the declared BIN length before any offset arithmetic.
+priv fn glbr_accessor(doc: std.json.DocNode, i: u64, size: u64, kind: str, usage: str) -> GlbrAccessor fails { StageError } {
+    let entries = glbr_required_table(doc, "accessors")?
+    let row = glbr_entry(entries, i, "accessors")?
+    if row.get("sparse").is_some() || row.get("bufferView").is_none() {
+        fail glbr_error("sparse accessors or accessors without bufferView are unsupported")
+    }
+    check_fields(row, ["bufferView", "byteOffset", "componentType", "normalized", "count", "type", "min", "max", "name", "extras"], "GLB accessor")?
+    let component = glbr_get_index(row, "componentType")?
+    let width: u64 = match component {
+        5121 => 1,
+        5123 => 2,
+        5125 => 4,
+        5126 => 4,
+        _ => fail glbr_error("unsupported accessor componentType $component"),
+    }
+    let floating = component == 5126
+    let normalized = false
+    if row.get("normalized") is .Some(value) {
+        let .Some(flag) = value.as_bool() else { fail glbr_error("accessor normalized must be a boolean") }
+        normalized = flag
+    }
+    let dims: u64 = match kind {
+        "VEC2" => 2,
+        "VEC3" => 3,
+        "VEC4" => 4,
+        _ => 1,
+    }
+    let allowed = if usage == "indices" { !floating && !normalized }
+        else if usage == "uv" && !floating { normalized && component != 5125 }
+        else { floating && !normalized }
+    if !allowed || required_string(row, "type", "GLB accessor")? != kind {
+        fail glbr_error("unsupported accessor $i type, component type or normalization")
+    }
+    let view = glbr_view(doc, glbr_get_index(row, "bufferView")?, size)?
+    let offset = glbr_default_index(row, "byteOffset", 0)?
+    let count = glbr_get_index(row, "count")?
+    let element = width*dims
+    let stride = view.stride ?? element
+    if offset > view.length || element > view.length-offset || count == 0 || stride < element ||
+        count-1 > (view.length-offset-element)/stride {
+        fail glbr_error("accessor $i exceeds its bufferView or has an invalid layout")
+    }
+    GlbrAccessor { start: view.start+offset, stride, count, width, dims, floating }
+}
+
+priv fn glbr_binary_float(bin: [u8], offset: u64) -> f64 fails { StageError } {
+    let value = std.f32.from_bits(glbr_uint(bin, offset, 4).to_u32()).to_f64()
+    if !std.f64.is_finite(value) { fail glbr_error("accessor contains a non-finite value") }
+    value
+}
+
+priv fn glbr_float_row(bin: [u8], access: GlbrAccessor, i: u64) -> [f64; 4] fails { StageError } {
+    let values: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let start = access.start+i*access.stride
+    for j in 0..access.dims { values[j] = glbr_binary_float(bin, start+j*4)? }
+    values
+}
+
+priv fn glbr_validate_float(bin: [u8], access: GlbrAccessor) fails { StageError } {
+    if !access.floating { return }
+    for i in 0..access.count { let _ = glbr_float_row(bin, access, i)? }
+}
+
+priv fn glbr_primitive(doc: std.json.DocNode, row: std.json.DocNode, bin: [u8]) fails { StageError } {
+    check_fields(row, ["attributes", "indices", "material", "mode", "extras"], "GLB primitive")?
+    if glbr_default_index(row, "mode", 4)? != 4 { fail glbr_error("only TRIANGLES primitives are supported") }
+    let attrs = glbr_field(row, "attributes")?
+    check_fields(attrs, ["POSITION", "NORMAL", "TEXCOORD_0"], "GLB attributes")?
+    let positions = glbr_accessor(doc, glbr_get_index(attrs, "POSITION")?, bin.len(), "VEC3", "position")?
+    glbr_validate_float(bin, positions)?
+    for key in ["NORMAL", "TEXCOORD_0"] {
+        if attrs.get(key) is .Some(value) {
+            let attr = if key == "NORMAL" { glbr_accessor(doc, glbr_index(value, key)?, bin.len(), "VEC3", "normal")? }
+                else { glbr_accessor(doc, glbr_index(value, key)?, bin.len(), "VEC2", "uv")? }
+            if attr.count != positions.count { fail glbr_error("mismatched mesh attribute counts") }
+            glbr_validate_float(bin, attr)?
+        }
+    }
+    if row.get("indices") is .Some(value) {
+        let indices = glbr_accessor(doc, glbr_index(value, "indices")?, bin.len(), "SCALAR", "indices")?
+        if indices.count % 3 != 0 { fail glbr_error("triangle index count is not a multiple of three") }
+        for i in 0..indices.count {
+            if glbr_uint(bin, indices.start+i*indices.stride, indices.width) >= positions.count {
+                fail glbr_error("triangle index exceeds vertex count")
+            }
+        }
+    } else if positions.count % 3 != 0 { fail glbr_error("unindexed TRIANGLES vertex count is not a multiple of three") }
+    if row.get("material") is .Some(value) {
+        let entries = glbr_required_table(doc, "materials")?
+        let _ = glbr_entry(entries, glbr_index(value, "material")?, "materials")?
+    }
+}
+
+priv fn glbr_mesh(doc: std.json.DocNode, index: u64, bin: [u8]) fails { StageError } {
+    let entries = glbr_required_table(doc, "meshes")?
+    let mesh = glbr_entry(entries, index, "meshes")?
+    check_fields(mesh, ["name", "primitives", "extras"], "GLB mesh")?
+    let .Some(rows) = glbr_table(mesh, "primitives")? else { fail glbr_error("mesh missing primitives") }
+    if rows.len() == 0 { fail glbr_error("mesh has no primitives") }
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) { glbr_primitive(doc, row, bin)? }
+}
+
+priv fn glbr_textures(doc: std.json.DocNode, size: u64) -> Vec<str> fails { StageError } {
+    let .Some(rows) = glbr_table(doc, "textures")? else { return [] }
+    let names = glbr_names(rows, "texture")?
+    let it = rows.elems()
+    while it.next(rows) is .Some(texture) {
+        check_fields(texture, ["name", "source", "sampler", "extras"], "GLB texture")?
+        let entries = glbr_required_table(doc, "images")?
+        let image = glbr_entry(entries, glbr_get_index(texture, "source")?, "images")?
+        check_fields(image, ["name", "mimeType", "bufferView", "extras"], "GLB embedded image")?
+        let mime = required_string(image, "mimeType", "GLB image")?
+        if mime != "image/png" && mime != "image/jpeg" { fail glbr_error("only embedded PNG and JPEG images are supported") }
+        let _ = glbr_view(doc, glbr_get_index(image, "bufferView")?, size)?
+        if texture.get("sampler") is .Some(value) {
+            let entries = glbr_required_table(doc, "samplers")?
+            let sampler = glbr_entry(entries, glbr_index(value, "texture sampler")?, "samplers")?
+            check_fields(sampler, ["name", "wrapS", "wrapT", "extras"], "GLB texture sampler")?
+            if glbr_default_index(sampler, "wrapS", 10497)? != 10497 || glbr_default_index(sampler, "wrapT", 10497)? != 10497 {
+                fail glbr_error("only repeat texture wrapping is supported")
+            }
+        }
+    }
+    names.sort()
+    names
+}
+
+priv fn glbr_materials(doc: std.json.DocNode) fails { StageError } {
+    let .Some(rows) = glbr_table(doc, "materials")? else { return }
+    let it = rows.elems()
+    while it.next(rows) is .Some(row) {
+        check_fields(row, ["name", "pbrMetallicRoughness", "doubleSided", "alphaMode", "emissiveFactor", "extras"], "GLB material")?
+        let alpha = 1.0
+        if row.get("pbrMetallicRoughness") is .Some(pbr) {
+            check_fields(pbr, ["baseColorFactor", "baseColorTexture", "metallicFactor", "roughnessFactor"], "GLB metallic-roughness material")?
+            if pbr.get("baseColorFactor") is .Some(value) { alpha = vector(value, 4, "GLB baseColorFactor")?[3] }
+            for key in ["metallicFactor", "roughnessFactor"] {
+                if pbr.get(key) is .Some(value) { let _ = finite_number(value, key)? }
+            }
+            if pbr.get("baseColorTexture") is .Some(ref) {
+                check_fields(ref, ["index", "texCoord", "extras"], "GLB baseColorTexture")?
+                if glbr_default_index(ref, "texCoord", 0)? != 0 { fail glbr_error("only TEXCOORD_0 is supported") }
+                let entries = glbr_required_table(doc, "textures")?
+                let _ = glbr_entry(entries, glbr_get_index(ref, "index")?, "textures")?
+            }
+        }
+        if row.get("doubleSided") is .Some(value) {
+            if value.as_bool().is_none() { fail glbr_error("material doubleSided must be a boolean") }
+        }
+        if row.get("emissiveFactor") is .Some(value) {
+            for axis in vector(value, 3, "GLB emissiveFactor")? {
+                if axis != 0.0 { fail glbr_error("emissive materials are unsupported") }
+            }
+        }
+        let mode = if row.get("alphaMode").is_some() { required_string(row, "alphaMode", "GLB material")? } else { "OPAQUE" }
+        let expected = if alpha < 1.0 { "BLEND" } else { "OPAQUE" }
+        if mode != expected { fail glbr_error("unsupported material alpha mode") }
+    }
+}
+
+priv const GLBR_LIGHT: str = "KHR_lights_punctual"
+
+priv fn glbr_extensions(doc: std.json.DocNode) fails { StageError } {
+    for key in ["extensionsRequired", "extensionsUsed"] {
+        if glbr_table(doc, key)? is .Some(rows) {
+            let it = rows.elems()
+            while it.next(rows) is .Some(row) {
+                if (row.as_str() ?? "") != GLBR_LIGHT { fail glbr_error("unsupported glTF extension in $key") }
+            }
+        }
+    }
+    if doc.get("extensions") is .Some(ext) { check_fields(ext, [GLBR_LIGHT], "GLB extensions")? }
+    if glbr_table(doc, "skins")? is .Some(rows) {
+        if rows.len() > 0 { fail glbr_error("skins are unsupported") }
+    }
+}
+
+priv fn glbr_camera(doc: std.json.DocNode, i: u64) fails { StageError } {
+    let entries = glbr_required_table(doc, "cameras")?
+    let row = glbr_entry(entries, i, "cameras")?
+    if required_string(row, "type", "GLB camera")? != "perspective" { fail glbr_error("only perspective cameras are supported") }
+    check_fields(row, ["name", "type", "perspective", "extras"], "GLB camera")?
+    let perspective = glbr_field(row, "perspective")?
+    check_fields(perspective, ["yfov", "znear", "zfar", "aspectRatio", "extras"], "GLB perspective camera")?
+    let yfov = finite_number(glbr_field(perspective, "yfov")?, "GLB camera yfov")?
+    let near = finite_number(glbr_field(perspective, "znear")?, "GLB camera znear")?
+    let far = finite_number(glbr_field(perspective, "zfar")?, "GLB camera zfar")?
+    if yfov <= 0.0 || yfov >= PI || near <= 0.0 || far <= near { fail glbr_error("invalid perspective camera field of view or clip planes") }
+    if perspective.get("aspectRatio") is .Some(value) {
+        if finite_number(value, "GLB camera aspectRatio")? <= 0.0 { fail glbr_error("invalid camera aspect ratio") }
+    }
+}
+
+priv fn glbr_light(doc: std.json.DocNode, i: u64) fails { StageError } {
+    let ext = glbr_field(doc, "extensions")?
+    let punctual = glbr_field(ext, GLBR_LIGHT)?
+    let entries = glbr_required_table(punctual, "lights")?
+    let row = glbr_entry(entries, i, "lights")?
+    check_fields(row, ["name", "type", "color", "intensity", "range", "spot", "extras"], "GLB light")?
+    let kind = required_string(row, "type", "GLB light")?
+    if kind != "point" && kind != "spot" && kind != "directional" { fail glbr_error("unsupported light type $kind") }
+    if row.get("color") is .Some(value) { let _ = vector(value, 3, "GLB light color")? }
+    for key in ["intensity", "range"] {
+        if row.get(key) is .Some(value) {
+            if finite_number(value, key)? < 0.0 { fail glbr_error("light $key cannot be negative") }
+        }
+    }
+    if row.get("spot") is .Some(spot) {
+        if kind != "spot" { fail glbr_error("only spot lights may define cones") }
+        check_fields(spot, ["innerConeAngle", "outerConeAngle", "extras"], "GLB spot light")?
+        let inner = if spot.get("innerConeAngle") is .Some(value) { finite_number(value, "GLB inner cone")? } else { 0.0 }
+        let outer = if spot.get("outerConeAngle") is .Some(value) { finite_number(value, "GLB outer cone")? } else { PI/4.0 }
+        if inner < 0.0 || inner >= outer || outer > PI/2.0 { fail glbr_error("invalid spot light cone angles") }
+    }
+}
