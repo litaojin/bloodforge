@@ -381,11 +381,33 @@ static V direct(const Scene *s,V pos,V n,V wo,V base,float metal,float a2,float 
     }
     return out;
 }
-static V path(const Scene *s,Ray r,unsigned depth,V env,V background,uint32_t *rng) {
+typedef struct {
+    V low,high;
+    double from_min,from_max,to_min,to_max,stop_low,stop_high;
+    float power;
+    int gradient;
+} Environment;
+
+static Environment environment(const double *a) {
+    return (Environment){from(a),from(a+3),a[6],a[7],a[8],a[9],a[10],a[11],(float)a[12],a[13]==1};
+}
+
+static V environment_radiance(const Environment *e,V direction) {
+    if (!e->gradient) return e->low;
+    /* Cycles initializes the World shading normal as -ray.D. The clamped
+     * linear Map Range feeds an RGB linear Color Ramp, then Background. */
+    double t=(-direction.z-e->from_min)/(e->from_max-e->from_min);
+    double mapped=e->to_min+fmin(1,fmax(0,t))*(e->to_max-e->to_min);
+    float fac=(float)fmin(1,fmax(0,(mapped-e->stop_low)/(e->stop_high-e->stop_low)));
+    V color=scale(mix(e->low,e->high,fac),e->power);
+    return v(fminf(1e6f,fmaxf(0,color.x)),fminf(1e6f,fmaxf(0,color.y)),fminf(1e6f,fmaxf(0,color.z)));
+}
+
+static V path(const Scene *s,Ray r,unsigned depth,const Environment *env,const Environment *background,uint32_t *rng) {
     V total=v(0,0,0), beta=v(1,1,1);
     for (unsigned bounce=0;bounce<depth;++bounce) {
         Hit h;
-        if (!trace(s,r,&h,0)) return add(total,mul(beta,bounce?env:background));
+        if (!trace(s,r,&h,0)) return add(total,mul(beta,environment_radiance(bounce?env:background,r.d)));
         const Tri *t=&s->tri[h.tri]; const Mat *m=&s->mat[t->m];
         V n=unit(cross(t->ab,t->ac)), wo=scale(r.d,-1);
         if (dot(n,wo)<0) n=scale(n,-1);
@@ -416,7 +438,9 @@ static V path(const Scene *s,Ray r,unsigned depth,V env,V background,uint32_t *r
         }
         r=ray(p,wi,0,FLT_MAX);
         if (bounce+1==depth) {
-            if ((env.x || env.y || env.z) && !trace(s,r,&h,1)) total=add(total,mul(beta,env));
+            /* Use just BSDF-sampled escape (no second environment estimate). */
+            V light=environment_radiance(env,r.d);
+            if ((light.x || light.y || light.z) && !trace(s,r,&h,1)) total=add(total,mul(beta,light));
         }
     }
     return total;
@@ -433,7 +457,8 @@ typedef struct {
     const double *camera;
     uint8_t *rgb;
     uint32_t w,h,spp,depth;
-    V eye,right,up,forward,env,background;
+    V eye,right,up,forward;
+    Environment env,background;
     float gain;
 #if BEAUTY_PTHREAD
     _Atomic uint32_t next_row;
@@ -443,7 +468,7 @@ typedef struct {
 static void render_rows(const RenderJob *job,uint32_t first,uint32_t end) {
     const double *a=job->camera;
     const uint32_t w=job->w,h=job->h,spp=job->spp,depth=job->depth;
-    const V eye=job->eye,right=job->right,up=job->up,forward=job->forward,env=job->env,background=job->background;
+    const V eye=job->eye,right=job->right,up=job->up,forward=job->forward;
     const float gain=job->gain;
     uint8_t *rgb=job->rgb;
     for (uint32_t y=first;y<end;++y) for (uint32_t x=0;x<w;++x) {
@@ -456,7 +481,7 @@ static void render_rows(const RenderJob *job,uint32_t first,uint32_t end) {
             float length=sqrtf(dot(d,d));
             if (length<=0) continue;
             Ray r=ray(eye,scale(d,1/length),(float)a[12]*length,(float)a[13]*length);
-            sum=add(sum,path(job->scene,r,depth,env,background,&rng));
+            sum=add(sum,path(job->scene,r,depth,&job->env,&job->background,&rng));
         }
         size_t i=3*((size_t)y*w+x);
         rgb[i]=channel(gain*sum.x); rgb[i+1]=channel(gain*sum.y); rgb[i+2]=channel(gain*sum.z);
@@ -492,13 +517,13 @@ uint32_t bf_beauty_render(uint64_t id,const double *a,size_t n,uint32_t w,uint32
                           uint32_t spp,uint32_t depth,uint32_t threads,uint8_t *rgb,size_t size) {
     Scene *s=(Scene *)(uintptr_t)id;
     uint64_t pixels=(uint64_t)w*h;
-    if (n!=25 || !w || !h || !spp || spp>2048 || depth<2 || depth>32 || threads>THREAD_LIMIT ||
+    if (n!=47 || !w || !h || !spp || spp>2048 || depth<2 || depth>32 || threads>THREAD_LIMIT ||
         pixels>UINT64_C(1000000000)/spp/depth || size!=3*pixels ||
         !bounded(a,n,1e13) || a[12]<=0 || a[13]<=a[12]) return 0;
     if (s->nt && build(s,0,s->nt,0)==UINT32_MAX) return 0;
     RenderJob job={.scene=s,.camera=a,.rgb=rgb,.w=w,.h=h,.spp=spp,.depth=depth,
         .eye=from(a),.right=from(a+3),.up=from(a+6),.forward=from(a+9),
-        .env=from(a+18),.background=from(a+21),.gain=exp2f((float)a[24])/(float)spp};
+        .env=environment(a+19),.background=environment(a+33),.gain=exp2f((float)a[18])/(float)spp};
 #if BEAUTY_PTHREAD
     if (!threads) threads=available_threads();
     uint32_t batches=(h+ROW_BATCH-1)/ROW_BATCH;

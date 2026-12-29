@@ -17,9 +17,9 @@ One `bloodforge` executable per platform. Runtime does not require Python, Blend
 | **3. Native `.blend` and offline rendering / `.blend` 与离线渲染** | Replace the Python data reader and render bindings with independently tested native components. Repeat the original `.blend`-only Autumn run without Python, Blender, GLB conversion or an auxiliary look file. |
 | **4. Package and retire transition paths / 打包与移除过渡入口** | Build a platform package, verify the supported commands inside a clean runtime image, and remove the replaced launch paths. Keep Python tests and example tooling separate from production requirements. |
 
-Native today: inspect `.bfs.json` and the [supported GLB subset](../core/glb_read.md), export `.bfs.json` to self-contained GLB, and render `.bfs.json` clay previews. PNG is encoded in process; MP4 needs FFmpeg with `libx264` on `PATH`. The transitional Python paths still handle colored/textured previews, GLB and `.blend` previews, GLB-to-GLB export, and offline rendering.
+Native today: inspect `.bfs.json`, the [supported GLB subset](../core/glb_read.md), and saved Blender 5.2 scenes; export `.bfs.json` to self-contained GLB; render `.bfs.json` clay previews and saved Blender 5.2 clay or beauty PNGs. PNG is encoded in process; `.bfs.json` clay MP4 needs FFmpeg with `libx264` on `PATH`. The transitional Python routes still provide colored/textured previews, GLB previews, GLB-to-GLB export, older or animated `.blend` workflows, and beauty options such as `--look`, `--denoise`, and video.
 
-目前已原生化 `.bfs.json` 和[受支持的 GLB 子集](../core/glb_read.md)的场景检查、`.bfs.json` 到自包含 GLB 的导出，以及 `.bfs.json` 的白模预览。PNG 在进程内编码；MP4 需要 `PATH` 上带 `libx264` 的 FFmpeg。材质预览、GLB 和 `.blend` 预览、GLB 转存 GLB 和离线渲染仍使用过渡期 Python 实现。
+目前已原生化 `.bfs.json`、[受支持的 GLB 子集](../core/glb_read.md)及 Blender 5.2 保存场景的检查、`.bfs.json` 到自包含 GLB 的导出、`.bfs.json` 白模预览，以及 Blender 5.2 保存帧的白模和离线 PNG 渲染。PNG 在进程内编码；`.bfs.json` 白模 MP4 需要 `PATH` 上带 `libx264` 的 FFmpeg。彩色/贴图预览、GLB 预览和转存、旧版或动画 `.blend` 工作流，以及 `--look`、`--denoise` 和离线视频仍由过渡 Python 入口提供。
 
 The native executable reads saved-scene inventories and renders clay snapshots directly from 64-bit little-endian Blender 5.2 files. Raw and Zstandard containers are supported, with 256 MiB input and decoded size limits and an 8 MiB Zstandard window limit. Both commands use the saved frame (`--time` omitted or zero). The launcher routes explicit `.blend` clay snapshots to the native executable, but retains the distinct Python converted-scene inspection and other `.blend` preview modes. It also uses the Python preview for recognized older headers, gzip containers, or nonzero snapshot times; it does not retry native parse, render, or I/O failures. Older headers inside Zstandard must still fit the native decoder's limits before they can be recognized.
 
@@ -46,3 +46,24 @@ Native `beauty` uses an in-process CPU path tracer. It supports saved perspectiv
 `--threads N` selects 1–64 total CPU workers. On Linux, omission uses the process's CPU affinity where available; macOS uses the online CPU count and has not been exercised. Other platforms render serially. Set an explicit count when CPU quotas are lower than CPU affinity. Changing the worker count does not change sample order within each pixel; the Linux Autumn benchmark produced byte-identical PNGs at one and eight workers.
 
 `--threads N` 可指定 1–64 个 CPU 工作线程。Linux 默认优先使用进程的 CPU 亲和性；macOS 使用在线 CPU 数量，尚未实测。其他平台串行渲染。CPU 配额低于亲和性允许的核心数时，建议显式指定线程数。线程数不改变单个像素的采样顺序；Linux 秋林实测中，单线程与八线程的 PNG 逐字节一致。
+
+Native World shading supports a constant Background or `Normal → Separate XYZ (Z) → clamped linear Map Range → linear two-stop RGB Color Ramp → Background`. A `Light Path: Is Camera Ray` mix may select separate camera and lighting branches. Autumn uses that split: the blue-gray gradient is visible to the camera, and its existing constant Background lights the scene. This is not an atmospheric model. Unsupported branches are black with a diagnostic; World volumes are not evaluated.
+
+原生 World 着色支持恒定背景，也支持 `Normal → Separate XYZ (Z) → 钳位线性 Map Range → 双色标线性 RGB Color Ramp → Background`。可通过 `Light Path: Is Camera Ray` 分开选择镜头和照明分支。秋林使用这个分支：镜头看见蓝灰渐变，场景照明仍由原有的恒定背景提供。这不是大气模型。不支持的分支输出黑色并提示；不求值 World 体积。
+
+## Linux native preview package / Linux 原生试用包
+
+The Linux x86-64 trial archive contains `bloodforge` only. It was exercised on a clean Ubuntu 24.04.4 userland (glibc 2.39) without Python, Blender, the Blood toolchain, or the repository launcher. Older distributions are not verified. To try it, verify the archive and extract it into an empty directory:
+
+Linux x86-64 试用包只包含 `bloodforge`。已在未安装 Python、Blender 或 Blood 工具链的干净 Ubuntu 24.04.4 用户态（glibc 2.39）验证，无需仓库启动脚本。未验证更旧的发行版。请先校验压缩包，再解包到空目录：
+
+```sh
+sha256sum -c SHA256SUMS
+mkdir bloodforge-native
+tar -xzf bloodforge-linux-x86_64.tar.gz -C bloodforge-native
+./bloodforge-native/bloodforge stage beauty /path/to/Scene.blend --width 640 --height 360 --spp 32 -o beauty.png
+```
+
+The `bin/bloodforge` examples above also apply to the extracted executable. FFmpeg is optional and not bundled; the clay MP4 command requires `libx264`. Repository transition paths remain separate and are not shipped in this archive.
+
+上面的 `bin/bloodforge` 示例也适用于解压出的程序。试用包不附带 FFmpeg；仅白模 MP4 命令需要带 `libx264` 的 FFmpeg。仓库里的过渡入口单独保留，不包含在此包中。

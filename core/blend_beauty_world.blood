@@ -1,0 +1,146 @@
+namespace bloodforge
+
+priv struct BeautyEnvironment {
+    low: [f64; 3] = [0.0,0.0,0.0]
+    high: [f64; 3] = [0.0,0.0,0.0]
+    from: [f64; 2] = [0.0,0.0]
+    to: [f64; 2] = [0.0,0.0]
+    stops: [f64; 2] = [0.0,0.0]
+    power: f64 = 0.0
+    gradient: bool = false
+}
+
+priv struct BeautyWorld {
+    lighting: BeautyEnvironment = BeautyEnvironment {}
+    camera: BeautyEnvironment = BeautyEnvironment {}
+}
+
+priv fn beauty_world_source(data: [u8], ctx: BlendContext, graph: BlendGraph, edge: BlendRecord,
+                            kind: str, port: str) -> Option<BlendBlock> fails { StageError } {
+    if !beauty_output_socket(data, ctx, graph, edge, port)? { return .None }
+    let .Some(node) = blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, edge, "fromnode")?) else { return .None }
+    if !beauty_node(data, ctx, node, kind)? { return .None }
+    .Some(node)
+}
+
+priv fn beauty_world_input(data: [u8], ctx: BlendContext, graph: BlendGraph, target: u64,
+                           input: str, kind: str, port: str) -> Option<BlendBlock> fails { StageError } {
+    let .Some(edge) = blend_graph_edge(data, ctx, graph, target, input)? else { return .None }
+    beauty_world_source(data, ctx, graph, edge, kind, port)?
+}
+
+priv fn beauty_world_storage(data: [u8], ctx: BlendContext, graph: BlendGraph, node: BlendBlock, kind: str)
+    -> Option<BlendRecord> fails { StageError } {
+    let row = blend_record(ctx.dna, node, "bNode")?
+    let .Some(b) = blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, row, "storage")?) else { return .None }
+    .Some(blend_record(ctx.dna, b, kind)?)
+}
+
+// The saved sky is a directional color graph, not an atmospheric model.
+// Recognize the exact typed edges and settings; don't substitute defaults for linked inputs.
+priv fn beauty_world_gradient(data: [u8], ctx: BlendContext, graph: BlendGraph, color: BlendRecord, power: f64)
+    -> Option<BeautyEnvironment> fails { StageError } {
+    let .Some(ramp) = beauty_world_source(data, ctx, graph, color, "ShaderNodeValToRGB", "Color")? else { return .None }
+    let .Some(mapper) = beauty_world_input(data, ctx, graph, ramp.address, "Fac", "ShaderNodeMapRange", "Result")? else { return .None }
+    let .Some(xyz) = beauty_world_input(data, ctx, graph, mapper.address, "Value", "ShaderNodeSeparateXYZ", "Z")? else { return .None }
+    if beauty_world_input(data, ctx, graph, xyz.address, "Vector", "ShaderNodeTexCoord", "Normal")?.is_none() { return .None }
+
+    let .Some(mapping) = beauty_world_storage(data, ctx, graph, mapper, "NodeMapRange")? else { return .None }
+    // Blender SOCK_FLOAT=10, NODE_MAP_RANGE_LINEAR=0.
+    if blend_integer(data, ctx.dna, mapping, "data_type")? != 10 ||
+       blend_integer(data, ctx.dna, mapping, "interpolation_type")? != 0 ||
+       blend_integer(data, ctx.dna, mapping, "clamp")? != 1 { return .None }
+    let ports = beauty_ports(data, ctx, graph, mapper)?
+    let ranges: [f64; 4] = [0.0,0.0,0.0,0.0]
+    let names = ["From Min", "From Max", "To Min", "To Max"]
+    for i in 0..4 {
+        let key = names[i]
+        if blend_graph_edge(data, ctx, graph, mapper.address, key)?.is_some() { return .None }
+        let .Some(value) = beauty_socket(data, ctx, graph, ports, key)? else { return .None }
+        ranges[i] = blend_float(data, ctx.dna, blend_record(ctx.dna, value, "bNodeSocketValueFloat")?, "value")?
+        if ranges[i] < -1e6 || ranges[i] > 1e6 { return .None }
+    }
+    if ranges[0] == ranges[1] { return .None }
+
+    let .Some(band) = beauty_world_storage(data, ctx, graph, ramp, "ColorBand")? else { return .None }
+    // Blender COLBAND_BLEND_RGB=0 and COLBAND_INTERP_LINEAR=0.
+    if blend_integer(data, ctx.dna, band, "tot")? != 2 || blend_integer(data, ctx.dna, band, "ipotype")? != 0 ||
+       blend_integer(data, ctx.dna, band, "color_mode")? != 0 { return .None }
+    let field = blend_member(ctx.dna, band, "data")?
+    if field.pointers != 0 || !field.array || ctx.dna.types[field.data_type] != "CBData" {
+        fail blend_dna_error("expected ColorBand stop array")
+    }
+    let stride = ctx.dna.lengths[field.data_type]
+    let .Some(index) = ctx.dna.type_to_struct[field.data_type] else { fail blend_dna_error("missing CBData schema") }
+    if stride == 0 || field.len / stride < 2 { fail blend_dna_error("ColorBand stop array too short") }
+    let stops: [f64; 2] = [0.0,0.0]
+    let colors: [[f64; 3]; 2] = [[0.0,0.0,0.0],[0.0,0.0,0.0]]
+    for i in 0..2 {
+        let stop = BlendRecord { at: field.at + i*stride, struct_index: index }
+        stops[i] = blend_float(data, ctx.dna, stop, "pos")?
+        colors[i] = [blend_float(data, ctx.dna, stop, "r")?, blend_float(data, ctx.dna, stop, "g")?,
+                     blend_float(data, ctx.dna, stop, "b")?]
+        for c in colors[i] { if c < -1e6 || c > 1e6 { return .None } }
+    }
+    if stops[0] < 0.0 || stops[1] > 1.0 || stops[0] >= stops[1] { return .None }
+    .Some(BeautyEnvironment { low: colors[0], high: colors[1], from: [ranges[0],ranges[1]], to: [ranges[2],ranges[3]],
+        stops, power, gradient: true })
+}
+
+priv fn beauty_background(data: [u8], ctx: BlendContext, graph: BlendGraph, edge: Option<BlendRecord>)
+    -> Option<BeautyEnvironment> fails { StageError } {
+    let .Some(link) = edge else { return .Some(BeautyEnvironment {}) }
+    let .Some(node) = beauty_world_source(data, ctx, graph, link, "ShaderNodeBackground", "Background")? else { return .None }
+    for name in ["Strength", "Weight"] {
+        if blend_graph_edge(data, ctx, graph, node.address, name)?.is_some() { return .None }
+    }
+    let ports = beauty_ports(data, ctx, graph, node)?
+    let power = std.num.clamp(beauty_scalar(data, ctx, graph, ports, "Strength", 0.0)?, 0.0, 1e6)
+    if blend_graph_edge(data, ctx, graph, node.address, "Color")? is .Some(color) {
+        return beauty_world_gradient(data, ctx, graph, color, power)?
+    }
+    let color = beauty_color(data, ctx, graph, ports, "Color", [0.0,0.0,0.0])?
+    for i in 0..3 { color[i] = std.num.clamp(color[i]*power,0.0,1e6) }
+    .Some(BeautyEnvironment { low: color })
+}
+
+priv fn beauty_world(data: [u8], ctx: BlendContext, scene: BlendRecord, mut notes: BlendBeauty)
+    -> BeautyWorld fails { StageError } {
+    let black = BeautyEnvironment {}
+    let addr = blend_pointer(data, ctx.dna, scene, "world") ?? 0
+    if addr == 0 { return BeautyWorld {} }
+    let b = blend_id(data, ctx, addr, BLEND_WO, "world")?
+    if b.code == BLEND_LINK_PLACEHOLDER { notes.unsupported_world = true; return BeautyWorld {} }
+    let row = blend_record(ctx.dna, b, "World")?
+    if blend_integer(data, ctx.dna, row, "use_nodes")? == 0 {
+        let color = [blend_float(data, ctx.dna, row, "horr")?,blend_float(data, ctx.dna, row, "horg")?,blend_float(data, ctx.dna, row, "horb")?]
+        for i in 0..3 { color[i] = std.num.clamp(color[i],0.0,1e6) }
+        let branch = BeautyEnvironment { low: color }
+        return BeautyWorld { lighting: branch.clone(), camera: move branch }
+    }
+    let .Some(tree) = blend_owned(ctx, b, blend_pointer(data, ctx.dna, row, "nodetree")?) else {
+        notes.unsupported_world = true
+        return BeautyWorld {}
+    }
+    let r = blend_record(ctx.dna, tree, "bNodeTree")?
+    let output = blend_graph_output(data, ctx, b, r, "ShaderNodeOutputWorld", .Cycles)?
+    if output == 0 { notes.unsupported_world = true; return BeautyWorld {} }
+    let graph = blend_graph(data, ctx, b, r)?
+    if blend_graph_edge(data, ctx, graph, output, "Volume")?.is_some() { notes.unsupported_world = true }
+    let surface = blend_graph_edge(data, ctx, graph, output, "Surface")?
+    if beauty_background(data, ctx, graph, surface)? is .Some(branch) {
+        return BeautyWorld { lighting: branch.clone(), camera: move branch }
+    }
+    if surface is .Some(edge) {
+        if beauty_world_source(data, ctx, graph, edge, "ShaderNodeMixShader", "Shader")? is .Some(node) {
+            if beauty_world_input(data, ctx, graph, node.address, "Fac", "ShaderNodeLightPath", "Is Camera Ray")?.is_some() {
+                let env = beauty_background(data, ctx, graph, blend_graph_edge(data, ctx, graph, node.address, "Shader")?)?
+                let bg = beauty_background(data, ctx, graph, blend_graph_edge(data, ctx, graph, node.address, "Shader_001")?)?
+                notes.unsupported_world = notes.unsupported_world || env.is_none() || bg.is_none()
+                return BeautyWorld { lighting: env ?? black.clone(), camera: bg ?? black }
+            }
+        }
+    }
+    notes.unsupported_world = true
+    BeautyWorld {}
+}
