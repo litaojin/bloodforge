@@ -1,0 +1,248 @@
+namespace bloodforge
+
+priv fn blend_f32(data: [u8], at: u64) -> f64 {
+    std.f32.from_bits(std.bytes.load_u32_le(data, at)).to_f64()
+}
+
+priv fn blend_float_array(data: [u8], dna: BlendDna, row: BlendRecord, name: str, n: u64)
+    -> [f64; 16] fails { StageError } {
+    let f = blend_member(dna, row, name)?
+    if !f.array || f.pointers != 0 || dna.types[f.data_type] != "float" || f.len != n * 4 {
+        fail blend_dna_error("expected float array $name")
+    }
+    let values: [f64; 16] = [0.0; 16]
+    for i in 0..n {
+        values[i] = blend_f32(data, f.at + 4*i)
+        if !std.f64.is_finite(values[i]) { fail StageError { reason: "non-finite Blender field $name" } }
+    }
+    values
+}
+
+priv fn blend_qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[3]*b[0] + a[0]*b[3] + a[1]*b[2] - a[2]*b[1],
+     a[3]*b[1] - a[0]*b[2] + a[1]*b[3] + a[2]*b[0],
+     a[3]*b[2] + a[0]*b[1] - a[1]*b[0] + a[2]*b[3],
+     a[3]*b[3] - a[0]*b[0] - a[1]*b[1] - a[2]*b[2]]
+}
+
+priv fn blend_rotation(data: [u8], dna: BlendDna, row: BlendRecord, mode: i64, delta: bool)
+    -> [f64; 4] fails { StageError } {
+    let identity: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+    if mode == 0 {
+        let q = blend_float_array(data, dna, row, if delta { "dquat" } else { "quat" }, 4)?
+        return normalize([q[1], q[2], q[3], q[0]]) ?? identity
+    }
+    if mode == -1 {
+        let a = blend_float_array(data, dna, row, if delta { "drotAxis" } else { "rotAxis" }, 3)?
+        let angle = blend_float(data, dna, row, if delta { "drotAngle" } else { "rotAngle" })?
+        let axis = normalize([a[0], a[1], a[2], 0.0]) catch { StageError { .. } => return identity }
+        let (s, c) = std.f64.sin_cos(angle * 0.5)
+        return [s*axis[0], s*axis[1], s*axis[2], c]
+    }
+    let axes: [u64; 3] = match mode {
+        1 => [0, 1, 2], 2 => [0, 2, 1], 3 => [1, 0, 2],
+        4 => [1, 2, 0], 5 => [2, 0, 1], 6 => [2, 1, 0],
+        _ => fail StageError { reason: "unsupported Blender object rotation mode" },
+    }
+    let angles = blend_float_array(data, dna, row, if delta { "drot" } else { "rot" }, 3)?
+    let q = identity
+    for i in axes {
+        let (s, c) = std.f64.sin_cos(angles[i] * 0.5)
+        let r: [f64; 4] = [0.0, 0.0, 0.0, c]
+        r[i] = s
+        q = blend_qmul(r, q)
+    }
+    q
+}
+
+priv fn blend_local_matrix(data: [u8], dna: BlendDna, row: BlendRecord) -> StageMatrix fails { StageError } {
+    let loc = blend_float_array(data, dna, row, "loc", 3)?
+    let dloc = blend_float_array(data, dna, row, "dloc", 3)?
+    let scale = blend_float_array(data, dna, row, "size", 3)?
+    let dscale = blend_float_array(data, dna, row, "dscale", 3)?
+    let mode = blend_integer(data, dna, row, "rotmode")?
+    // Blender's BKE_object_rot_to_mat3 uses the same mode for both rotations
+    // (drotAxis/drotAngle for axis-angle) and premultiplies by the delta.
+    let delta = blend_rotation(data, dna, row, mode, true)?
+    let rotation = blend_qmul(delta, blend_rotation(data, dna, row, mode, false)?)
+    local_matrix(StageTransform {
+        translation: [loc[0]+dloc[0], loc[1]+dloc[1], loc[2]+dloc[2], 0.0],
+        rotation,
+        scale: [scale[0]*dscale[0], scale[1]*dscale[1], scale[2]*dscale[2], 0.0],
+    })?
+}
+
+priv fn blend_world_matrix(data: [u8], ctx: BlendContext, object: BlendBlock, mut cache: Map<u64, Option<StageMatrix>>)
+    -> Option<StageMatrix> fails { StageError } {
+    let chain: Vec<BlendBlock> = []
+    let seen: Set<u64> = Set.new()
+    let b = object
+    let world = StageMatrix { rows: [[1.0,0.0,0.0,0.0], [0.0,1.0,0.0,0.0], [0.0,0.0,1.0,0.0]] }
+    loop {
+        if cache.get_view(b.index) is .Some(saved) {
+            if saved is .Some(matrix) {
+                world = StageMatrix { rows: matrix.rows }
+                break
+            }
+            for child in chain { cache.insert(child.index, .None) }
+            return .None
+        }
+        if b.code == BLEND_LINK_PLACEHOLDER {
+            cache.insert(b.index, .None)
+            for child in chain { cache.insert(child.index, .None) }
+            return .None
+        }
+        if !seen.insert(b.index) { fail StageError { reason: "cyclic Blender parenting" } }
+        chain.push(b)
+        let row = blend_record(ctx.dna, b, "Object")?
+        let parent = blend_pointer(data, ctx.dna, row, "parent")?
+        if parent == 0 { break }
+        b = blend_id(data, ctx, parent, BLEND_OB, "parent object")?
+    }
+    for i in 0..chain.len() {
+        let child = chain[chain.len() - 1 - i]
+        let row = blend_record(ctx.dna, child, "Object")?
+        if blend_pointer(data, ctx.dna, row, "parent")? != 0 {
+            let m = blend_float_array(data, ctx.dna, row, "parentinv", 16)?
+            world = compose(world, StageMatrix { rows: [[m[0],m[4],m[8],m[12]], [m[1],m[5],m[9],m[13]], [m[2],m[6],m[10],m[14]]] })
+        }
+        world = compose(world, blend_local_matrix(data, ctx.dna, row)?)
+        cache.insert(child.index, .Some(world.clone()))
+    }
+    .Some(world)
+}
+
+priv fn blend_snapshot_size(data: [u8], dna: BlendDna, r: BlendRecord, options: PreviewOptions)
+    -> (u64, u64) fails { StageError } {
+    let x = blend_integer(data, dna, r, "xsch")?
+    let y = blend_integer(data, dna, r, "ysch")?
+    let scale = blend_integer(data, dna, r, "size")?
+    if x <= 0 || y <= 0 || scale <= 0 { fail StageError { reason: "invalid saved Blender render dimensions" } }
+    let width = options.width
+    let height = options.height
+    if width == 0 && height == 0 {
+        width = std.num.max(1, x*scale/100).to_u64()
+        height = std.num.max(1, y*scale/100).to_u64()
+    } else if width == 0 {
+        width = std.f64.round(height.to_f64() * x.to_f64() / y.to_f64()).to_u64()
+    } else if height == 0 {
+        height = std.f64.round(width.to_f64() * y.to_f64() / x.to_f64()).to_u64()
+    }
+    // Permit the common saved 4K resolutions, but bound frame/depth memory.
+    if width == 0 || height == 0 || width > BLEND_PREVIEW_MAX_SIDE || height > BLEND_PREVIEW_MAX_SIDE || width*height > 16777216 {
+        fail StageError { reason: "Blender preview needs positive dimensions, at most $BLEND_PREVIEW_MAX_SIDE per axis and 16 Mi pixels; specify a supported size" }
+    }
+    (width, height)
+}
+
+priv fn blend_snapshot_camera(data: [u8], ctx: BlendContext, object: BlendObject, aspect: f64)
+    -> PreviewCamera fails { StageError } {
+    let .Some(index) = object.data_block else { fail StageError { reason: "missing saved Blender Camera data" } }
+    let cam = blend_record(ctx.dna, ctx.blocks.rows[index], "Camera")?
+    let name = object.name
+    if blend_integer(data, ctx.dna, cam, "type")? != 0 {
+        fail StageError { reason: "$name: native .blend snapshot supports perspective cameras only" }
+    }
+    let fit = blend_integer(data, ctx.dna, cam, "sensor_fit")?
+    let sensor = blend_float(data, ctx.dna, cam, if fit == 2 { "sensor_y" } else { "sensor_x" })?
+    let lens = blend_float(data, ctx.dna, cam, "lens")?
+    let near = blend_float(data, ctx.dna, cam, "clipsta")?
+    let far = blend_float(data, ctx.dna, cam, "clipend")?
+    let sx = blend_float(data, ctx.dna, cam, "shiftx")?
+    let sy = blend_float(data, ctx.dna, cam, "shifty")?
+    if lens <= 0.0 || sensor <= 0.0 || near <= 0.0 || far <= near || aspect < 1e-12 || aspect > 1e12 || fit < 0 || fit > 2 {
+        fail StageError { reason: "$name: invalid Blender camera optics or pixel aspect" }
+    }
+    let half = sensor / (2.0 * lens)
+    let horizontal = fit == 1 || (fit == 0 && aspect >= 1.0)
+    let half_x = if horizontal { half } else { half*aspect }
+    let half_y = if horizontal { half/aspect } else { half }
+    if half_x < 1e-80 || half_y < 1e-80 || half_x > 1e80 || half_y > 1e80 {
+        fail StageError { reason: "$name: camera projection is outside numeric limits" }
+    }
+    PreviewCamera { index, near, far, half_x, half_y, shift_x: 2.0*half*sx, shift_y: 2.0*half*sy }
+}
+
+priv fn render_blend_preview(path: str, options: PreviewOptions) needs { std.sys.Fs, std.sys.Stdio }
+    fails { StageError, std.sys.IoError } {
+    let data = blend_read(path)?
+    let ctx = blend_context(data)?
+    let g = blend_record(ctx.dna, ctx.blocks.rows[ctx.blocks.globals], "FileGlobal")?
+    let scene_block = blend_id(data, ctx, blend_pointer(data, ctx.dna, g, "curscene")?, BLEND_SC, "active scene")?
+    let scene = blend_record(ctx.dna, scene_block, "Scene")?
+    let saved_layer = blend_pointer(data, ctx.dna, g, "cur_view_layer")?
+    let layer_addr = if saved_layer != 0 { saved_layer } else { blend_list(data, ctx.dna, scene, "view_layers")?.first }
+    let layers = if layer_addr != 0 {
+        let layer = blend_record(ctx.dna, blend_local(ctx, layer_addr, scene_block.owner, "ViewLayer")?, "ViewLayer")?
+        blend_list(data, ctx.dna, layer, "layer_collections")?
+    } else { BlendList { first: 0, last: 0 } }
+    let links = blend_collection_links(data, ctx, scene_block.owner, scene, layers)?
+    let camera_addr = blend_pointer(data, ctx.dna, scene, "camera")?
+    let requested = options.camera
+    if !requested.is_empty() {
+        camera_addr = 0
+        for link in links {
+            let block = blend_id(data, ctx, link.address, BLEND_OB, "object")?
+            if block.code == BLEND_LINK_PLACEHOLDER { continue }
+            let row = blend_record(ctx.dna, block, "Object")?
+            if blend_integer(data, ctx.dna, row, "type")? == 11 && blend_id_name(data, ctx.dna, row, "OB")? == requested {
+                if camera_addr != 0 && camera_addr != link.address { fail StageError { reason: "ambiguous camera: $requested" } }
+                camera_addr = link.address
+            }
+        }
+        if camera_addr == 0 { fail StageError { reason: "unknown camera: $requested" } }
+    }
+    if camera_addr == 0 { fail StageError { reason: "Blender scene has no saved active camera; specify --camera NAME" } }
+    let cb = blend_id(data, ctx, camera_addr, BLEND_OB, "camera object")?
+    let camera_obj = blend_object(data, ctx, cb)?
+    if camera_obj.linked || (camera_obj.data_block.is_none() && camera_obj.data_name.is_some()) {
+        fail StageError { reason: "unresolved linked Blender camera; specify a local --camera NAME" }
+    }
+    if camera_obj.kind != 11 { fail StageError { reason: "saved Blender active camera is not a Camera object" } }
+    let r = blend_embedded(ctx.dna, scene, "r", "RenderData")?
+    let (width, height) = blend_snapshot_size(data, ctx.dna, r, options)?
+    let xasp = blend_float(data, ctx.dna, r, "xasp")?
+    let yasp = blend_float(data, ctx.dna, r, "yasp")?
+    if xasp <= 0.0 || yasp <= 0.0 { fail StageError { reason: "invalid Blender pixel aspect" } }
+    let camera = blend_snapshot_camera(data, ctx, camera_obj, width.to_f64()*xasp/(height.to_f64()*yasp))?
+    let matrices: Map<u64, Option<StageMatrix>> = Map.new()
+    let .Some(world) = blend_world_matrix(data, ctx, cb, mut matrices)? else {
+        fail StageError { reason: "unresolved linked parent for Blender camera; specify a local --camera NAME" }
+    }
+    // Blender removes camera object scale before building its view matrix.
+    for axis in 0..3 {
+        let column = normalize([world.rows[0][axis], world.rows[1][axis], world.rows[2][axis], 0.0])?
+        for i in 0..3 { world.rows[i][axis] = column[i] }
+    }
+    let view = preview_view(world)?
+    let raster = preview_raster(width, height)
+    let stats = BlendPreviewStats {}
+    let visited: Set<u64> = Set.new()
+    let materials: Map<u64, bool> = Map.new()
+    let skipped_linked: u64 = 0
+    for link in links {
+        if !visited.insert(link.address) { continue }
+        let b = blend_id(data, ctx, link.address, BLEND_OB, "object")?
+        if b.code == BLEND_LINK_PLACEHOLDER { skipped_linked += 1; continue }
+        let object = blend_record(ctx.dna, b, "Object")?
+        if (blend_integer(data, ctx.dna, object, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 { continue }
+        let kind = blend_integer(data, ctx.dna, object, "type")?
+        if kind != 1 {
+            if kind != 0 && kind != 10 && kind != 11 { stats.unsupported += 1 }
+            continue
+        }
+        let addr = blend_pointer(data, ctx.dna, object, "data")?
+        let mesh = blend_id(data, ctx, addr, BLEND_ME, "mesh")?
+        if mesh.code == BLEND_LINK_PLACEHOLDER { skipped_linked += 1; continue }
+        let .Some(matrix) = blend_world_matrix(data, ctx, b, mut matrices)? else { skipped_linked += 1; continue }
+        let model_view = compose(view, matrix)
+        blend_draw_mesh(data, ctx, b, mesh, camera, model_view, mut raster, mut materials, mut stats)?
+    }
+    publish_bytes(options.output, preview_png(raster.frame))?
+    let name = camera_obj.name
+    std.sys.Stdio.eprintln("bloodforge stage: Blender clay ($name; $width x $height): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${stats.omitted_faces} volume/glass faces omitted, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
+    if !ctx.index.linked.is_empty() {
+        std.sys.Stdio.eprintln("bloodforge stage: ${ctx.index.linked.len()} unresolved linked Blender IDs; external libraries not opened, $skipped_linked object candidates skipped, unresolved materials rendered as clay")
+    }
+    std.sys.Stdio.eprintln("bloodforge stage: saved authored transforms and base meshes only; modifiers, constraints, animation/drivers, special parenting, instances, view-layer effects, render borders, lights, and shader evaluation are not applied")
+}

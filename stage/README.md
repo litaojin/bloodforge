@@ -1,6 +1,6 @@
 # Blender-free scene authoring and previs
 
-Project/GLB inspection and project-to-GLB export run in `bin/bloodforge` without Python. Rendering still uses a Python 3.12 environment with NumPy and Pillow, or a separate Python 3.13 environment for direct `.blend` input. Stage does not load `bpy` or start Blender. FFmpeg is only used to encode MP4 files. The default CPU renderer is intended for preview; use the optional path tracer for offline rendering.
+Project/GLB inspection, project-to-GLB export, and `.bfs.json --clay` previews run in `bin/bloodforge` without Python. Colored previews still use Python 3.12 with NumPy and Pillow, or a separate Python 3.13 environment for direct `.blend` input. Stage does not load `bpy` or start Blender. FFmpeg with `libx264` is needed to encode MP4, but not PNG. Use the optional path tracer for offline rendering.
 
 ```sh
 make
@@ -15,7 +15,11 @@ sh bloodforge stage inspect out/room.glb --time 1.5
 
 ## Project format
 
-Build with `make` and run `bin/bloodforge stage inspect FILE.bfs.json --time SECONDS`, `bin/bloodforge stage export FILE.bfs.json -o OUTPUT.glb`, or `bin/bloodforge stage inspect FILE.glb --time SECONDS`. The repository launcher also routes these forms to the native executable. Optional look overrides, other routes, and rendering still use the existing Python runtime during the [native migration](../docs/native-migration.md).
+Build with `make` and run `bin/bloodforge stage inspect FILE.bfs.json --time SECONDS`, `bin/bloodforge stage export FILE.bfs.json -o OUTPUT.glb`, or `bin/bloodforge stage inspect FILE.glb --time SECONDS`. Native `snapshot` and `video` accept `.bfs.json` with explicit `--clay` and `--camera`; they show geometry, camera and object animation, with uniform face shading rather than authored materials or scene lighting. The repository launcher routes these forms to the native executable. GLB and `.blend` rendering, look overrides, and offline rendering still use the existing Python runtime during the [native migration](../docs/native-migration.md).
+
+For a read-only inventory from a supported Blender 5.2 file, call `bin/bloodforge stage inspect FILE.blend` directly. This native report has `scope: "saved_scene_inventory"`. It lists the saved active scene, camera, resolution, frame range, and objects without decoding geometry, evaluating the scene, or loading external libraries. Use `sh bloodforge stage inspect FILE.blend` for the transitional Python reader and the separate `native_blend` report.
+
+`bloodforge stage snapshot FILE.blend --clay -o OUTPUT.png` renders saved base meshes at the saved frame, using the active perspective camera and render dimensions by default. With only `--width` or `--height`, the other dimension follows the saved aspect. `--camera NAME` selects a different saved perspective camera. The renderer uses saved object transforms and excludes render-hidden objects and recognized volume-only or glass surfaces; it does not evaluate curves, modifiers, constraints, animation, or shaders. `.blend` video and other rendering modes still use the transitional reader.
 
 A `.bfs.json` project is the editable source. Its `version` is `1`. `geometry` points to a `.bf` file relative to the project; Blood compiles the procedural geometry. Nodes named in the `.bf` become meshes automatically. A node record of the same name can assign a material, planar `uv_axes` (`xy`, `xz`, or `yz`), parent, or local transform without changing the Blood source. `textures` maps names to local PNG/JPEG assets. `materials` maps names to linear `base_color` RGBA plus optional `metallic`, `roughness`, and named base-color `texture`.
 

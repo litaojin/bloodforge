@@ -456,27 +456,6 @@ priv fn glb_pack(json: std.bytes.Bytes, binary: std.bytes.Bytes) -> std.bytes.By
     file
 }
 
-// Publish a complete file without overwriting a file or symlink created concurrently.
-priv fn glb_publish(output: str, file: std.bytes.Bytes) needs { std.sys.Fs }
-    fails { StageError, std.sys.IoError } {
-    let staging = std.sys.AtomicFile.create(output, 384)?
-    std.sys.AtomicFile.write_all(staging, file.view_of()) catch {
-        err => {
-            std.sys.AtomicFile.abort(move staging)
-            fail err
-        }
-    }
-    let source = std.sys.AtomicFile.temp_path(staging)
-    std.sys.Fs.link_os(source, std.path.OsPath.from_str(output)) catch {
-        err => {
-            std.sys.AtomicFile.abort(move staging)
-            if err.kind == .Exists { fail StageError { reason: "output already exists: $output" } }
-            fail err
-        }
-    }
-    std.sys.AtomicFile.abort(move staging)
-}
-
 priv fn glb_export_project(path: str, output: str) needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let source = std.sys.Fs.read_text(path)?
@@ -507,7 +486,7 @@ priv fn glb_export_project(path: str, output: str) needs { std.sys.Fs }
     w.end_object()
     let json = std.json.Writer.finish_bytes(move w)
     let file = glb_pack(json, buffer.data)?
-    glb_publish(output, file)?
+    publish_bytes(output, file)?
 }
 
 priv fn stage_export(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {

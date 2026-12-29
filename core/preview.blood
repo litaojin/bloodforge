@@ -1,0 +1,257 @@
+namespace bloodforge
+
+priv struct PreviewOptions {
+    camera: str = ""
+    output: str = ""
+    width: u64 = 0
+    height: u64 = 0
+    time: f64 = 0.0
+    end: Option<f64> = .None
+}
+
+priv fn preview_seconds(word: str, flag: str) -> f64 fails { StageError } {
+    let value = std.num.parse_f64(word) catch {
+        std.Malformed { .. } => fail StageError { reason: "$flag expects seconds" }
+    }
+    if !std.f64.is_finite(value) || value < 0.0 {
+        fail StageError { reason: "$flag must be finite and nonnegative" }
+    }
+    value
+}
+
+priv fn preview_dimension(word: str) -> u64 fails { StageError } {
+    let value = std.num.parse_u64(word) ?? 0
+    if value < 32 || value > 1920 { fail StageError { reason: "resolution dimensions must be from 32 to 1920" } }
+    value
+}
+
+priv const BLEND_PREVIEW_MAX_SIDE: u64 = 8192
+
+priv fn blend_preview_dimension(word: str) -> u64 fails { StageError } {
+    let n = std.num.parse_u64(word) ?? 0
+    if n == 0 || n > BLEND_PREVIEW_MAX_SIDE {
+        fail StageError { reason: "Blender preview dimensions must be from 1 to $BLEND_PREVIEW_MAX_SIDE" }
+    }
+    n
+}
+
+priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOptions fails { StageError } {
+    let options = PreviewOptions {}
+    let seen: Set<str> = Set.new()
+    let i: u64 = 3
+    while i < argv.len() {
+        let raw = argv[i]
+        let flag = if raw == "-o" { "--output" } else { raw.clone() }
+        if !seen.insert(flag.clone()) { fail StageError { reason: "duplicate option: $flag" } }
+        i += 1
+        if flag == "--clay" { continue }
+        if flag != "--camera" && flag != "--width" && flag != "--height" && flag != "--time" &&
+           flag != "--output" && !(flag == "--end" && video) {
+            fail StageError { reason: "unsupported native preview option: $flag" }
+        }
+        if i >= argv.len() || argv[i].is_empty() { fail StageError { reason: "missing value for $flag" } }
+        let value = argv[i]
+        if flag == "--camera" { options.camera = value.clone() }
+        if flag == "--width" { options.width = if blend { blend_preview_dimension(value)? } else { preview_dimension(value)? } }
+        if flag == "--height" { options.height = if blend { blend_preview_dimension(value)? } else { preview_dimension(value)? } }
+        if flag == "--time" { options.time = preview_seconds(value, flag)? }
+        if flag == "--end" { options.end = .Some(preview_seconds(value, flag)?) }
+        if flag == "--output" { options.output = value.clone() }
+        i += 1
+    }
+    if !seen.contains("--clay") { fail StageError { reason: "native previews require explicit --clay" } }
+    if !blend && options.camera.is_empty() { fail StageError { reason: "specify --camera NAME" } }
+    if options.output.is_empty() { fail StageError { reason: "specify -o or --output" } }
+    let expected = if video { "mp4" } else { "png" }
+    let extension = std.path.extension(options.output) ?? ""
+    if std.text.lower(extension) != expected { fail StageError { reason: "output must end in .$expected" } }
+    if blend { return options }
+    // Missing dimensions preserve the Stage preview's default 16:9 aspect.
+    let even: u64 = if video { 2 } else { 1 }
+    if options.width == 0 {
+        options.width = if options.height == 0 { 640 }
+                        else { std.f64.round(options.height.to_f64() * 16.0 / (9.0 * even.to_f64())).to_u64() * even }
+    }
+    if options.height == 0 {
+        options.height = std.f64.round(options.width.to_f64() * 9.0 / (16.0 * even.to_f64())).to_u64() * even
+    }
+    if options.width < 32 || options.width > 1920 || options.height < 32 || options.height > 1920 {
+        fail StageError { reason: "resolution dimensions must be from 32 to 1920" }
+    }
+    if video && (options.width % 2 != 0 || options.height % 2 != 0) {
+        fail StageError { reason: "MP4 requires even width and height" }
+    }
+    options
+}
+
+priv fn preview_camera(doc: std.json.DocNode, name: str, index: u64, width: u64, height: u64) -> PreviewCamera
+    fails { StageError } {
+    // Explicit nodes preserve source order; any implicit mesh nodes come last.
+    if doc.get("nodes") is .Some(nodes) {
+        if nodes.at(index) is .Some(node) {
+            if node.get("camera") is .Some(camera) {
+                let angle = number_or(camera, "yfov_degrees", 48.0, name)? * (PI / 360.0)
+                let (sine, cosine) = std.f64.sin_cos(angle)
+                let half_y = sine / cosine
+                let half_x = half_y * width.to_f64() / height.to_f64()
+                let near = number_or(camera, "znear", 0.05, name)?
+                let far = number_or(camera, "zfar", 100.0, name)?
+                if half_y < 1e-100 || half_y > 1e100 || near < 1e-100 || far > 1e100 {
+                    fail StageError { reason: "$name: camera projection is outside numeric limits" }
+                }
+                return PreviewCamera { index, near, far, half_x, half_y }
+            }
+        }
+    }
+    fail StageError { reason: "unknown camera: $name" }
+}
+
+priv fn preview_png(frame: PreviewFrame) -> std.bytes.Bytes {
+    let rows = std.bytes.Bytes.with_capacity((3 * frame.width + 1) * frame.height)
+    let rgb = frame.rgb.view_of()
+    let stride = 3 * frame.width
+    for y in 0..frame.height {
+        rows.push_byte(0)
+        rows.push_bytes(rgb[(y * stride)..((y + 1) * stride)])
+    }
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(frame.width.to_u32())
+    header.push_u32_be(frame.height.to_u32())
+    header.push_bytes([8, 2, 0, 0, 0])
+    let file = std.bytes.Bytes.new()
+    file.push_bytes([137, 80, 78, 71, 13, 10, 26, 10])
+    png_chunk(mut file, "IHDR", header.view_of())
+    let encoded = std.compress.deflate.deflate_zlib(rows.view_of())
+    png_chunk(mut file, "IDAT", encoded)
+    png_chunk(mut file, "IEND", [])
+    file
+}
+
+priv fn png_chunk(mut file: std.bytes.Bytes, kind: str, data: [u8]) {
+    file.push_u32_be(data.len().to_u32())
+    let start = file.len()
+    file.push_str(kind)
+    file.push_bytes(data)
+    let end = file.len()
+    let checksum = std.hash.crc32(file.view_of()[start..end])
+    file.push_u32_be(checksum)
+}
+
+priv fn render_preview(path: str, options: PreviewOptions, video: bool, blend: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let output = options.output
+    if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
+    if blend {
+        render_blend_preview(path, options)?
+        return
+    }
+    let source = std.sys.Fs.read_text(path)?
+    let parsed = std.json.Doc.parse(source)?
+    let doc = parsed.root()
+    let project = load_stage_project(doc, path)?
+    if options.time > project.duration { fail StageError { reason: "time must be within the scene duration" } }
+    let name = options.camera
+    let .Some(index) = project.indices.lookup(name) else { fail StageError { reason: "unknown camera: $name" } }
+    let camera = preview_camera(doc, name, index, options.width, options.height)?
+    if video {
+        preview_video(doc, project, camera, options)?
+    } else {
+        let frame = preview_frame(doc, project, camera, options.width, options.height, options.time)?
+        publish_bytes(output, preview_png(frame))?
+    }
+}
+
+priv const PREVIEW_USE_LEGACY: u8 = 78
+
+priv fn preview_header_digits(data: [u8], from_at: u64, until: u64) -> bool {
+    if data.len() < until { return false }
+    for i in from_at..until {
+        if data[i] < 48 || data[i] > 57 { return false }
+    }
+    true
+}
+
+priv fn preview_legacy_blend_header(data: [u8]) -> bool {
+    if blend_tag(data, 0, BLEND_HEADER) { return false }
+    if blend_tag(data, 0, "BLENDER17-01v") { return preview_header_digits(data, 13, 17) }
+    if data.len() < 12 || !blend_tag(data, 0, "BLENDER") { return false }
+    (data[7] == 45 || data[7] == 95) && (data[8] == 86 || data[8] == 118) && preview_header_digits(data, 9, 12)
+}
+
+priv fn preview_legacy_blend_prefix(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd)?
+    if info.kind != .File || info.len < 3 { return false }
+    let prefix = std.sys.Fs.read_exact_at(fd, 0, std.num.min(info.len, 17))?
+    (prefix[0] == 31 && prefix[1] == 139 && prefix[2] == 8) || preview_legacy_blend_header(prefix)
+}
+
+priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let verb = if video { "video" } else { "snapshot" }
+    if argv.len() < 3 {
+        let end = if video { " [--end SECONDS]" } else { "" }
+        let extension = if video { "mp4" } else { "png" }
+        std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json --camera NAME [--time SECONDS]$end [--width W] [--height H] --clay -o OUTPUT.$extension")
+        if !video {
+            std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend --clay [--camera NAME] [--width W] [--height H] -o OUTPUT.png")
+        }
+        return 2
+    }
+    let path = argv[2]
+    let lower = std.text.lower(path)
+    let blend = lower.ends_with(".blend")
+    if blend && video {
+        std.sys.Stdio.eprintln("bloodforge stage: native .blend preview supports snapshot only")
+        return 1
+    }
+    if !blend && !lower.ends_with(".bfs.json") {
+        std.sys.Stdio.eprintln("bloodforge stage: native preview input must be a .bfs.json scene project or .blend snapshot")
+        return 1
+    }
+    let requested = preview_options(argv, video, blend) catch {
+        StageError { reason } => {
+            std.sys.Stdio.eprintln("bloodforge stage: $reason")
+            return 2
+        }
+    }
+    let compatibility = blend && (std.sys.Env.var("BLOODFORGE_LAUNCHER_BLEND_COMPAT") ?? "") == "1"
+    if blend && requested.time != 0.0 {
+        if compatibility { return PREVIEW_USE_LEGACY }
+        std.sys.Stdio.eprintln("bloodforge stage: native .blend snapshot accepts only --time 0 (saved frame)")
+        return 2
+    }
+    let output = requested.output
+    if compatibility && (preview_legacy_blend_prefix(path) ?? false) { return PREVIEW_USE_LEGACY }
+    render_preview(path, requested, video, blend) catch {
+        StageError { reason } => {
+            // Only a recognized legacy header inside a readable compressed file may
+            // request fallback. Keep render, parse, I/O and Zstd failures terminal.
+            if compatibility && reason == "unsupported .blend header; expected little-endian 64-bit Blender 5.2 ($BLEND_HEADER)" {
+                let data = blend_read(path) ?? []
+                if preview_legacy_blend_header(data) { return PREVIEW_USE_LEGACY }
+            }
+            std.sys.Stdio.eprintln("bloodforge stage: $reason")
+            return 1
+        }
+        std.sys.IoError { path: failed_path, .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: unable to read project/assets or write preview: $path -> $output ($failed_path)")
+            return 1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: input is not valid UTF-8: $path")
+            return 1
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: invalid JSON: $path")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out("$output\n") catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage: unable to write stdout")
+            return 1
+        }
+    }
+    0
+}

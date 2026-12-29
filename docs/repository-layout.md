@@ -71,6 +71,16 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/glb_read.md`](../core/glb_read.md) | Supported native GLB inspection subset and known limits. |
 | [`core/glb_write.blood`](../core/glb_write.blood) | Native project-to-GLB export, geometry, hierarchy and animation. |
 | [`core/glb_write_materials.blood`](../core/glb_write_materials.blood) | Material, texture, camera and light export helpers. |
+| [`core/blend_container.blood`](../core/blend_container.blood) | Reads and validates raw or Zstandard-compressed Blender 5.2 containers and block headers. |
+| [`core/blend_dna.blood`](../core/blend_dna.blood) | Parses SDNA schemas and reads typed datablock fields. |
+| [`core/blend_inspect.blood`](../core/blend_inspect.blood) | Resolves saved scenes, view layers and object inventories for native inspection. |
+| [`core/blend_preview.blood`](../core/blend_preview.blood) | Resolves saved transforms and perspective cameras and renders Blender clay snapshots. |
+| [`core/blend_preview_mesh.blood`](../core/blend_preview_mesh.blood) | Decodes saved mesh attributes and triangulates polygons. |
+| [`core/blend_preview_materials.blood`](../core/blend_preview_materials.blood) | Identifies saved volume and glass surfaces to omit from clay rendering. |
+| [`core/preview.blood`](../core/preview.blood) | Native clay preview options, scene preparation and in-process PNG encoding. |
+| [`core/preview_raster.blood`](../core/preview_raster.blood) | Perspective clipping, depth-buffer rasterization and clay face shading. |
+| [`core/preview_video.blood`](../core/preview_video.blood) | Samples the timeline and streams RGB frames to FFmpeg for H.264 MP4. |
+| [`core/stage_output.blood`](../core/stage_output.blood) | Publishes staged outputs without replacing existing files. |
 | [`core/stage_transform.blood`](../core/stage_transform.blood) | Native transform matrices, camera orientation, and keyframe interpolation. |
 | [`core/stage_validation.blood`](../core/stage_validation.blood) | Validates native scene inputs such as cameras, lights, textures, materials, and mesh bindings. |
 | [`core/main_tests.blood`](../core/main_tests.blood) | Native Blood tests for the geometry implementation. |
@@ -78,6 +88,9 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/tests/test_stage.py`](../core/tests/test_stage.py) | Subprocess tests for the native Stage executable, including invalid projects and unsafe asset paths. |
 | [`core/tests/test_glb_read.py`](../core/tests/test_glb_read.py) | Native GLB reader tests, including malformed and unsupported input. |
 | [`core/tests/test_glb_write.py`](../core/tests/test_glb_write.py) | Native export content, portability, and output safety tests. |
+| [`core/tests/test_preview.py`](../core/tests/test_preview.py) | Native preview tests for clipping, occlusion, encoding and failure handling. |
+| [`core/tests/test_blend_inspect.py`](../core/tests/test_blend_inspect.py) | Verifies native Blender inventory, compressed/raw parity, and invalid-input handling. |
+| [`core/tests/test_blend_preview.py`](../core/tests/test_blend_preview.py) | Tests saved-frame Blender clay snapshots, camera options, and geometry handling. |
 | [`core/tests/fixtures/nested.bfs.json`](../core/tests/fixtures/nested.bfs.json) | Small nested scene used to verify native world transforms and animation. |
 
 ## `stage/` — independent scene I/O and rendering
@@ -121,6 +134,7 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`tests/test_stage_cli.py`](../tests/test_stage_cli.py) | Tests the independent Stage launcher, scene inspection, and missing-camera errors. |
 | [`tests/test_stage_blood_inspect.py`](../tests/test_stage_blood_inspect.py) | Compares native Stage inspection with the Python reference and checks the launcher with no Python on PATH. |
 | [`tests/test_stage_blood_glb.py`](../tests/test_stage_blood_glb.py) | Tests two-way native/Python GLB interoperability and launcher routing without a virtual environment. |
+| [`tests/test_stage_blood_preview.py`](../tests/test_stage_blood_preview.py) | Exercises authored-room PNG and MP4 preview through a launcher without Python. |
 | [`tests/test_stage_scene.py`](../tests/test_stage_scene.py) | Checks `.bfs.json` loading, interpolation, hierarchy, and camera orientation. |
 | [`tests/test_stage_native_cli.py`](../tests/test_stage_native_cli.py) | Checks direct `.blend` CLI errors and the read-only boundary. |
 | [`tests/test_stage_blend_mesh.py`](../tests/test_stage_blend_mesh.py) | Tests serialized Blender containers, mesh attributes, triangulation, material slots, and UVs. |

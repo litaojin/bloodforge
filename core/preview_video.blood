@@ -1,0 +1,121 @@
+namespace bloodforge
+
+priv fn preview_encoder_error(kind: std.sys.IoKind) -> StageError {
+    let reason = match kind {
+        .NotFound => "ffmpeg is required for MP4 encoding (not for snapshots)",
+        .TimedOut => "ffmpeg preview exceeded the 120-second encoding budget",
+        .BrokenPipe => "ffmpeg stopped accepting preview frames; check libx264 support and encoder diagnostics",
+        _ => "unable to start or communicate with ffmpeg",
+    }
+    StageError { reason: move reason }
+}
+
+priv fn encode_preview_video(doc: std.json.DocNode, project: StageProject, camera: PreviewCamera,
+                             options: PreviewOptions, frames: u64, staging_path: str)
+    needs { std.sys.Process } fails { StageError } {
+    let width = options.width
+    let height = options.height
+    let fps = project.fps
+    let command = std.sys.command("ffmpeg")
+    command.stdout = .Null
+    command.stderr = .Inherit
+    command.timeout_ns = 120000000000
+    command.args = ["-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
+                    "-video_size", "${width}x$height", "-framerate", "$fps", "-i", "pipe:0",
+                    "-an", "-threads", "4", "-c:v", "libx264", "-preset", "fast", "-crf", "19",
+                    "-maxrate", "12M", "-bufsize", "24M", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                    "-f", "mp4", "-y", "file:$staging_path"]
+    let child = std.sys.spawn_stdin(command) catch {
+        std.sys.IoError { kind, .. } => fail preview_encoder_error(kind)
+    }
+    for i in 0..frames {
+        let time = options.time + i.to_f64()/fps.to_f64()
+        let frame = preview_frame(doc, project, camera, width, height, time) catch {
+            StageError { reason } => {
+                std.sys.PipeChild.abort(move child)
+                fail StageError { reason: move reason }
+            }
+        }
+        std.sys.PipeChild.write_all(mut child, frame.rgb.view_of()) catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.PipeChild.abort(move child)
+                fail preview_encoder_error(kind)
+            }
+        }
+    }
+    let status = std.sys.PipeChild.close_exit(move child) catch {
+        std.sys.IoError { kind, .. } => fail preview_encoder_error(kind)
+    }
+    if status != (std.sys.Exit.Code { code: 0 }) {
+        fail StageError { reason: "ffmpeg could not encode H.264 MP4; check libx264 support and encoder diagnostics" }
+    }
+}
+
+priv fn preview_stage_dir(output: str) -> std.path.OsPath needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.OsPath.from_str(output)
+    let flavor = std.path.host_flavor()
+    let .Some(parent) = path.parent_in(flavor) else { fail std.sys.io(.Invalid, output) }
+    let leaf = "bloodforge-preview"
+    let (pid, seed) = std.sys.Fs.temp_seed(leaf)
+    for i in 0..64 {
+        let dir = std.os.temp_name_bytes_in(flavor, parent, leaf, pid, std.u64.wrapping_add(seed, i))
+        std.sys.Fs.create_dir_mode_os(dir, 448) catch {
+            err => {
+                if err.kind == .Exists { continue }
+                fail err
+            }
+        }
+        return dir
+    }
+    fail std.sys.io(.Exists, output)
+}
+
+priv fn remove_preview_stage_dir(dir: std.path.OsPath) needs { std.sys.Fs, std.sys.Stdio } {
+    // Remove only the empty directory we created, never an arbitrary subtree.
+    std.sys.Fs.remove_os(dir) catch {
+        std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("bloodforge stage: unable to remove preview staging directory: $path")
+    }
+}
+
+priv fn preview_video(doc: std.json.DocNode, project: StageProject, camera: PreviewCamera, options: PreviewOptions)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { StageError, std.sys.IoError, std.Malformed } {
+    let end = options.end ?? project.duration
+    if end <= options.time || end > project.duration {
+        fail StageError { reason: "video end must be greater than start and within the scene duration" }
+    }
+    // Sample the half-open interval at scene fps. Ignore floating-point residue
+    // near an integer frame boundary, as in the transitional Stage command.
+    let samples = std.f64.ceil((end - options.time) * project.fps.to_f64() - 1e-9)
+    if samples < 1.0 { fail StageError { reason: "video span is shorter than the minimum frame interval" } }
+    let output = options.output
+    // FFmpeg writes and reopens by path. Keep its file inside a mode-0700
+    // directory on the destination filesystem until the no-clobber link.
+    let directory = preview_stage_dir(output)?
+    defer remove_preview_stage_dir(directory)
+    let staged_output = std.path.join(directory.to_str()?, "preview.mp4")
+    let staging = std.sys.AtomicFile.create(staged_output, 384)?
+    let temp = std.sys.AtomicFile.temp_path(staging)
+    let path = temp.to_str() catch {
+        err => {
+            std.sys.AtomicFile.abort(move staging)
+            fail err
+        }
+    }
+    encode_preview_video(doc, project, camera, options, samples.to_u64(), path) catch {
+        err => {
+            std.sys.AtomicFile.abort(move staging)
+            fail err
+        }
+    }
+    let size = std.sys.Fs.stat_os(temp) catch {
+        err => {
+            std.sys.AtomicFile.abort(move staging)
+            fail err
+        }
+    }
+    if size.kind != .File || size.len == 0 {
+        std.sys.AtomicFile.abort(move staging)
+        fail StageError { reason: "ffmpeg produced no MP4 data" }
+    }
+    publish_staged(output, move staging)?
+}

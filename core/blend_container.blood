@@ -1,0 +1,141 @@
+namespace bloodforge
+
+priv const BLEND_MAX_FILE: u64 = 268435456
+priv const BLEND_MAX_BLOCKS: u64 = 1000000
+priv const BLEND_HEADER: str = "BLENDER17-01v0502"
+priv const BLEND_BHEAD: u64 = 32
+
+priv const BLEND_DATA: u32 = 0x41544144
+priv const BLEND_DNA: u32 = 0x31414e44
+priv const BLEND_END: u32 = 0x42444e45
+priv const BLEND_GLOB: u32 = 0x424f4c47
+priv const BLEND_SC: u32 = 0x4353
+priv const BLEND_OB: u32 = 0x424f
+priv const BLEND_ME: u32 = 0x454d
+priv const BLEND_CA: u32 = 0x4143
+priv const BLEND_LA: u32 = 0x414c
+priv const BLEND_GR: u32 = 0x5247
+priv const BLEND_MA: u32 = 0x414d
+priv const BLEND_LINK_PLACEHOLDER: u32 = 0x4449  // Blender ID_LINK_PLACEHOLDER ('ID')
+
+@derive(Copy)
+priv struct BlendBlock {
+    code: u32
+    index: u64
+    at: u64
+    len: u64
+    address: u64
+    struct_index: u64
+    count: u64
+    owner: u64
+}
+
+priv struct BlendBlocks {
+    rows: Vec<BlendBlock>
+    dna: BlendBlock
+    globals: u64
+}
+
+priv fn blend_tag(data: [u8], at: u64, tag: str) -> bool {
+    if at > data.len() || tag.len() > data.len() - at { return false }
+    for i in 0..tag.len() {
+        if data[at + i] != tag.byte(i) { return false }
+    }
+    true
+}
+
+priv fn blend_blocks(data: [u8]) -> BlendBlocks fails { StageError } {
+    if !blend_tag(data, 0, BLEND_HEADER) {
+        fail StageError { reason: "unsupported .blend header; expected little-endian 64-bit Blender 5.2 ($BLEND_HEADER)" }
+    }
+    let rows: Vec<BlendBlock> = []
+    let dna: Option<BlendBlock> = .None
+    let glob: Option<u64> = .None
+    let at = BLEND_HEADER.len()
+    let owner: u64 = 0
+    while data.len() - at >= BLEND_BHEAD {
+        let code = std.bytes.load_u32_le(data, at)
+        let schema = std.bytes.load_i32_le(data, at + 4)
+        let address = std.bytes.load_u64_le(data, at + 8)
+        let len = std.bytes.load_i64_le(data, at + 16)
+        let count = std.bytes.load_i64_le(data, at + 24)
+        let payload = at + BLEND_BHEAD
+        if code == BLEND_END {
+            if len != 0 || schema != 0 || address != 0 || count != 0 || payload != data.len() {
+                fail StageError { reason: "invalid Blender ENDB or trailing bytes" }
+            }
+            let .Some(schema_block) = dna else { fail StageError { reason: "missing Blender DNA1 block" } }
+            let .Some(globals) = glob else { fail StageError { reason: "missing Blender GLOB block" } }
+            return BlendBlocks { rows: move rows, dna: schema_block, globals }
+        }
+        if len < 0 || len.to_u64() > data.len() - payload {
+            fail StageError { reason: "invalid Blender block length at byte $at" }
+        }
+        if schema < 0 || count < 0 || rows.len() == BLEND_MAX_BLOCKS {
+            fail StageError { reason: "invalid Blender BHead schema/count or too many blocks at byte $at" }
+        }
+        if code != BLEND_DATA { owner = rows.len() }
+        let block = BlendBlock { code, index: rows.len(), at: payload, len: len.to_u64(), address,
+                                 struct_index: schema.to_u64(), count: count.to_u64(), owner }
+        if code == BLEND_DNA {
+            if dna.is_some() || schema != 0 || count != 1 {
+                fail StageError { reason: "invalid or duplicate Blender DNA1 block" }
+            }
+            dna = .Some(block)
+        }
+        if code == BLEND_GLOB {
+            if glob.is_some() { fail StageError { reason: "duplicate Blender GLOB block" } }
+            glob = .Some(rows.len())
+        }
+        rows.push(block)
+        at = payload + block.len
+    }
+    fail StageError { reason: "missing or truncated Blender ENDB block" }
+}
+
+priv fn blend_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd)?
+    if info.kind != .File || info.len > BLEND_MAX_FILE {
+        fail StageError { reason: ".blend input must be a regular file of at most 256 MiB" }
+    }
+    if info.len < 4 { fail StageError { reason: "truncated .blend header" } }
+    let prefix = std.sys.Fs.read_exact_at(fd, 0, 4)?
+    let magic = std.bytes.load_u32_le(prefix, 0).to_u64()
+    if magic == std.compress.zstd.FRAME_MAGIC || std.compress.zstd.is_skippable_magic(magic) {
+        return blend_zstd(fd, info.len)?
+    }
+    std.sys.Fs.read_exact_at(fd, 0, info.len)?
+}
+
+// Keep compressed input in bounded chunks; retain the decoded data for the
+// second pass over saved pointers after DNA1 has been parsed.
+priv fn blend_zstd(fd: std.os.Fd, len: u64) -> Vec<u8> needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError } {
+    let opts = std.compress.zstd.DecodeOptions.strict_window(BLEND_MAX_FILE, 8388608)
+    let decoder = std.compress.zstd.Decoder.with_options(opts)
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let chunk_size: u64 = 1048576
+    while at < len {
+        let chunk = std.sys.Fs.read_exact_at(fd, at, std.num.min(chunk_size, len - at))?
+        let used: u64 = 0
+        loop {
+            let (consumed, produced) = decoder.push_bounded(chunk[used..chunk.len()], chunk_size, mut out) catch {
+                std.compress.zstd.Error.WindowTooLarge => fail StageError { reason: "Zstd .blend window exceeds 8 MiB" },
+                std.compress.zstd.Error.OutputTooLarge => fail StageError { reason: "Zstd .blend output exceeds 256 MiB" },
+                std.compress.zstd.Error.Corrupt => fail StageError { reason: "Zstd .blend decoder rejected a corrupt or unsupported compressed block" },
+                _ => fail StageError { reason: "invalid or unsupported Zstd .blend stream" },
+            }
+            used += consumed
+            if used == chunk.len() && produced == 0 { break }
+            if consumed == 0 && produced == 0 { fail StageError { reason: "Zstd .blend decoder made no progress" } }
+        }
+        at += chunk.len()
+    }
+    let _ = std.compress.zstd.Decoder.finish(move decoder, mut out) catch {
+        _ => fail StageError { reason: "invalid or truncated Zstd .blend stream" },
+    }
+    out
+}

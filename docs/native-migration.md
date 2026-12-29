@@ -17,9 +17,13 @@ One `bloodforge` executable per platform. Runtime does not require Python, Blend
 | **3. Native `.blend` and offline rendering / `.blend` 与离线渲染** | Replace the Python data reader and render bindings with independently tested native components. Repeat the original `.blend`-only Autumn run without Python, Blender, GLB conversion or an auxiliary look file. |
 | **4. Package and retire transition paths / 打包与移除过渡入口** | Build a platform package, verify the supported commands inside a clean runtime image, and remove the replaced launch paths. Keep Python tests and example tooling separate from production requirements. |
 
-Native today: inspect `.bfs.json` and the [supported GLB subset](../core/glb_read.md), and export `.bfs.json` to self-contained GLB. GLB inspection reports scene data; it does not open the scene in a native renderer. The legacy Python paths still handle preview, `.blend` input, GLB-to-GLB export, and offline rendering.
+Native today: inspect `.bfs.json` and the [supported GLB subset](../core/glb_read.md), export `.bfs.json` to self-contained GLB, and render `.bfs.json` clay previews. PNG is encoded in process; MP4 needs FFmpeg with `libx264` on `PATH`. The transitional Python paths still handle colored/textured previews, GLB and `.blend` previews, GLB-to-GLB export, and offline rendering.
 
-目前已原生化 `.bfs.json` 和[受支持的 GLB 子集](../core/glb_read.md)的场景检查，以及 `.bfs.json` 到自包含 GLB 的导出。GLB 检查仅报告场景数据，不使用原生渲染器。预览、`.blend` 输入、GLB 转存 GLB 和离线渲染仍使用过渡期 Python 实现。
+目前已原生化 `.bfs.json` 和[受支持的 GLB 子集](../core/glb_read.md)的场景检查、`.bfs.json` 到自包含 GLB 的导出，以及 `.bfs.json` 的白模预览。PNG 在进程内编码；MP4 需要 `PATH` 上带 `libx264` 的 FFmpeg。材质预览、GLB 和 `.blend` 预览、GLB 转存 GLB 和离线渲染仍使用过渡期 Python 实现。
+
+The native executable reads saved-scene inventories and renders clay snapshots directly from 64-bit little-endian Blender 5.2 files. Raw and Zstandard containers are supported, with 256 MiB input and decoded size limits and an 8 MiB Zstandard window limit. Both commands use the saved frame (`--time` omitted or zero). The launcher routes explicit `.blend` clay snapshots to the native executable, but retains the distinct Python converted-scene inspection and other `.blend` preview modes. It also uses the Python preview for recognized older headers, gzip containers, or nonzero snapshot times; it does not retry native parse, render, or I/O failures. Older headers inside Zstandard must still fit the native decoder's limits before they can be recognized.
+
+原生程序可直接读取 64 位小端 Blender 5.2 文件的保存场景清单，也可输出白模 PNG。支持未压缩与 Zstandard；输入和解压数据各限 256 MiB，Zstandard 窗口限 8 MiB。两个命令都使用保存帧（`--time` 省略或为 0）。仓库启动脚本将明确指定 `--clay` 的 `.blend` 单帧预览交给原生程序；转换后场景检查及其他 `.blend` 预览模式仍保留 Python 路径。识别到旧版文件头、gzip 压缩或非零快照时间时，也会使用 Python 预览；原生解析、渲染或 I/O 失败时不重试。Zstandard 内的旧版文件头须满足原生解码限制才能被识别。
 
 ```sh
 make
@@ -27,4 +31,9 @@ bin/bloodforge stage inspect examples/room/room.bfs.json --time 1.5
 mkdir -p out
 bin/bloodforge stage export examples/room/room.bfs.json -o out/room.glb
 bin/bloodforge stage inspect out/room.glb --time 1.5
+bin/bloodforge stage snapshot examples/room/room.bfs.json --camera Wide --clay -o out/room.png
+bin/bloodforge stage video examples/room/room.bfs.json --camera Follow --clay -o out/room.mp4
+# For a saved Blender 5.2 scene:
+bin/bloodforge stage inspect /path/to/Scene.blend
+bin/bloodforge stage snapshot /path/to/Scene.blend --clay --width 800 -o out/scene.png
 ```

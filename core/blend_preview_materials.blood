@@ -1,0 +1,133 @@
+namespace bloodforge
+
+// Direct DATA belongs to the preceding serialized ID, even when another
+// ID uses the same saved temporary address. Never fall back to global IDs.
+priv fn blend_owned(ctx: BlendContext, owner: BlendBlock, addr: u64) -> Option<BlendBlock> {
+    if addr == 0 { return .None }
+    blend_direct(ctx.index, ctx.blocks, addr, owner.index)
+}
+
+priv fn blend_owned_required(ctx: BlendContext, owner: BlendBlock, address: u64, label: str)
+    -> BlendBlock fails { StageError } {
+    let .Some(block) = blend_owned(ctx, owner, address) else {
+        fail StageError { reason: "unresolved Blender $label in its owning block" }
+    }
+    block
+}
+
+priv fn blend_chars(data: [u8], dna: BlendDna, row: BlendRecord, name: str, word: str) -> bool fails { StageError } {
+    let f = blend_member(dna, row, name)?
+    f.array && f.pointers == 0 && dna.types[f.data_type] == "char" && f.len > word.len() &&
+        data[f.at + word.len()] == 0 && blend_tag(data, f.at, word)
+}
+
+priv struct BlendGraph {
+    material: BlendBlock
+    links: Vec<BlendLink>
+}
+
+priv fn blend_graph_source(data: [u8], ctx: BlendContext, graph: BlendGraph, target: u64, socket: str)
+    -> Option<BlendBlock> fails { StageError } {
+    for link in graph.links {
+        let block = blend_owned_required(ctx, graph.material, link.address, "shader link")?
+        let row = blend_record(ctx.dna, block, "bNodeLink")?
+        if blend_pointer(data, ctx.dna, row, "tonode")? != target || (blend_integer(data, ctx.dna, row, "flag")? & 16) != 0 { continue }
+        let port = blend_owned_required(ctx, graph.material, blend_pointer(data, ctx.dna, row, "tosock")?, "shader socket")?
+        if blend_chars(data, ctx.dna, blend_record(ctx.dna, port, "bNodeSocket")?, "identifier", socket)? {
+            return blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, row, "fromnode")?)
+        }
+    }
+    .None
+}
+
+priv fn blend_node_is(data: [u8], dna: BlendDna, block: BlendBlock, kind: str) -> bool fails { StageError } {
+    blend_chars(data, dna, blend_record(dna, block, "bNode")?, "idname", kind)?
+}
+
+// This is a coverage classification, not shader evaluation. Recognize only
+// a volume-only output and direct glass/transparent lobes (including a direct
+// Transparent+Principled mix); arbitrary node graphs remain opaque clay.
+priv fn blend_omit_material(data: [u8], ctx: BlendContext, address: u64) -> bool fails { StageError } {
+    let .Some(i) = blend_lookup(ctx.index.ids, 0, address) else { return false }
+    let b = ctx.blocks.rows[i]
+    if b.code != BLEND_MA { return false }
+    let material = blend_record(ctx.dna, b, "Material")?
+    if blend_integer(data, ctx.dna, material, "use_nodes")? == 0 { return false }
+    let .Some(tree) = blend_owned(ctx, b, blend_pointer(data, ctx.dna, material, "nodetree")?) else { return false }
+    let row = blend_record(ctx.dna, tree, "bNodeTree")?
+    let nodes = blend_list(data, ctx.dna, row, "nodes")?
+    let output: u64 = 0
+    let priority: i64 = -1
+    for link in blend_links(data, ctx, nodes, b.index, "bNode", "", false)? {
+        let node = blend_owned_required(ctx, b, link.address, "shader node")?
+        let n = blend_record(ctx.dna, node, "bNode")?
+        if !blend_chars(data, ctx.dna, n, "idname", "ShaderNodeOutputMaterial")? { continue }
+        let target = blend_integer(data, ctx.dna, n, "custom1")?
+        let score: i64 = if target == 2 { 3 } else if target == 0 { 2 } else { 1 }
+        let active: i64 = if (blend_integer(data, ctx.dna, n, "flag")? & 64) != 0 { 4 } else { 0 }
+        if score + active > priority {
+            output = node.address
+            priority = score + active
+        }
+    }
+    if output == 0 { return false }
+    let links = blend_list(data, ctx.dna, row, "links")?
+    let graph = BlendGraph { material: b, links: blend_links(data, ctx, links, b.index, "bNodeLink", "", false)? }
+    let .Some(surface) = blend_graph_source(data, ctx, graph, output, "Surface")? else {
+        return blend_graph_source(data, ctx, graph, output, "Volume")?.is_some()
+    }
+    if blend_node_is(data, ctx.dna, surface, "ShaderNodeBsdfTransparent")? ||
+       blend_node_is(data, ctx.dna, surface, "ShaderNodeBsdfGlass")? ||
+       blend_node_is(data, ctx.dna, surface, "ShaderNodeBsdfRefraction")? { return true }
+    if !blend_node_is(data, ctx.dna, surface, "ShaderNodeMixShader")? ||
+        blend_graph_source(data, ctx, graph, surface.address, "Fac")?.is_some() { return false }
+    let .Some(a) = blend_graph_source(data, ctx, graph, surface.address, "Shader")? else { return false }
+    let .Some(z) = blend_graph_source(data, ctx, graph, surface.address, "Shader_001")? else { return false }
+    (blend_node_is(data, ctx.dna, a, "ShaderNodeBsdfTransparent")? && blend_node_is(data, ctx.dna, z, "ShaderNodeBsdfPrincipled")?) ||
+    (blend_node_is(data, ctx.dna, z, "ShaderNodeBsdfTransparent")? && blend_node_is(data, ctx.dna, a, "ShaderNodeBsdfPrincipled")?)
+}
+
+priv fn blend_surface_slots(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock,
+                            mut cache: Map<u64, bool>) -> Vec<bool> fails { StageError } {
+    let m = blend_record(ctx.dna, mesh, "Mesh")?
+    let o = blend_record(ctx.dna, object, "Object")?
+    let mn = blend_integer(data, ctx.dna, m, "totcol")?
+    let on = blend_integer(data, ctx.dna, o, "totcol")?
+    if mn < 0 || on < 0 || mn > 32767 || on > 32767 { fail StageError { reason: "invalid Blender material slot count" } }
+    let mesh_slots = blend_owned(ctx, mesh, blend_material_address(data, ctx.dna, m)?)
+    let object_slots = blend_owned(ctx, object, blend_material_address(data, ctx.dna, o)?)
+    let overrides = blend_owned(ctx, object, blend_pointer(data, ctx.dna, o, "matbits")?)
+    let n = std.num.max(mn, on).to_u64()
+    let slots: Vec<bool> = Vec.with_capacity(n)
+    for i in 0..n {
+        let addr: u64 = 0
+        if i < mn.to_u64() {
+            if mesh_slots is .Some(b) {
+                if i < b.len / 8 { addr = std.bytes.load_u64_le(data, b.at + 8*i) }
+            }
+        }
+        if i < on.to_u64() {
+            if overrides is .Some(bits) {
+                if i < bits.len && data[bits.at+i] != 0 {
+                    addr = 0
+                    if object_slots is .Some(b) {
+                        if i < b.len / 8 { addr = std.bytes.load_u64_le(data, b.at + 8*i) }
+                    }
+                }
+            }
+        }
+        let omit = if cache.lookup(addr) is .Some(v) { v } else {
+            let result = blend_omit_material(data, ctx, addr)?
+            cache.insert(addr, result)
+            result
+        }
+        slots.push(omit)
+    }
+    slots
+}
+
+priv fn blend_material_address(data: [u8], dna: BlendDna, row: BlendRecord) -> u64 fails { StageError } {
+    let f = blend_member(dna, row, "mat")?
+    if f.pointers != 2 || f.array || f.len != 8 { fail blend_dna_error("expected material slot pointer") }
+    std.bytes.load_u64_le(data, f.at)
+}

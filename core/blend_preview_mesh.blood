@@ -1,0 +1,220 @@
+namespace bloodforge
+
+@derive(Copy)
+priv struct BlendPreviewStats {
+    meshes: u64 = 0
+    triangles: u64 = 0
+    omitted_faces: u64 = 0
+    bad_polys: u64 = 0
+    unsupported: u64 = 0
+}
+
+@derive(Copy)
+priv struct BlendArray { at: u64, single: bool = false }
+
+priv fn blend_array(b: BlendBlock, count: u64, stride: u64, single: bool) -> BlendArray fails { StageError } {
+    if (if single { 1 } else { count }) > b.len / stride { fail StageError { reason: "truncated Blender mesh array" } }
+    BlendArray { at: b.at, single }
+}
+
+priv fn blend_attribute(data: [u8], ctx: BlendContext, mesh: BlendBlock, attrs: Option<BlendBlock>, count: u64,
+                        name: str, domain: i64, kind: i64, length: u64, stride: u64)
+    -> Option<BlendArray> fails { StageError } {
+    let .Some(rows) = attrs else { return .None }
+    for i in 0..count {
+        let row = blend_record_item(ctx.dna, rows, "Attribute", i)?
+        if blend_integer(data, ctx.dna, row, "domain")? != domain || blend_integer(data, ctx.dna, row, "data_type")? != kind { continue }
+        let key = blend_owned_required(ctx, mesh, blend_pointer(data, ctx.dna, row, "name")?, "attribute name")?
+        if key.len <= name.len() || data[key.at + name.len()] != 0 || !blend_tag(data, key.at, name) { continue }
+        let storage_type = blend_integer(data, ctx.dna, row, "storage_type")?
+        if storage_type != 0 && storage_type != 1 { fail StageError { reason: "unsupported Blender mesh attribute encoding: $name" } }
+        let storage = blend_owned_required(ctx, mesh, blend_pointer(data, ctx.dna, row, "data")?, "attribute storage")?
+        let array = blend_record(ctx.dna, storage, "AttributeArray")?
+        let raw = blend_owned_required(ctx, mesh, blend_pointer(data, ctx.dna, array, "data")?, "attribute payload")?
+        let single = storage_type == 1 || blend_integer(data, ctx.dna, array, "is_single")? != 0
+        return .Some(blend_array(raw, length, stride, single)?)
+    }
+    .None
+}
+
+priv fn blend_array_at(a: BlendArray, i: u64, stride: u64) -> u64 {
+    if a.single { a.at } else { a.at + i*stride }
+}
+
+priv fn blend_area(a: [f64; 4], b: [f64; 4], c: [f64; 4], x: u64, y: u64) -> f64 {
+    (b[x]-a[x])*(c[y]-a[y]) - (b[y]-a[y])*(c[x]-a[x])
+}
+
+// Dominant-axis ear clipping in mesh-local space. A convex quad takes the
+// no-allocation fast path; larger faces can have concave notches. Collinear
+// in-between vertices may be removed, but don't invent a fan on failure.
+priv fn blend_tessellate(points: Vec<[f64; 4]>, refs: [u64], mut triangles: Vec<[u64; 3]>) -> bool {
+    triangles.clear()
+    let n = refs.len()
+    if n > 512 { return false }
+    let normal: [f64; 4] = [0.0; 4]
+    let scale: f64 = 0.0
+    let origin = points[refs[0]]
+    let previous = preview_sub(points[refs[n-1]], origin)
+    for i in 0..n {
+        let v = preview_sub(points[refs[i]], origin)
+        let c = cross(previous, v)
+        for j in 0..3 {
+            normal[j] += c[j]
+            scale = std.num.max(scale, std.f64.abs(v[j]))
+        }
+        previous = v
+    }
+    let axis: u64 = 0
+    for i in 1..3 { if std.f64.abs(normal[i]) > std.f64.abs(normal[axis]) { axis = i } }
+    let eps = scale*scale*4e-15
+    if std.f64.abs(normal[axis]) <= eps { return false }
+    let x = (axis + 1) % 3
+    let y = (axis + 2) % 3
+    let sign = if normal[axis] > 0.0 { 1.0 } else { -1.0 }
+    if n == 4 {
+        let a = points[refs[0]]
+        let b = points[refs[1]]
+        let c = points[refs[2]]
+        let d = points[refs[3]]
+        if sign*blend_area(a,b,c,x,y) >= -eps && sign*blend_area(a,c,d,x,y) >= -eps {
+            triangles.push([refs[0],refs[1],refs[2]])
+            triangles.push([refs[0],refs[2],refs[3]])
+            return true
+        }
+        if sign*blend_area(a,b,d,x,y) >= -eps && sign*blend_area(b,c,d,x,y) >= -eps {
+            triangles.push([refs[0],refs[1],refs[3]])
+            triangles.push([refs[1],refs[2],refs[3]])
+            return true
+        }
+        return false
+    }
+    let next: [u64; 512] = [0; 512]
+    let prev: [u64; 512] = [0; 512]
+    for i in 0..n {
+        next[i] = (i + 1) % n
+        prev[i] = (i + n - 1) % n
+    }
+    let count = n
+    let start: u64 = 0
+    while count > 3 {
+        let i = start
+        let best: Option<u64> = .None
+        let flat: Option<u64> = .None
+        for _ in 0..count {
+            let p = prev[i]
+            let q = next[i]
+            let a = points[refs[p]]
+            let b = points[refs[i]]
+            let c = points[refs[q]]
+            let turn = sign * blend_area(a,b,c,x,y)
+            if turn > eps {
+                let valid = true
+                let j = next[q]
+                while j != p {
+                    let v = points[refs[j]]
+                    if sign*blend_area(a,b,v,x,y) >= -eps && sign*blend_area(b,c,v,x,y) >= -eps && sign*blend_area(c,a,v,x,y) >= -eps {
+                        valid = false
+                        break
+                    }
+                    j = next[j]
+                }
+                if valid { best = .Some(i) }
+            } else if std.f64.abs(turn) <= eps && (b[x]-a[x])*(b[x]-c[x]) + (b[y]-a[y])*(b[y]-c[y]) <= eps {
+                flat = .Some(i)
+            }
+            if best.is_some() { break }
+            i = q
+        }
+        let .Some(remove) = (if best.is_some() { best } else { flat }) else { return false }
+        let p = prev[remove]
+        let q = next[remove]
+        if best.is_some() { triangles.push([refs[p],refs[remove],refs[q]]) }
+        next[p] = q
+        prev[q] = p
+        start = q
+        count -= 1
+    }
+    triangles.push([refs[start], refs[next[start]], refs[prev[start]]])
+    true
+}
+
+priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock, camera: PreviewCamera,
+                       model_view: StageMatrix, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
+                       mut stats: BlendPreviewStats) fails { StageError } {
+    let row = blend_record(ctx.dna, mesh, "Mesh")?
+    let face_count = blend_integer(data, ctx.dna, row, "totpoly")?
+    let vertex_count = blend_integer(data, ctx.dna, row, "totvert")?
+    let corner_count = blend_integer(data, ctx.dna, row, "totloop")?
+    if face_count == 0 { return }
+    if face_count < 0 || vertex_count <= 0 || corner_count <= 0 || face_count > corner_count / 3 {
+        fail StageError { reason: "invalid Blender mesh geometry counts" }
+    }
+    let nf = face_count.to_u64()
+    let nv = vertex_count.to_u64()
+    let nc = corner_count.to_u64()
+    if nv > 8000000 || nc > 24000000 { fail StageError { reason: "Blender preview mesh exceeds geometry limits" } }
+    let a = blend_embedded(ctx.dna, row, "attribute_storage", "AttributeStorage")?
+    let size = blend_integer(data, ctx.dna, a, "dna_attributes_num")?
+    let attrs = blend_owned(ctx, mesh, blend_pointer(data, ctx.dna, a, "dna_attributes")?)
+    if size < 0 || size > 65536 { fail StageError { reason: "invalid Blender geometry attribute count" } }
+    let .Some(positions) = blend_attribute(data, ctx, mesh, attrs, size.to_u64(), "position", 0, 7, nv, 12)? else {
+        fail StageError { reason: "Blender mesh does not have a supported position attribute" }
+    }
+    let .Some(corners) = blend_attribute(data, ctx, mesh, attrs, size.to_u64(), ".corner_vert", 3, 3, nc, 4)? else {
+        fail StageError { reason: "Blender mesh does not have a supported .corner_vert attribute" }
+    }
+    let raw = blend_owned_required(ctx, mesh, blend_pointer(data, ctx.dna, row, "poly_offset_indices")?, "face offsets")?
+    let offsets = blend_array(raw, nf + 1, 4, false)?
+    if std.bytes.load_i32_le(data, offsets.at) != 0 || std.bytes.load_i32_le(data, offsets.at + 4*nf).to_i64() != corner_count {
+        fail StageError { reason: "invalid Blender mesh face offset endpoints" }
+    }
+    let slots = blend_surface_slots(data, ctx, object, mesh, mut materials)?
+    let slot_indices: Option<BlendArray> = if slots.contains(true) && slots.len() > 1 {
+        blend_attribute(data, ctx, mesh, attrs, size.to_u64(), "material_index", 2, 3, nf, 4)?
+    } else { .None }
+    let local = Vec.with_capacity<[f64; 4]>(nv)
+    let projected = Vec.with_capacity<[f64; 4]>(nv)
+    for i in 0..nv {
+        let at = blend_array_at(positions, i, 12)
+        let v = [blend_f32(data, at), blend_f32(data, at+4), blend_f32(data, at+8)]
+        local.push([v[0], v[1], v[2], 0.0])
+        projected.push(preview_vertex(model_view, v)?)
+    }
+    let refs: Vec<u64> = []
+    let tris: Vec<[u64; 3]> = []
+    let first: u64 = 0
+    let before = stats.triangles
+    for i in 0..nf {
+        let end = std.bytes.load_i32_le(data, offsets.at + 4*(i+1)).to_i64()
+        if end < first.to_i64() + 3 || end > corner_count { fail StageError { reason: "invalid Blender mesh face offsets" } }
+        let start = first
+        first = end.to_u64()
+        let slot = if slot_indices is .Some(array) { std.bytes.load_i32_le(data, blend_array_at(array, i, 4)).to_i64() } else { 0 }
+        if slot >= 0 && slot.to_u64() < slots.len() && slots[slot.to_u64()] {
+            stats.omitted_faces += 1
+            continue
+        }
+        if first - start > 512 {
+            stats.bad_polys += 1
+            continue
+        }
+        refs.clear()
+        for j in start..first {
+            let index = std.bytes.load_i32_le(data, blend_array_at(corners, j, 4)).to_i64()
+            if index < 0 || index >= vertex_count { fail StageError { reason: "Blender mesh corner references an invalid vertex" } }
+            refs.push(index.to_u64())
+        }
+        if refs.len() == 3 {
+            preview_face(mut raster, camera, projected[refs[0]], projected[refs[1]], projected[refs[2]])?
+            stats.triangles += 1
+        } else if blend_tessellate(local, refs.view_of(), mut tris) {
+            for tri in tris { preview_face(mut raster, camera, projected[tri[0]], projected[tri[1]], projected[tri[2]])? }
+            stats.triangles += tris.len()
+        } else {
+            stats.bad_polys += 1
+        }
+        if stats.triangles > 20000000 { fail StageError { reason: "Blender preview triangle work limit exceeded" } }
+    }
+    if stats.triangles > before { stats.meshes += 1 }
+}

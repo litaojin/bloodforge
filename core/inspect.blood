@@ -278,14 +278,15 @@ priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
 
 priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if argv.len() != 3 && (argv.len() != 5 || argv[3] != "--time") {
-        std.sys.Stdio.eprintln("usage: bloodforge stage inspect SCENE.bfs.json|SCENE.glb [--time SECONDS]")
+        std.sys.Stdio.eprintln("usage: bloodforge stage inspect SCENE.bfs.json|SCENE.glb|SCENE.blend [--time SECONDS]")
         return 2
     }
     let path = argv[2]
     let lower = std.text.lower(path)
     let is_glb = lower.ends_with(".glb")
-    if !is_glb && !lower.ends_with(".bfs.json") {
-        std.sys.Stdio.eprintln("bloodforge stage: input must be a .bfs.json scene project or .glb file")
+    let is_blend = lower.ends_with(".blend")
+    if !is_glb && !is_blend && !lower.ends_with(".bfs.json") {
+        std.sys.Stdio.eprintln("bloodforge stage: input must be a .bfs.json scene project, .glb or .blend file")
         return 1
     }
     let time: f64 = 0.0
@@ -297,13 +298,14 @@ priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
             }
         }
     }
-    let output = inspect_stage_input(path, time, is_glb) catch {
+    let output = inspect_stage_input(path, time, is_glb, is_blend) catch {
         StageError { reason } => {
             std.sys.Stdio.eprintln("bloodforge stage: $reason")
             return 1
         }
         std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("bloodforge stage: unable to read project or asset: $path")
+            let label = if is_blend { ".blend input" } else { "project or asset" }
+            std.sys.Stdio.eprintln("bloodforge stage: unable to read $label: $path")
             return 1
         }
         std.Malformed { .. } => {
@@ -324,8 +326,9 @@ priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     0
 }
 
-priv fn inspect_stage_input(path: str, time: f64, is_glb: bool) -> str needs { std.sys.Fs }
+priv fn inspect_stage_input(path: str, time: f64, is_glb: bool, is_blend: bool) -> str needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if is_blend { return inspect_blend(path, time)? }
     if is_glb { return inspect_glb(path, time)? }
     inspect_project(path, time)?
 }

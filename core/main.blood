@@ -299,13 +299,16 @@ priv fn parse(source: str) -> Scene fails { ScriptError } {
     Scene { objects: move objects }
 }
 
-priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let argv = std.os.args()
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "inspect" {
         return stage_inspect(argv)
     }
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "export" {
         return stage_export(argv)
+    }
+    if argv.len() >= 2 && argv[0] == "stage" && (argv[1] == "snapshot" || argv[1] == "video") {
+        return stage_preview(argv, argv[1] == "video")
     }
     if argv.len() != 1 {
         std.sys.Stdio.eprintln("usage: bloodforge-core INPUT.bf")

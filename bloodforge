@@ -1,8 +1,31 @@
 #!/bin/sh
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+
+native_clay_preview() {
+    mode=$2
+    shift 3
+    clay=no
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --clay) clay=yes; shift ;;
+            --camera|--width|--height|--time|-o|--output)
+                [ "$#" -ge 2 ] || return 1
+                shift 2
+                ;;
+            --end)
+                [ "$mode" = video ] && [ "$#" -ge 2 ] || return 1
+                shift 2
+                ;;
+            *) return 1 ;;
+        esac
+    done
+    [ "$clay" = yes ]
+}
+
 if [ "${1:-}" = stage ]; then
     native_stage=no
+    blend_compat=no
     case "${2:-}:${3:-}" in
         inspect:*.[bB][fF][sS].[jJ][sS][oO][nN]|inspect:*.[gG][lL][bB])
             if [ "$#" -eq 3 ] || { [ "$#" -eq 5 ] && [ "$4" = --time ]; }; then
@@ -14,13 +37,25 @@ if [ "${1:-}" = stage ]; then
                 case "$5" in *.[gG][lL][bB]) native_stage=yes ;; esac
             fi
             ;;
+        snapshot:*.[bB][fF][sS].[jJ][sS][oO][nN]|video:*.[bB][fF][sS].[jJ][sS][oO][nN])
+            if native_clay_preview "$@"; then native_stage=yes; fi
+            ;;
+        snapshot:*.[bB][lL][eE][nN][dD])
+            if native_clay_preview "$@"; then native_stage=yes; blend_compat=yes; fi
+            ;;
     esac
     if [ "$native_stage" = yes ]; then
         if [ ! -x "$root/bin/bloodforge" ]; then
             printf '%s\n' 'bloodforge is not built; run make' >&2
             exit 1
         fi
-        exec "$root/bin/bloodforge" "$@"
+        if [ "$blend_compat" = no ]; then
+            exec "$root/bin/bloodforge" "$@"
+        fi
+        # The core requests legacy dispatch only for unsupported Blend formats or time.
+        status=0
+        BLOODFORGE_LAUNCHER_BLEND_COMPAT=1 "$root/bin/bloodforge" "$@" || status=$?
+        [ "$status" -eq 78 ] || exit "$status"
     fi
     for arg do
         case "$arg" in

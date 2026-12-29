@@ -1,0 +1,439 @@
+namespace bloodforge
+
+priv const BLEND_OBJECT_HIDE_RENDER: i64 = 4
+priv const BLEND_COLLECTION_HIDE_RENDER: i64 = 8
+priv const BLEND_LAYER_EXCLUDE: i64 = 16
+
+priv struct BlendIndex {
+    ids: Vec<BlendAddress>
+    direct: Vec<BlendAddress>
+    linked: Vec<u64>
+}
+
+@derive(Copy)
+priv struct BlendAddress {
+    owner: u64
+    address: u64
+    index: u64
+}
+
+priv fn blend_address_order(a: BlendAddress, b: BlendAddress) -> Ordering {
+    if a.owner < b.owner || (a.owner == b.owner && a.address < b.address) { return .Less }
+    if a.owner == b.owner && a.address == b.address { return .Equal }
+    .Greater
+}
+
+priv fn blend_sort_addresses(mut rows: Vec<BlendAddress>) fails { StageError } {
+    rows.sort_by({ a, b => blend_address_order(a, b) })
+    for i in 0..rows.len() {
+        if i > 0 && blend_address_order(rows[i - 1], rows[i]) == .Equal {
+            fail StageError { reason: "ambiguous Blender block address in its scope" }
+        }
+    }
+}
+
+priv fn blend_lookup(rows: Vec<BlendAddress>, owner: u64, address: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = rows.len()
+    let query = BlendAddress { owner, address, index: 0 }
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        match blend_address_order(rows[mid], query) {
+            .Less => { lo = mid + 1 },
+            .Greater => { hi = mid },
+            .Equal => return .Some(rows[mid].index),
+        }
+    }
+    .None
+}
+
+priv fn blend_index(blocks: BlendBlocks, dna: BlendDna) -> BlendIndex fails { StageError } {
+    let ids: Vec<BlendAddress> = []
+    let direct: Vec<BlendAddress> = []
+    let linked: Vec<u64> = []
+    for b in blocks.rows {
+        if b.code == BLEND_DNA { continue }
+        if b.struct_index >= dna.structs.len() { fail blend_dna_error("BHead references an unknown struct") }
+        if b.struct_index != 0 { let _ = blend_typed_size(dna, b)? }
+        if b.code == BLEND_LINK_PLACEHOLDER {
+            let _ = blend_record(dna, b, "ID")?
+            linked.push(b.index)
+        }
+        if b.code == BLEND_SC || b.code == BLEND_OB || b.code == BLEND_ME || b.code == BLEND_CA ||
+           b.code == BLEND_LA || b.code == BLEND_GR || b.code == BLEND_MA || b.code == BLEND_LINK_PLACEHOLDER {
+            if b.address == 0 { fail StageError { reason: "invalid null Blender ID address" } }
+            ids.push(BlendAddress { address: b.address, index: b.index, owner: 0 })
+        }
+        if b.code == BLEND_DATA && b.address != 0 {
+            direct.push(BlendAddress { address: b.address, index: b.index, owner: b.owner })
+        }
+    }
+    blend_sort_addresses(mut ids)?
+    blend_sort_addresses(mut direct)?
+    BlendIndex { ids: move ids, direct: move direct, linked: move linked }
+}
+
+priv fn blend_id(data: [u8], ctx: BlendContext, address: u64, code: u32, label: str) -> BlendBlock fails { StageError } {
+    let .Some(i) = blend_lookup(ctx.index.ids, 0, address) else { fail StageError { reason: "unresolved Blender $label ID" } }
+    let b = ctx.blocks.rows[i]
+    if b.code == BLEND_LINK_PLACEHOLDER {
+        let row = blend_record(ctx.dna, b, "ID")?
+        let field = blend_member(ctx.dna, row, "name")?
+        if field.pointers != 0 || !field.array || ctx.dna.types[field.data_type] != "char" || field.len < 3 ||
+           std.bytes.load_u16_le(data, field.at).to_u32() != code {
+            fail StageError { reason: "linked Blender $label ID has an unexpected type" }
+        }
+        return b
+    }
+    if b.code != code { fail StageError { reason: "Blender $label ID has an unexpected block code" } }
+    b
+}
+
+priv fn blend_direct(index: BlendIndex, blocks: BlendBlocks, address: u64, owner: u64) -> Option<BlendBlock> {
+    let .Some(i) = blend_lookup(index.direct, owner, address) else { return .None }
+    .Some(blocks.rows[i])
+}
+
+priv struct BlendContext {
+    blocks: BlendBlocks
+    dna: BlendDna
+    index: BlendIndex
+}
+
+priv fn blend_context(data: [u8]) -> BlendContext fails { StageError } {
+    let blocks = blend_blocks(data)?
+    let dna = blend_parse_dna(data, blocks.dna)?
+    let index = blend_index(blocks, dna)?
+    BlendContext { blocks: move blocks, dna: move dna, index: move index }
+}
+
+priv fn blend_local(ctx: BlendContext, address: u64, owner: u64, label: str) -> BlendBlock fails { StageError } {
+    let .Some(b) = blend_direct(ctx.index, ctx.blocks, address, owner) else {
+        fail StageError { reason: "unresolved Blender $label in its owning block" }
+    }
+    b
+}
+
+priv fn blend_id_name(data: [u8], dna: BlendDna, row: BlendRecord, prefix: str) -> str fails { StageError } {
+    let id = blend_embedded(dna, row, "id", "ID")?
+    blend_name(data, dna, id, prefix)?
+}
+
+@derive(Copy)
+priv struct BlendList {
+    first: u64
+    last: u64
+}
+
+priv fn blend_list(data: [u8], dna: BlendDna, row: BlendRecord, name: str) -> BlendList fails { StageError } {
+    let list = blend_embedded(dna, row, name, "ListBase")?
+    let first = blend_pointer(data, dna, list, "first")?
+    let last = blend_pointer(data, dna, list, "last")?
+    if (first == 0) != (last == 0) { fail StageError { reason: "inconsistent Blender list endpoints: $name" } }
+    BlendList { first, last }
+}
+
+@derive(Copy)
+priv struct BlendLink {
+    address: u64
+    flags: Option<i64> = .None
+}
+
+// DATA addresses can be reused by different ID blocks. Resolve list links only
+// in the block that serialized them; check the back-links and terminal pointer.
+priv fn blend_links(data: [u8], ctx: BlendContext, list: BlendList, owner: u64, kind: str,
+                    target: str, flags: bool) -> Vec<BlendLink> fails { StageError } {
+    let rows: Vec<BlendLink> = []
+    let seen: Set<u64> = Set.new()
+    let addr = list.first
+    let prev: u64 = 0
+    while addr != 0 {
+        if !seen.insert(addr) { fail StageError { reason: "cyclic Blender $kind list" } }
+        let b = blend_local(ctx, addr, owner, kind)?
+        let row = blend_record(ctx.dna, b, kind)?
+        if blend_pointer(data, ctx.dna, row, "prev")? != prev {
+            fail StageError { reason: "invalid Blender $kind list back-link" }
+        }
+        let address = if target.is_empty() { addr } else { blend_pointer(data, ctx.dna, row, target)? }
+        let saved: Option<i64> = if flags { .Some(blend_integer(data, ctx.dna, row, "flag")?) } else { .None }
+        rows.push(BlendLink { address, flags: saved })
+        prev = addr
+        addr = blend_pointer(data, ctx.dna, row, "next")?
+    }
+    if prev != list.last { fail StageError { reason: "invalid Blender $kind list tail" } }
+    rows
+}
+
+priv fn blend_collection(data: [u8], ctx: BlendContext, address: u64, scene_owner: u64) -> BlendBlock fails { StageError } {
+    if blend_direct(ctx.index, ctx.blocks, address, scene_owner) is .Some(b) {
+        if ctx.dna.types[ctx.dna.structs[b.struct_index].data_type] == "Collection" { return b }
+    }
+    blend_id(data, ctx, address, BLEND_GR, "collection")?
+}
+
+@derive(Copy)
+priv enum BlendCollectionVisit { Unseen, Active, Done }
+
+@derive(Copy)
+priv enum BlendCollectionStep { Enter(u64), Leave(u64) }
+
+priv fn blend_collection_links(data: [u8], ctx: BlendContext, owner: u64, scene: BlendRecord, layers: BlendList)
+    -> Vec<BlendLink> fails { StageError } {
+    let by_layer = layers.first != 0
+    let links: Vec<BlendLink> = []
+    let visits: Vec<BlendCollectionVisit> = Vec.filled(ctx.blocks.rows.len(), .Unseen)
+    let emitted: Vec<bool> = Vec.filled(ctx.blocks.rows.len(), false)
+    let stack: Vec<BlendCollectionStep> = []
+    if by_layer {
+        let roots = blend_links(data, ctx, layers, owner, "LayerCollection", "", false)?
+        for reverse in 0..roots.len() { stack.push(.Enter(roots[roots.len() - 1 - reverse].address)) }
+    } else {
+        let root = blend_pointer(data, ctx.dna, scene, "master_collection")?
+        if root == 0 { fail StageError { reason: "Blender scene has neither saved bases nor a master collection" } }
+        stack.push(.Enter(root))
+    }
+    let layer_edges = stack.len()
+    while !stack.is_empty() {
+        let step = stack.pop() catch { NotFound { .. } => break }
+        let address = match step {
+            .Enter(address) => address,
+            .Leave(index) => { visits[index] = .Done; continue },
+        }
+        // Layer occurrences can share a Collection but have different children and flags.
+        let node = if by_layer { blend_local(ctx, address, owner, "LayerCollection")? }
+                   else { blend_collection(data, ctx, address, owner)? }
+        match visits[node.index] {
+            .Done => continue,
+            .Active => fail StageError { reason: if by_layer { "cyclic Blender layer-collection hierarchy" }
+                                                 else { "cyclic Blender collection hierarchy" } },
+            .Unseen => (),
+        }
+        visits[node.index] = .Active
+        stack.push(.Leave(node.index))
+        let layer_children = BlendList { first: 0, last: 0 }
+        let b = if by_layer {
+            let layer = blend_record(ctx.dna, node, "LayerCollection")?
+            let layer_flags = blend_integer(data, ctx.dna, layer, "flag")?
+            if (layer_flags & BLEND_LAYER_EXCLUDE) != 0 { continue }
+            let collection_address = blend_pointer(data, ctx.dna, layer, "collection")?
+            layer_children = blend_list(data, ctx.dna, layer, "layer_collections")?
+            blend_collection(data, ctx, collection_address, owner)?
+        } else { node }
+        if b.code == BLEND_LINK_PLACEHOLDER { continue }
+        let collection = blend_record(ctx.dna, b, "Collection")?
+        let flags = blend_integer(data, ctx.dna, collection, "flag")?
+        if (flags & BLEND_COLLECTION_HIDE_RENDER) != 0 { continue }
+        if !emitted[b.index] {
+            emitted[b.index] = true
+            let objects = blend_list(data, ctx.dna, collection, "gobject")?
+            for link in blend_links(data, ctx, objects, b.owner, "CollectionObject", "ob", false)? { links.push(link) }
+        }
+        let nexts = if by_layer {
+            blend_links(data, ctx, layer_children, owner, "LayerCollection", "", false)?
+        } else {
+            let children = blend_list(data, ctx.dna, collection, "children")?
+            blend_links(data, ctx, children, b.owner, "CollectionChild", "collection", false)?
+        }
+        // Scene child lists are owner-local and walked once per Collection. Layer
+        // lists share an owner, so keep the separate aggregate edge budget.
+        if by_layer {
+            if nexts.len() > ctx.blocks.rows.len() - layer_edges {
+                fail StageError { reason: "too many Blender layer-collection links" }
+            }
+            layer_edges += nexts.len()
+        }
+        for reverse in 0..nexts.len() { stack.push(.Enter(nexts[nexts.len() - 1 - reverse].address)) }
+    }
+    links
+}
+
+priv struct BlendObject {
+    name: str
+    kind: i64
+    flags: i64
+    data_name: Option<str>
+    data_block: Option<u64>
+    linked: bool = false
+}
+
+priv fn blend_linked_name(data: [u8], dna: BlendDna, b: BlendBlock, prefix: str) -> str fails { StageError } {
+    blend_name(data, dna, blend_record(dna, b, "ID")?, prefix)?
+}
+
+priv fn blend_object(data: [u8], ctx: BlendContext, b: BlendBlock) -> BlendObject fails { StageError } {
+    if b.code == BLEND_LINK_PLACEHOLDER {
+        return BlendObject { name: blend_linked_name(data, ctx.dna, b, "OB")?, kind: -1, flags: 0,
+                             data_name: .None, data_block: .None, linked: true }
+    }
+    let row = blend_record(ctx.dna, b, "Object")?
+    let name = blend_id_name(data, ctx.dna, row, "OB")?
+    let kind = blend_integer(data, ctx.dna, row, "type")?
+    let flags = blend_integer(data, ctx.dna, row, "restrictflag")?
+    let data_name: Option<str> = .None
+    let data_block: Option<u64> = .None
+    let (code, expected, prefix) = match kind {
+        1 => (BLEND_ME, "Mesh", "ME"),
+        10 => (BLEND_LA, "Lamp", "LA"),
+        11 => (BLEND_CA, "Camera", "CA"),
+        _ => (0u32, "", ""),
+    }
+    if code != 0 {
+        let addr = blend_pointer(data, ctx.dna, row, "data")?
+        if addr != 0 {
+            let target = blend_id(data, ctx, addr, code, expected)?
+            if target.code == BLEND_LINK_PLACEHOLDER {
+                data_name = .Some(blend_linked_name(data, ctx.dna, target, prefix)?)
+            } else {
+                let owned = blend_record(ctx.dna, target, expected)?
+                data_name = .Some(blend_id_name(data, ctx.dna, owned, prefix)?)
+                data_block = .Some(target.index)
+            }
+        }
+    }
+    BlendObject { name: move name, kind, flags, data_name: move data_name, data_block }
+}
+
+priv fn blend_optional_name(mut w: std.json.Writer, key: str, value: Option<str>) {
+    w.key(key)
+    if value is .Some(name) { w.str(name) } else { w.null() }
+}
+
+priv fn blend_render(data: [u8], dna: BlendDna, scene: BlendRecord, mut w: std.json.Writer) fails { StageError } {
+    let render = blend_embedded(dna, scene, "r", "RenderData")?
+    let width = blend_integer(data, dna, render, "xsch")?
+    let height = blend_integer(data, dna, render, "ysch")?
+    let percent = blend_integer(data, dna, render, "size")?
+    let rate = blend_integer(data, dna, render, "frs_sec")?
+    let base = blend_float(data, dna, render, "frs_sec_base")?
+    if width <= 0 || height <= 0 || percent <= 0 || rate <= 0 || base <= 0.0 {
+        fail StageError { reason: "invalid Blender render dimensions, resolution percent or frame rate" }
+    }
+    w.key("render")
+    w.begin_object()
+    w.field_i64("width", std.num.max(1, width * percent / 100))
+    w.field_i64("height", std.num.max(1, height * percent / 100))
+    w.field_i64("resolution_x", width)
+    w.field_i64("resolution_y", height)
+    w.field_i64("resolution_percent", percent)
+    w.end_object()
+    w.key("frame")
+    w.begin_object()
+    w.field_i64("current", blend_integer(data, dna, render, "cfra")?)
+    w.field_i64("start", blend_integer(data, dna, render, "sfra")?)
+    w.field_i64("end", blend_integer(data, dna, render, "efra")?)
+    w.field_f64("fps", rate.to_f64() / base)
+    w.end_object()
+}
+
+priv fn blend_inventory(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, mut w: std.json.Writer)
+    fails { StageError } {
+    let objects: Vec<bool> = Vec.filled(ctx.blocks.rows.len(), false)
+    let mesh_data: Vec<bool> = Vec.filled(ctx.blocks.rows.len(), false)
+    let object_count: u64 = 0
+    let data_count: u64 = 0
+    let meshes: u64 = 0
+    let lights: u64 = 0
+    let cameras: u64 = 0
+    w.key("objects")
+    w.begin_array()
+    for link in links {
+        let id = blend_id(data, ctx, link.address, BLEND_OB, "object")?
+        if objects[id.index] { continue }
+        objects[id.index] = true
+        object_count += 1
+        let obj = blend_object(data, ctx, id)?
+        let kind = match obj.kind {
+            0 => "empty", 1 => "mesh", 2 => "curve", 3 => "surface", 4 => "text", 5 => "metaball",
+            10 => "light", 11 => "camera", 25 => "armature", _ => "other",
+        }
+        if obj.kind == 1 {
+            meshes += 1
+            if obj.data_block is .Some(key) {
+                if !mesh_data[key] {
+                    mesh_data[key] = true
+                    data_count += 1
+                }
+            }
+        }
+        if obj.kind == 10 { lights += 1 }
+        if obj.kind == 11 { cameras += 1 }
+        w.begin_object()
+        w.field_str("name", obj.name)
+        w.field_str("type", if obj.linked { "unresolved_linked" } else { kind })
+        w.key("type_code")
+        if obj.linked { w.null() } else { w.i64(obj.kind) }
+        blend_optional_name(mut w, "data", obj.data_name)
+        w.key("hide_render")
+        if obj.linked { w.null() } else { w.bool((obj.flags & BLEND_OBJECT_HIDE_RENDER) != 0) }
+        w.key("restrict_flags")
+        if obj.linked { w.null() } else { w.i64(obj.flags) }
+        w.key("base_flags")
+        if link.flags is .Some(raw) { w.i64(raw) } else { w.null() }
+        w.end_object()
+    }
+    w.end_array()
+    w.key("counts")
+    w.begin_object()
+    w.field_u64("objects", object_count)
+    w.field_u64("mesh_objects", meshes)
+    w.field_u64("mesh_data", data_count)
+    w.field_u64("lights", lights)
+    w.field_u64("cameras", cameras)
+    w.end_object()
+}
+
+priv fn inspect_blend(path: str, time: f64) -> str needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError } {
+    if time != 0.0 { fail StageError { reason: "native .blend inspection accepts only --time 0 (saved frame; no animation evaluation)" } }
+    let data = blend_read(path)?
+    let ctx = blend_context(data)?
+    let g = blend_record(ctx.dna, ctx.blocks.rows[ctx.blocks.globals], "FileGlobal")?
+    let address = blend_pointer(data, ctx.dna, g, "curscene")?
+    let b = blend_id(data, ctx, address, BLEND_SC, "active scene")?
+    let scene = blend_record(ctx.dna, b, "Scene")?
+    let saved_layer = blend_pointer(data, ctx.dna, g, "cur_view_layer")?
+    let layer_addr = if saved_layer != 0 { saved_layer } else { blend_list(data, ctx.dna, scene, "view_layers")?.first }
+    let view_name: Option<str> = .None
+    let bases = BlendList { first: 0, last: 0 }
+    let layers = BlendList { first: 0, last: 0 }
+    if layer_addr != 0 {
+        let view = blend_record(ctx.dna, blend_local(ctx, layer_addr, b.owner, "ViewLayer")?, "ViewLayer")?
+        view_name = .Some(blend_name(data, ctx.dna, view, "")?)
+        bases = blend_list(data, ctx.dna, view, "object_bases")?
+        if bases.first == 0 { layers = blend_list(data, ctx.dna, view, "layer_collections")? }
+    }
+    let camera_addr = blend_pointer(data, ctx.dna, scene, "camera")?
+    let camera: Option<str> = .None
+    if camera_addr != 0 {
+        let obj = blend_object(data, ctx, blend_id(data, ctx, camera_addr, BLEND_OB, "active camera object")?)?
+        if !obj.linked && obj.kind != 11 { fail StageError { reason: "saved Blender active camera is not a Camera object" } }
+        camera = .Some(obj.name.clone())
+    }
+    let links = if bases.first != 0 {
+        blend_links(data, ctx, bases, b.owner, "Base", "object", true)?
+    } else {
+        blend_collection_links(data, ctx, b.owner, scene, layers)?
+    }
+    let source = if bases.first != 0 { "view_layer_bases" }
+                 else if layers.first != 0 { "view_layer_collections" }
+                 else { "scene_collection" }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("format", "blend")
+    w.field_str("blender_version", "5.2")
+    w.field_str("scope", "saved_scene_inventory")
+    w.field_f64("time", time)
+    w.field_str("scene", blend_id_name(data, ctx.dna, scene, "SC")?)
+    blend_optional_name(mut w, "view_layer", view_name)
+    blend_optional_name(mut w, "active_camera", camera)
+    w.field_str("inventory_source", source)
+    blend_render(data, ctx.dna, scene, mut w)?
+    blend_inventory(data, ctx, links, mut w)?
+    w.key("unresolved_linked_ids")
+    w.begin_array()
+    for i in ctx.index.linked { w.str(blend_linked_name(data, ctx.dna, ctx.blocks.rows[i], "")?) }
+    w.end_array()
+    w.end_object()
+    w.newline()
+    std.json.Writer.finish(move w)
+}
