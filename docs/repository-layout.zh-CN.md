@@ -10,7 +10,7 @@
 2. Stage 可加载 `.bfs.json` 工程并调用 Blood 几何程序，也可直接读取 `.blend` 或 GLB。三种输入最终都映射到同一套内部场景数据。
 3. Stage 按指定时间求值物体和摄影机的变换，再用 CPU 光栅渲染器预览，或用可选的 Mitsuba 路径追踪器出图。可选的 OIDN 在线性图像进入色调映射前降噪；MP4 由 FFmpeg 编码。
 
-旧版 [`bridge/`](#bridge--可选-blender-工具)是独立工具，需要 `bpy`，不会作为 Stage 原生 `.blend` 读取失败时的备用方案。秋林书房的 EGL 对照渲染是示例，不是 Stage 的默认渲染器。
+所有受支持的场景和渲染流程都不需要 `bpy`。秋林书房的 EGL 对照渲染是示例，不是 Stage 的默认渲染器。
 
 ## 仓库根目录
 
@@ -21,14 +21,13 @@
 | [`README.zh-CN.md`](../README.zh-CN.md) | 简体中文首页。 |
 | [`CHANGELOG.md`](../CHANGELOG.md) | 记录版本里程碑和已知限制。 |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | 说明贡献流程、测试命令和不应提交的内容。 |
-| [`Makefile`](../Makefile) | 编译 Blood 几何程序，提供环境安装、测试和端到端冒烟测试命令。 |
-| [`bloodforge`](../bloodforge) | Shell 启动脚本，根据命令选择常规 Stage、原生读取或旧版网格处理环境。 |
-| [`bloodforge.py`](../bloodforge.py) | Python 命令入口：调用 Blood 程序、处理旧版网格导入导出及可选桥接进程，或转交 Stage。 |
+| [`Makefile`](../Makefile) | 编译 Blood 几何程序，提供环境安装和测试命令。 |
+| [`bloodforge`](../bloodforge) | Shell 启动脚本，根据命令选择常规 Stage、原生读取环境或系统 Python。 |
+| [`bloodforge.py`](../bloodforge.py) | Python 命令入口：调用 Blood 程序、处理 `.bf` 网格检查与 OBJ、STL、JSON 导出，或转交 Stage。 |
 | [`requirements-stage.txt`](../requirements-stage.txt) | Stage 预览和图像处理所需的 NumPy、Pillow 依赖。 |
 | [`requirements-native.txt`](../requirements-native.txt) | 直接只读打开 `.blend` 所需的 Blender Asset Tracer 和 Zstandard，不包含 `bpy`。 |
 | [`requirements-beauty.txt`](../requirements-beauty.txt) | 可选路径追踪器所需的 Mitsuba 和 Dr.Jit。 |
 | [`requirements-denoise.txt`](../requirements-denoise.txt) | `--denoise` 所用的 CPU Open Image Denoise 绑定。 |
-| [`requirements-blender.txt`](../requirements-blender.txt) | 可选旧版桥接和 Blender 端验证使用的 `bpy`。 |
 | [`requirements-preview.txt`](../requirements-preview.txt) | 秋林书房对照示例使用的 ModernGL 和 EGL 上下文依赖。 |
 
 ## `.github/` — GitHub 配置
@@ -77,15 +76,6 @@
 | [`stage/look.py`](../stage/look.py) | 校验并应用可选的外观覆盖文件；直接读取 `.blend` 时不需要它。 |
 | [`stage/denoise.py`](../stage/denoise.py) | 在色调映射前，对线性 HDR RGB 帧运行 CPU OIDN 降噪。 |
 
-## `bridge/` — 可选 Blender 工具
-
-| 文件 | 用途 |
-|---|---|
-| [`bridge/README.md`](../bridge/README.md) | 说明仅网格交换的 API、Blender 环境及限制。 |
-| [`bridge/blender_io.py`](../bridge/blender_io.py) | 使用 `bpy` 为旧版命令导入导出 `.blend` 和 GLB 网格，不参与 Stage 原生读取。 |
-| [`bridge/clay_preview.py`](../bridge/clay_preview.py) | 对可信 `.blend` 使用 Blender Cycles，输出白模快照和可选的环绕序列帧。 |
-| [`bridge/test_blender_io.py`](../bridge/test_blender_io.py) | 使用真实 Blender 文件和 GLB 往返验证可选桥接。 |
-
 ## `examples/` — 示例工程与复现脚本
 
 | 文件 | 用途 |
@@ -96,12 +86,9 @@
 | [`examples/room/beauty-look.json`](../examples/room/beauty-look.json) | 房间示例的可选路径追踪外观覆盖。 |
 | [`examples/room/grid.png`](../examples/room/grid.png) | 房间示例使用的小型内置纹理。 |
 | [`examples/room/make_texture.py`](../examples/room/make_texture.py) | 用 Pillow 重新生成房间纹理。 |
-| [`examples/autumn/README.md`](../examples/autumn/README.md) | 说明秋林书房的原生直读运镜对照，以及独立可选的 Blender 转 GLB 渲染对照。 |
+| [`examples/autumn/README.md`](../examples/autumn/README.md) | 说明秋林书房的原生直读运镜对照及复现步骤。 |
 | [`examples/autumn/render_modes.py`](../examples/autumn/render_modes.py) | 直接读取原始 `.blend`，用 EGL 示例渲染器输出同轨迹的搭景、白模和彩模序列。 |
-| [`examples/autumn/render_walk.py`](../examples/autumn/render_walk.py) | 定义共用的室内摄影机轨迹，也可对原始 `.blend` 做路径追踪渲染。 |
-| [`examples/autumn/prepare_beauty.py`](../examples/autumn/prepare_beauty.py) | 显式使用 `bpy`，为早期 GLB 加外观文件的对照准备资产，不覆盖原始 `.blend`。 |
-| [`examples/autumn/calibrate_look.py`](../examples/autumn/calibrate_look.py) | 为上述可选 GLB 对照输出一份单独调校的外观配置。 |
-| [`examples/autumn/test_beauty_assets.py`](../examples/autumn/test_beauty_assets.py) | 检查可选 GLB 交接的构图、玻璃、材质绑定，以及原始输入是否保持不变。 |
+| [`examples/autumn/camera_path.py`](../examples/autumn/camera_path.py) | 定义三种预览模式共用的室内摄影机轨迹。 |
 
 ## `tests/` — 命令、互操作与渲染验证
 
@@ -122,9 +109,7 @@
 | [`tests/test_stage_look.py`](../tests/test_stage_look.py) | 测试渲染外观覆盖文件和相关命令参数校验。 |
 | [`tests/test_stage_denoise.py`](../tests/test_stage_denoise.py) | 检查 OIDN 对 HDR 数据的处理和 `--denoise` 命令行行为。 |
 | [`tests/check_native_autumn.py`](../tests/check_native_autumn.py) | 在输入目录中只放一份秋林书房原始 `.blend` 的副本，验收直接读取和实际渲染。 |
-| [`tests/check_stage_blender.py`](../tests/check_stage_blender.py) | 在 Blender 端检查 GLB 互操作，包括摄影机与物体运动、灯光和贴图。 |
-| [`tests/smoke.py`](../tests/smoke.py) | 对编译后的 Blood 核心、旧版导出命令和真实 Blender 桥执行端到端冒烟测试。 |
 
 ## 生成目录和仅本地使用的内容
 
-`bin/` 存放编译后的程序，`out/` 存放生成的模型、图像和视频。`.stage-venv/` 是常规 Stage 环境，`.native-venv/` 是独立原生读取环境，`.venv/` 是可选 Blender 桥环境。缓存和 `Autumn-Panoramic-Study.blend` 原件不入库。有关测试和产物约定，见[贡献指南](../CONTRIBUTING.md)。
+`bin/` 存放编译后的程序，`out/` 存放生成的模型、图像和视频。`.stage-venv/` 是常规 Stage 环境，`.native-venv/` 是独立原生读取环境。缓存和 `Autumn-Panoramic-Study.blend` 原件不入库。有关测试和产物约定，见[贡献指南](../CONTRIBUTING.md)。

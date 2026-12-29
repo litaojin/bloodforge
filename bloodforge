@@ -19,7 +19,4 @@ if [ "${1:-}" = stage ]; then
     fi
     exec "$root/.stage-venv/bin/python" -E "$root/bloodforge.py" "$@"
 fi
-if [ -x "$root/.venv/bin/python" ]; then
-    exec "$root/.venv/bin/python" "$root/bloodforge.py" "$@"
-fi
-exec python3 "$root/bloodforge.py" "$@"
+exec python3 -E "$root/bloodforge.py" "$@"

@@ -1,6 +1,5 @@
 import json
 import pathlib
-import shutil
 import stat
 import subprocess
 import sys
@@ -70,18 +69,27 @@ class CLITest(unittest.TestCase):
         self.assertIn('line 1: failed', result.stderr)
         self.assertEqual(target.read_text(), 'saved')
 
-    def test_blender_backend_diagnostics_do_not_corrupt_stdout_json(self):
-        isolated = self.work / 'bloodforge.py'
-        shutil.copy(CLI, isolated)
-        bridge = self.work / 'bridge'
-        bridge.mkdir()
-        adapter = bridge / 'blender_io.py'
-        adapter.write_text('import os\ndef read_scene(path):\n    os.write(1, b"Blender diagnostic\\n")\n    return {"objects": []}\n')
+    def test_blend_inspection_points_to_independent_stage(self):
         source = self.work / 'scene.blend'
         source.touch()
-        result = subprocess.run([sys.executable, str(isolated), 'inspect', str(source)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIsNone(json.loads(result.stdout)['bounds'])
+        result = self.run_cli('inspect', source)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('stage inspect', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def test_build_does_not_write_a_blend(self):
+        target = self.work / 'retired.blend'
+        result = self.run_cli('build', self.source, '-o', target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('read-only', result.stderr)
+        self.assertFalse(target.exists())
+
+    def test_glb_build_points_to_stage_export(self):
+        target = self.work / 'mesh.glb'
+        result = self.run_cli('build', self.source, '-o', target)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('stage export', result.stderr)
+        self.assertFalse(target.exists())
 
 
 if __name__ == '__main__':

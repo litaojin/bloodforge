@@ -5,12 +5,16 @@ import importlib.util
 import json
 import math
 from pathlib import Path
+import sys
 import time
 
 import moderngl as gl
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from render_walk import camera_pose, read_blend, world_matrices, local_matrix, look_at
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from camera_path import camera_pose
+from stage.blend_scene import read_blend
+from stage.scene import world_matrices, local_matrix, look_at
 
 VS = '''#version 330
 uniform mat4 vp;

@@ -38,12 +38,12 @@ Stage uses the saved active camera and aspect ratio unless you override them. Fo
 ## Compatibility and limits
 
 - **Native `.blend` support is read-only.** Stage reads supported saved meshes, lights, perspective cameras, and basic materials. It does not evaluate Blender modifiers, constraints, animation, or arbitrary shader graphs. Inspection reports unsupported features and approximations; renders are not guaranteed to match Cycles.
-- Stage scene exchange uses the documented [GLB subset](stage/README.md#exchange-limits). The legacy mesh-only commands (`build`, `convert`, `inspect` without `stage`) are separate; their optional `.blend` / GLB bridge uses `bpy` and is not a fallback for Stage.
+- Stage scene exchange uses the documented [GLB subset](stage/README.md#exchange-limits). Use `stage inspect` for `.blend` and GLB files, and `stage export` for GLB export. The top-level `build` command exports `.bf` geometry to OBJ, STL, or JSON.
 
 ## Documentation and development
 
 - [Repository layout: what each file does](docs/repository-layout.md)
-- [Stage user guide](stage/README.md) · [`.bf` geometry language](core/README.md) · [Optional Blender bridge](bridge/README.md)
+- [Stage user guide](stage/README.md) · [`.bf` geometry language](core/README.md)
 - [Render mode design](stage/render-modes-design.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
-Run `make test` for the geometry core and CLI, or `make native-setup native-test` for the standalone Stage suite. See the contribution guide for optional renderer and bridge checks.
+Run `make test` for the geometry core and CLI, or `make native-setup native-test` for the standalone Stage suite. See the contribution guide for optional renderer checks.

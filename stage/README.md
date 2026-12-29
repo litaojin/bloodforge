@@ -1,6 +1,6 @@
 # Blender-free scene authoring and previs
 
-`bloodforge stage` runs the Blood geometry executable and a separate Python 3.12 environment with NumPy and Pillow. It does not load `bpy`, start Blender, or use the existing `.venv` that contains Blender. FFmpeg is only used to encode MP4 files; snapshot, inspection, and GLB exchange do not require it. This is a CPU preview renderer, not a final-pixel substitute for Cycles.
+`bloodforge stage` uses a Python 3.12 environment with NumPy and Pillow, or a separate Python 3.13 environment for native `.blend` input. Stage runs the Blood geometry executable when loading a project that references a `.bf` script. It does not load `bpy` or start Blender. FFmpeg is only used to encode MP4 files; snapshot, inspection, and GLB exchange do not require it. The default CPU renderer is intended for preview; use the optional path tracer for offline rendering.
 
 ```sh
 make
@@ -41,7 +41,7 @@ sh bloodforge stage beauty examples/room/room.bfs.json --camera Wide --time 1.5 
 sh bloodforge stage video examples/room/room.bfs.json --camera Follow --beauty --spp 8 --end 0.5 -o out/follow-beauty.mp4
 ```
 
-Both paths use the same animation and cameras. `--depth` sets path depth; `--exposure` adjusts exposure in stops. `--look path/to/look.json` is an optional render-only sidecar for material overrides, extra rectangular area lights, and world lighting/fog. See `examples/room/beauty-look.json`. Sidecar PNG/JPEG paths are relative to that sidecar; colors are linear RGB. Fog is bounded by a world-axis-aligned box (`min`, `max`, `density` in inverse metres, `color`). The sidecar is intentionally separate from portable GLB; the legacy Blender bridge is not involved in final rendering. Procedural Blender shaders, light power, and volumetric networks are not reproduced by raw GLB import.
+Both paths use the same animation and cameras. `--depth` sets path depth; `--exposure` adjusts exposure in stops. `--look path/to/look.json` is an optional render-only sidecar for material overrides, extra rectangular area lights, and world lighting/fog. See `examples/room/beauty-look.json`. Sidecar PNG/JPEG paths are relative to that sidecar; colors are linear RGB. Fog is bounded by a world-axis-aligned box (`min`, `max`, `density` in inverse metres, `color`). The sidecar is intentionally separate from portable GLB. Procedural Blender shaders, light power, and volumetric networks are not reproduced by raw GLB import.
 
 Use `make denoise-setup` and add `--denoise` to `stage beauty` or `stage video --beauty`. Intel Open Image Denoise runs on the CPU using the linear HDR color buffer before exposure and tone mapping. The feature is optional, requires no GPU or Blender, and is verified for Linux x86-64. It is color-only and per-frame; it can soften very fine detail at low sample counts and does not guarantee temporal stability. It does not remove scene artifacts such as visible emitter geometry.
 
@@ -49,6 +49,6 @@ Use `make denoise-setup` and add `--denoise` to `stage beauty` or `stage video -
 
 GLB supports indexed triangles, normals/UV0, opaque previews with base-color texture, the metal/roughness factors, perspective cameras, point/spot/directional lights, and one TRS animation with LINEAR/STEP interpolation. The renderer previews direct lighting and visibility, not cast shadows, transparency, volumetrics, or global illumination. Blender-specific nodes, rigs, constraints and editor state are not reconstructed. Import reports unsupported optional information and rejects unsupported required extensions, matrix nodes, and sparse accessors. For fixed-aspect cameras, match the Blender shot's aspect when choosing preview dimensions.
 
-`make stage-test` checks this path without Blender. For the reverse handoff from Blender, export as GLB with cameras/lights enabled, animation mode **Scene**, and **Split by Object** disabled. This keeps the shot in one animation instead of creating one clip per object. The optional `tests/check_stage_blender.py` exercises this configuration separately.
+`make stage-test` checks this path without Blender. For the reverse handoff from Blender, export as GLB with cameras/lights enabled, animation mode **Scene**, and **Split by Object** disabled. This keeps the shot in one animation instead of creating one clip per object.
 
-`stage inspect`, `snapshot`, `video`, and `export` can also read GLB. Compatible data can move in either direction without Blender on the BloodForge side. A GLB does not recover original `.bf` primitives, source code, or native Blender node graphs. The old mesh-only native `.blend` adapter remains explicit and optional; it is not a scene interchange fallback.
+`stage inspect`, `snapshot`, `video`, and `export` can also read GLB. Compatible data can move in either direction without Blender on the BloodForge side. A GLB does not recover original `.bf` primitives, source code, or native Blender node graphs.

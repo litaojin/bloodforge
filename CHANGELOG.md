@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Removed the retired `bpy` bridge, the `convert` command, and old Autumn conversion and rendering prototypes. Use Stage for independent `.blend` reads and GLB exchanges. Top-level `.bf` mesh export to OBJ, STL and JSON remains available.
+
 ## 0.4.0 — initial repository baseline
 
 - Blood-authored procedural geometry and a Blender-independent Stage scene/timeline.

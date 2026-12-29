@@ -11,8 +11,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
-BLENDER_FORMATS = {'.blend', '.glb'}
-OUTPUT_FORMATS = BLENDER_FORMATS | {'.obj', '.stl', '.json'}
+OUTPUT_FORMATS = {'.obj', '.stl', '.json'}
 
 
 def evaluate(source, core):
@@ -22,46 +21,6 @@ def evaluate(source, core):
     if result.returncode:
         raise ValueError(result.stderr.strip() or result.stdout.strip() or f'Blood core exited {result.returncode}')
     return json.loads(result.stdout)
-
-
-def blender_io():
-    try:
-        from bridge import blender_io as adapter
-        return adapter
-    except ModuleNotFoundError as exc:
-        if exc.name in ('bpy', 'bridge', 'bridge.blender_io'):
-            raise ValueError('Blender exchange unavailable; run `make blender` first') from exc
-        raise
-    except ImportError as exc:
-        raise ValueError(f'could not load Blender exchange: {exc}') from exc
-
-
-def bridge_call(mode, source, target):
-    result = subprocess.run([sys.executable, str(pathlib.Path(__file__).resolve()),
-                             '_bridge', mode, str(source), str(target)],
-                            capture_output=True, text=True, errors='replace')
-    if result.returncode:
-        raise ValueError(result.stderr.strip() or result.stdout.strip() or
-                         f'Blender backend exited {result.returncode}')
-
-
-def bridge_worker(mode, source, target):
-    try:
-        adapter = blender_io()
-        if mode == 'read':
-            scene = adapter.read_scene(source)
-            with target.open('w', encoding='utf-8') as stream:
-                json.dump(scene, stream, ensure_ascii=False, allow_nan=False)
-        elif mode == 'write':
-            with source.open(encoding='utf-8') as stream:
-                scene = json.load(stream)
-            adapter.write_scene(scene, target)
-        else:
-            raise ValueError('unknown Blender exchange operation')
-    except (ValueError, OSError, RuntimeError, OverflowError, TypeError, AttributeError) as exc:
-        print(f'Blender exchange: {exc}', file=sys.stderr)
-        return 1
-    return 0
 
 
 def number(value):
@@ -124,17 +83,13 @@ def validate(scene):
 
 def read_scene(source, core):
     suffix = source.suffix.lower()
+    if suffix in {'.blend', '.glb'}:
+        raise ValueError(f'use `bloodforge stage inspect` to inspect {suffix} scenes')
+    if suffix != '.bf':
+        raise ValueError(f'unsupported mesh input {suffix!r}; expected .bf')
     if not source.is_file():
         raise ValueError(f'input file does not exist: {source}')
-    if suffix == '.bf':
-        return validate(evaluate(source, core))
-    if suffix in BLENDER_FORMATS:
-        with tempfile.TemporaryDirectory(prefix='bloodforge-read-') as tmp:
-            capture = pathlib.Path(tmp).resolve() / 'scene.json'
-            bridge_call('read', source.resolve(), capture)
-            with capture.open(encoding='utf-8') as stream:
-                return validate(json.load(stream))
-    raise ValueError(f'unsupported input {suffix!r}; expected .bf, .blend or .glb')
+    return validate(evaluate(source, core))
 
 
 def scene_info(scene):
@@ -155,18 +110,17 @@ def scene_info(scene):
 
 def emit(scene, path, force):
     suffix = path.suffix.lower()
+    if suffix == '.blend':
+        raise ValueError('native .blend support is read-only')
+    if suffix == '.glb':
+        raise ValueError('use `bloodforge stage export` with a .bfs.json scene to write GLB')
     if suffix not in OUTPUT_FORMATS:
         raise ValueError(f'unsupported output {suffix!r}; expected ' + ', '.join(sorted(OUTPUT_FORMATS)))
     if not force and os.path.lexists(path):
         raise ValueError(f'{path} already exists; use --force to replace it')
     with tempfile.TemporaryDirectory(prefix='.bloodforge-', dir=path.parent) as tmp:
         stage = pathlib.Path(tmp).resolve() / ('output' + suffix)
-        if suffix in BLENDER_FORMATS:
-            source = stage.parent / 'scene.json'
-            with source.open('w', encoding='utf-8') as stream:
-                json.dump(scene, stream, ensure_ascii=False, allow_nan=False)
-            bridge_call('write', source, stage)
-        elif suffix == '.stl':
+        if suffix == '.stl':
             with stage.open('wb') as stream:
                 write_stl(scene, stream)
         else:
@@ -189,7 +143,7 @@ def main(argv=None):
     parser.add_argument('--version', action='version', version='BloodForge 0.1.0')
     parser.add_argument('--core', type=pathlib.Path, default=ROOT / 'bin' / 'bloodforge-core', help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest='command', required=True)
-    for verb, help_text in [('build', 'evaluate a .bf scene and export a model'), ('convert', 'convert Blender/GLB mesh geometry'), ('inspect', 'report object counts and world-space bounds as JSON')]:
+    for verb, help_text in [('build', 'evaluate a .bf scene and export OBJ, STL or JSON'), ('inspect', 'report .bf object counts and world-space bounds as JSON')]:
         command = commands.add_parser(verb, help=help_text)
         command.add_argument('source', type=pathlib.Path)
         if verb != 'inspect':
@@ -197,11 +151,6 @@ def main(argv=None):
             command.add_argument('--force', action='store_true', help='replace existing output after successful export')
     args = parser.parse_args(argv)
     try:
-        suffix = args.source.suffix.lower()
-        if args.command == 'build' and suffix != '.bf':
-            raise ValueError('build expects a .bf source; use convert for Blender or GLB')
-        if args.command == 'convert' and suffix not in BLENDER_FORMATS:
-            raise ValueError('convert expects a .blend or .glb source; use build for .bf')
         if args.command != 'inspect':
             same_file = args.source.resolve() == args.output.resolve()
             if args.source.exists() and args.output.exists():
@@ -224,6 +173,4 @@ if __name__ == '__main__':
     if len(sys.argv) >= 2 and sys.argv[1] == 'stage':
         from stage.cli import main as stage_main
         sys.exit(stage_main(sys.argv[2:]))
-    if len(sys.argv) == 5 and sys.argv[1] == '_bridge':
-        sys.exit(bridge_worker(sys.argv[2], *map(pathlib.Path, sys.argv[3:])))
     sys.exit(main())
