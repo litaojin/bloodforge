@@ -1,0 +1,60 @@
+# BloodForge 命令行手册
+
+**简体中文** · [English](cli.en.md) · [项目首页](../README.zh-CN.md) · [发布包](https://github.com/litaojin/bloodforge/releases/tag/v0.5.0)
+
+本手册适用于 **v0.5.0 原生可执行文件**。Linux x86-64 和 ARM64 已在 Ubuntu 24.04.4 上验收。从发布页下载符合架构的压缩包，用对应 SHA-256 文件校验后解压。下文的 `bloodforge` 指解出的程序（不在 `PATH` 时，用 `./bloodforge` 或绝对路径），不是源码目录里的同名脚本。
+
+原生命令不需要 Python、Blender 或 Blood；只有 MP4 编码需要 `PATH` 上带 `libx264` 的 FFmpeg。先创建输出目录，不要复用已有的输出文件名。
+
+## 命令速查
+
+| 要做什么 | 命令 | 输出 |
+|---|---|---|
+| 检查场景 | `bloodforge stage inspect INPUT [--time SECONDS]` | JSON 写到标准输出 |
+| 白模或彩色预览 | `bloodforge stage snapshot SCENE.blend --clay -o OUT.png` | PNG；将 `--clay` 换为 `--color` 可选无光照彩色 |
+| 单帧离线路径追踪 | `bloodforge stage beauty SCENE.blend -o OUT.png` | PNG |
+| 白模或彩色相机视频 | `bloodforge stage video ANIMATED.blend --color -o OUT.mp4` | H.264 MP4；也可用 `--clay` |
+| 导出 GLB | `bloodforge stage export PROJECT.bfs.json -o OUT.glb` | GLB |
+| 运行参数化网格脚本 | `bloodforge INPUT.bf` | 网格 JSON 写到标准输出 |
+
+## Blender 场景：检查、单帧与视频
+
+```sh
+bloodforge stage inspect 'Scene.blend' > 'scene.json'
+bloodforge stage snapshot 'Scene.blend' --clay --width 640 -o 'clay.png'
+bloodforge stage snapshot 'Scene.blend' --color --width 640 -o 'color.png'
+bloodforge stage beauty 'Scene.blend' --width 640 --spp 24 --depth 4 -o 'beauty.png'
+bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
+```
+
+- **检查**支持 `.blend`、`.bfs.json`、`.glb`。`.blend` 报告已保存的场景、相机、帧范围与对象清单；不是任意时间点的动画求值。`--time` 用于 `.bfs.json` 或 GLB 的受支持时间采样。
+- **单帧**用保存时的当前帧。`--width W`、`--height H` 可指定尺寸，只填一项时按保存的画幅计算另一项；`--camera NAME` 可选其他已保存的透视相机。`--clay` 用于检查几何与构图，`--color` 显示支持的无光照底色与内嵌贴图。两种模式只选一种。
+- **Beauty** 支持 `--spp N`（每像素采样数）、`--depth N`（路径深度）、`--threads N`（1–64，默认自动）、`--exposure STOPS`。渲染使用 BloodForge 的近似材质和灯光，不保证与 Cycles 一致。`--look`、`--denoise` 和 beauty 视频不属于本原生发布包。
+- **视频**用保存的活动透视相机，不传 `--camera`。默认从场景起始帧渲染到结束帧，按保存的整数帧率输出。`--time SECONDS` 和 `--end SECONDS` 均相对于起始帧；起点必须对齐整帧，结束时间不含该时刻，宽高必须为偶数。只支持静态场景里单台相机直接设置的位置与 XYZ 欧拉旋转整帧关键帧，插值为常量或线性；不支持切镜、贝塞尔、驱动器、NLA 或镜头参数动画。
+
+`.blend` 支持范围是 Blender 5.2 小端 64 位的原始或 Zstandard 文件，只读打开，不需要转 GLB 或提供 `look.json`。不会执行修改器、任意节点图或通用 Blender 动画。
+
+## BloodForge 工程和 GLB
+
+从仓库根目录运行以下例子；`out/` 中请使用未占用的文件名。`.bfs.json` 并非单文件场景，需保留工程引用的资产。
+
+```sh
+mkdir -p out
+bloodforge examples/beacon.bf > out/beacon.json
+bloodforge stage inspect examples/room/room.bfs.json --time 1.5
+bloodforge stage snapshot examples/room/room.bfs.json --clay --camera Wide -o out/room.png
+bloodforge stage video examples/room/room.bfs.json --clay --camera Follow --end 0.5 -o out/follow.mp4
+bloodforge stage export examples/room/room.bfs.json -o out/room.glb
+bloodforge stage inspect out/room.glb --time 1.5
+```
+
+原生 `.bfs.json` 预览用 `--clay` 并指定 `--camera`。发布包支持 GLB 检查和 `.bfs.json` → GLB 导出；GLB 预览等过渡流程见 [Stage 指南](../stage/README.md)。
+
+## 常见问题
+
+- **找不到命令**：检查架构和安装路径，或用解压后的程序绝对路径运行；不要误用源码启动脚本。
+- **不支持选项**：原生渲染示例使用 `--width 640` 这种分开的写法，不用 `--width=640`。预览明确指定 `--clay` 或 `--color`。
+- **MP4 失败**：确认 FFmpeg 有 `libx264`、画面宽高为偶数，并检查相机和帧范围。若提示超出工作量限制，缩短片段或降低分辨率。
+- **排查失败**：检查退出状态和标准错误。不要把已有输出文件当成本次产物。
+
+[BloodForge Agent 技能](../skills/bloodforge/SKILL.md) · [原生能力与限制](../docs/native-migration.md)

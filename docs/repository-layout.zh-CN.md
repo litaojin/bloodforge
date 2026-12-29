@@ -9,6 +9,8 @@
 core/             Blood 几何程序及核心测试
 docs/             仓库级文档
 examples/         示例场景及可复现实验
+pages/            面向用户的命令行手册
+skills/           BloodForge 的 Agent 技能
 stage/            独立场景读写、时间线和渲染
 tests/            命令、文件格式和渲染回归测试
 ```
@@ -57,7 +59,20 @@ tests/            命令、文件格式和渲染回归测试
 | [`docs/repository-layout.zh-CN.md`](repository-layout.zh-CN.md) | 本文：简体中文仓库文件索引和入口说明。 |
 | [`docs/native-migration.md`](native-migration.md) | 双语迁移计划，以及单个原生可执行程序的验收条件。 |
 
-## `core/` — Blood 几何程序
+## `pages/` — 用户手册
+
+| 文件 | 用途 |
+|---|---|
+| [`pages/index.md`](../pages/index.md) | 简体中文命令速查、示例、兼容范围和故障排查。 |
+| [`pages/cli.en.md`](../pages/cli.en.md) | 英文命令行手册。 |
+
+## `skills/` — Agent 技能
+
+| 文件 | 用途 |
+|---|---|
+| [`skills/bloodforge/SKILL.md`](../skills/bloodforge/SKILL.md) | 指导 Agent 校验并安装二进制、选择原生命令并检查输出。 |
+
+## `core/` — Blood 几何可执行模块
 
 | 文件 | 用途 |
 |---|---|

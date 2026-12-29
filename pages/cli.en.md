@@ -1,0 +1,60 @@
+# BloodForge command-line manual
+
+**English** · [简体中文](index.md) · [Project home](../README.md) · [Release downloads](https://github.com/litaojin/bloodforge/releases/tag/v0.5.0)
+
+This manual covers the **v0.5.0 native executable**. Linux x86-64 and ARM64 were verified on Ubuntu 24.04.4. Download the matching release archive and verify it against the corresponding SHA-256 file before extraction. `bloodforge` below means the unpacked executable (`./bloodforge` or its absolute path if needed), not the identically named source-tree script.
+
+Native commands need no Python, Blender, or Blood compiler. Only MP4 needs FFmpeg with `libx264` on `PATH`. Create output directories first and choose unused output paths.
+
+## Command reference
+
+| Task | Command | Result |
+|---|---|---|
+| Inspect a scene | `bloodforge stage inspect INPUT [--time SECONDS]` | JSON on stdout |
+| Render a clay or color preview | `bloodforge stage snapshot SCENE.blend --clay -o OUT.png` | PNG; use `--color` for unlit color |
+| Path-trace a still | `bloodforge stage beauty SCENE.blend -o OUT.png` | PNG |
+| Preview camera motion | `bloodforge stage video ANIMATED.blend --color -o OUT.mp4` | H.264 MP4; `--clay` is also available |
+| Export GLB | `bloodforge stage export PROJECT.bfs.json -o OUT.glb` | GLB |
+| Run a parametric mesh script | `bloodforge INPUT.bf` | Mesh JSON on stdout |
+
+## Blender scenes: inspection, stills, and video
+
+```sh
+bloodforge stage inspect 'Scene.blend' > 'scene.json'
+bloodforge stage snapshot 'Scene.blend' --clay --width 640 -o 'clay.png'
+bloodforge stage snapshot 'Scene.blend' --color --width 640 -o 'color.png'
+bloodforge stage beauty 'Scene.blend' --width 640 --spp 24 --depth 4 -o 'beauty.png'
+bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
+```
+
+- **Inspect** supports `.blend`, `.bfs.json`, and `.glb`. Blender inspection reports the saved scene, camera, frame range, and object inventory, not evaluated animation. Use `--time` to sample supported `.bfs.json` or GLB timelines.
+- **Stills** use the saved current frame. Set `--width W` or `--height H` to derive the other dimension from the saved aspect ratio, or provide both. Use `--camera NAME` to select another saved perspective camera. For a snapshot, choose exactly one of `--clay` (geometry and framing) or `--color` (supported unlit colors and packed textures).
+- **Beauty** accepts `--spp N` (samples per pixel), `--depth N` (path depth), `--threads N` (1–64, automatic by default), and `--exposure STOPS`. It approximates Blender materials and lighting; it is not Cycles. `--look`, `--denoise`, and beauty video are not part of this native package.
+- **Video** uses the saved active perspective camera; omit `--camera`. The default span is the whole saved timeline at the saved integer FPS. `--time SECONDS` and `--end SECONDS` are relative to the starting frame. Start must align to a frame, the end is exclusive, and both dimensions must be even. In static scenes, the single camera can have direct whole-frame location and XYZ Euler keys with Constant or Linear interpolation. Camera cuts, Bézier, drivers, NLA, and animated optics are unsupported.
+
+Native `.blend` input is read-only and supports little-endian 64-bit Blender 5.2 files, raw or Zstandard-compressed, with no GLB conversion or `look.json`. It does not evaluate Blender modifiers, arbitrary shader graphs, or general animation.
+
+## BloodForge projects and GLB
+
+Run these examples from the repository root with unused paths under `out/`. Keep the `.bfs.json` project and its referenced assets together.
+
+```sh
+mkdir -p out
+bloodforge examples/beacon.bf > out/beacon.json
+bloodforge stage inspect examples/room/room.bfs.json --time 1.5
+bloodforge stage snapshot examples/room/room.bfs.json --clay --camera Wide -o out/room.png
+bloodforge stage video examples/room/room.bfs.json --clay --camera Follow --end 0.5 -o out/follow.mp4
+bloodforge stage export examples/room/room.bfs.json -o out/room.glb
+bloodforge stage inspect out/room.glb --time 1.5
+```
+
+Native `.bfs.json` previews use `--clay` and require `--camera`. The package supports GLB inspection and `.bfs.json` → GLB export. For transitional workflows such as GLB previews, see the [Stage guide](../stage/README.md).
+
+## Troubleshooting
+
+- **Command not found:** check the architecture and install path, or run the unpacked binary by absolute path. Do not substitute the source-tree launcher.
+- **Unsupported option:** use split values such as `--width 640` for native renders, not `--width=640`. Select `--clay` or `--color` explicitly for previews.
+- **MP4 failure:** check for FFmpeg with `libx264`, even dimensions, and a supported camera and time span. If the clip exceeds the work limit, shorten it or reduce its resolution.
+- **Diagnosing errors:** check the exit status and stderr. Do not mistake an existing output file for a new result.
+
+[BloodForge agent skill](../skills/bloodforge/SKILL.md) · [Native support and limits](../docs/native-migration.md)

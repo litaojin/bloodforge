@@ -9,6 +9,8 @@ This guide explains every version-controlled file in BloodForge. It covers sourc
 core/             Blood geometry executable and core tests
 docs/             Repository-wide documentation
 examples/         Sample scenes and reproducible experiments
+pages/            User command-line manuals
+skills/           Agent skills for using BloodForge
 stage/            Independent scene I/O, timeline, and rendering
 tests/            CLI, format, and renderer regression tests
 ```
@@ -56,6 +58,19 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`docs/repository-layout.md`](repository-layout.md) | This file map and entry-point guide. |
 | [`docs/repository-layout.zh-CN.md`](repository-layout.zh-CN.md) | Simplified Chinese version of the file map and entry-point guide. |
 | [`docs/native-migration.md`](native-migration.md) | Bilingual migration order and acceptance gates for the single native executable. |
+
+## `pages/` — User manuals
+
+| File | Purpose |
+|---|---|
+| [`pages/index.md`](../pages/index.md) | Simplified Chinese CLI reference, examples, compatibility, and troubleshooting. |
+| [`pages/cli.en.md`](../pages/cli.en.md) | English version of the CLI manual. |
+
+## `skills/` — Agent instructions
+
+| File | Purpose |
+|---|---|
+| [`skills/bloodforge/SKILL.md`](../skills/bloodforge/SKILL.md) | Guides agents through verified binary installation, native command selection, and output checks. |
 
 ## `core/` — Blood geometry executable
 

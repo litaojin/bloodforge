@@ -6,7 +6,12 @@ Freeze the current native features: read-only Blender 5.2 scene inspection, clay
 
 冻结当前原生功能：只读检查 Blender 5.2 场景、白模和彩色 PNG、单帧 beauty，以及单相机白模和彩色 MP4。交付一个 Linux x86-64 可执行文件和校验值；只有 MP4 依赖带 `libx264` 的 FFmpeg。验收使用 Ubuntu 24.04 上从压缩包解出的程序，不安装 Python、Blender 或 Blood。本地开发继续用环境当前的 `blood`，不锁版、不自动升级。
 
-## Next — Native camera cuts / 下一步：原生多镜头切换
+## Next release gate — Linux x86-64 and arm64 / 下一版发布门槛
+
+- Keep the verified Linux x86-64 build and add Linux arm64. Build from the same tagged source and verify the checksum and unpacked executable on the native architecture before publishing. Defer Windows and macOS.
+- 保留已验收的 Linux x86-64，补齐 Linux ARM64。在相同标签源码基础上构建，校验压缩包，并在对应架构上实际运行解包后的程序，通过后才发布。Windows 和 macOS 暂缓。
+
+## Next feature — Native camera cuts / 下一项功能：原生多镜头切换
 
 - Read Blender timeline markers that bind cameras. Switch on the marker frame without blending. Retain the current static-scene and perspective-camera constraints; accept fixed cameras and supported whole-frame Constant/Linear location and XYZ Euler keys.
 - Compare a fixed → moving → fixed three-shot Blender fixture at the frame before, on, and after each cut. Verify both MP4 modes, unchanged input, and unchanged single-camera output. Reject unsupported camera targets explicitly.
