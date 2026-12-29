@@ -36,12 +36,12 @@ bin/bloodforge stage video examples/room/room.bfs.json --camera Follow --clay -o
 # For a saved Blender 5.2 scene:
 bin/bloodforge stage inspect /path/to/Scene.blend
 bin/bloodforge stage snapshot /path/to/Scene.blend --clay --width 800 -o out/scene.png
-bin/bloodforge stage beauty /path/to/Scene.blend --width 640 --height 360 --spp 32 --depth 4 --threads 8 -o out/beauty.png
+./bloodforge stage beauty /path/to/Scene.blend --width 640 --height 360 --spp 32 --depth 4 --threads 8 -o out/beauty.png
 ```
 
-Native `beauty` uses an in-process CPU path tracer. It supports saved perspective cameras, base meshes, basic Principled materials, packed sRGB PNG/JPEG base-color textures, and point, sun and area lights. It reports unsupported inputs and approximations on stderr. It does not evaluate animation, modifiers, procedural shaders, volumes or refraction, and it does not match Cycles. The repository shell launcher retains the transitional `beauty` route, including its `--look` and `--denoise` options; call `bin/bloodforge` explicitly for the native route.
+The native beauty renderer is an in-process CPU path tracer. It supports saved perspective cameras, basic mesh geometry, basic Principled materials, packed sRGB PNG/JPEG base-color textures, and point, sun and area lights. It reports unsupported inputs and approximations on stderr. It does not evaluate animation, modifiers, arbitrary procedural shaders, volumes or refraction, and it does not match Cycles. The source launcher defaults to native for `stage beauty FILE.blend` with native options and no time or zero time. The native route prints the output path and refuses to overwrite an existing PNG. `--look`, `--denoise`, recognized legacy formats, and positive sample times still use the transition path; that time route does not imply native animation support. Native argument, read, render and write failures do not trigger a Python retry.
 
-原生 `beauty` 使用进程内 CPU 路径追踪器，支持保存的透视摄影机、基础网格、基础 Principled 材质、内嵌 sRGB PNG/JPEG 底色贴图，以及点光、太阳光和面光。不支持的输入与近似处理会输出到 stderr；不求值动画、修改器、程序化着色器、体积或折射，不等同于 Cycles。仓库 Shell 启动器仍保留含 `--look` 与 `--denoise` 的过渡版 `beauty`；使用原生路线请直接调用 `bin/bloodforge`。
+原生 `beauty` 使用进程内 CPU 路径追踪器，支持保存的透视摄影机、基础网格、基础 Principled 材质、内嵌 sRGB PNG/JPEG 底色贴图，以及点光、太阳光和面光。不支持的输入与近似处理会输出到 stderr；不求值动画、修改器、任意程序化着色器、体积或折射，不等同于 Cycles。仓库启动器的 `stage beauty FILE.blend` 在只用原生选项且省略 `--time` 或时间为零时默认走原生路径；成功时输出文件路径，不覆盖已有 PNG。`--look`、`--denoise`、可识别的旧格式及正数采样时间仍走过渡路径，不代表原生支持动画。原生参数、读取、渲染及写入错误均不回退到 Python。
 
 `--threads N` selects 1–64 total CPU workers. On Linux, omission uses the process's CPU affinity where available; macOS uses the online CPU count and has not been exercised. Other platforms render serially. Set an explicit count when CPU quotas are lower than CPU affinity. Changing the worker count does not change sample order within each pixel; the Linux Autumn benchmark produced byte-identical PNGs at one and eight workers.
 

@@ -163,11 +163,10 @@ priv fn blend_snapshot_camera(data: [u8], ctx: BlendContext, object: BlendObject
     PreviewCamera { index, near, far, half_x, half_y, shift_x: 2.0*half*sx, shift_y: 2.0*half*sy }
 }
 
-priv fn render_blend_mode(path: str, options: PreviewOptions, handle: u64, tuning: BeautyTuning) needs { std.sys.Fs, std.sys.Stdio, BeautyCpu }
-    fails { StageError, std.sys.IoError } {
+priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuning: BeautyTuning)
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError } {
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
-    let data = blend_read(path)?
     let ctx = blend_context(data)?
     let g = blend_record(ctx.dna, ctx.blocks.rows[ctx.blocks.globals], "FileGlobal")?
     let scene_block = blend_id(data, ctx, blend_pointer(data, ctx.dna, g, "curscene")?, BLEND_SC, "active scene")?

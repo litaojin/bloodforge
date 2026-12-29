@@ -14,9 +14,9 @@ _ANIMATION_WARNING = ('Animation data (including FCurves, drivers and NLA) is no
                       'imported transforms are the saved authored values.')
 
 
-def open_blend(path):
+def open_blend(path, *, legacy_only=False):
     from .blend_binary import open_blend as open_binary
-    return open_binary(path)
+    return open_binary(path, legacy_only=legacy_only)
 
 
 def read_look(blend, active_scene, path, notes):
@@ -357,10 +357,10 @@ def _object_features(obj, warn):
         warn('rigid_bodies', 'Physics simulations are not evaluated.')
 
 
-def read_blend(path: Path) -> dict:
+def read_blend(path: Path, *, legacy_only=False) -> dict:
     """Import the active scene and report features not evaluated by this reader."""
     path = Path(path)
-    with open_blend(path) as blend:
+    with open_blend(path, legacy_only=legacy_only) as blend:
         globals_ = blend.code_index.get(b'GLOB', [])
         glob = globals_[0] if globals_ else None
         scenes = blend.code_index.get(b'SC', [])

@@ -23,6 +23,58 @@ native_clay_preview() {
     [ "$clay" = yes ]
 }
 
+native_beauty_options() {
+    shift 3
+    seen=' '
+    native_options=yes
+    beauty_threads=no
+    beauty_time=''
+    while [ "$#" -gt 0 ]; do
+        attached=yes
+        case "$1" in
+            --*=*) flag=${1%%=*} ;;
+            -o?*) flag=--output ;;
+            *) flag=$1; attached=no ;;
+        esac
+        [ "$flag" != -o ] || flag=--output
+        case "$flag" in
+            --camera|--width|--height|--time|--spp|--depth|--exposure|--output)
+                # argparse uses the last occurrence of a repeated option.
+                case "$seen" in *" $flag "*) native_options=no ;; esac
+                seen="$seen$flag "
+                ;;
+            --threads) beauty_threads=yes ;;  # Native-only; let the core validate duplicates.
+            *) native_options=no; shift; continue ;; # Keep scanning for native-only options.
+        esac
+        if [ "$flag" = --time ]; then
+            if [ "$attached" = yes ]; then beauty_time=${1#*=}; else beauty_time=${2:-}; fi
+        fi
+        shift
+        if [ "$attached" = no ] && [ "$#" -gt 0 ]; then shift; fi
+    done
+    [ "$native_options" = yes ] || [ "$beauty_threads" = yes ]
+}
+
+# Ordinary decimal tokens are classified by the core. Ask Python only about
+# spellings that can involve its whitespace, Unicode digits or digit separators.
+python_positive_time() (
+    LC_ALL=C
+    case "$1" in
+        *[![:print:]]*|*[_\ ]*)
+            [ -x "$root/.native-venv/bin/python" ] || return 1
+            "$root/.native-venv/bin/python" -E -c '
+import math, sys
+try:
+    time = float(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+sys.exit(not (math.isfinite(time) and time > 0))
+' "$1"
+            ;;
+        *) return 1 ;;
+    esac
+)
+
 if [ "${1:-}" = stage ]; then
     native_stage=no
     blend_compat=no
@@ -43,9 +95,20 @@ if [ "${1:-}" = stage ]; then
         snapshot:*.[bB][lL][eE][nN][dD])
             if native_clay_preview "$@"; then native_stage=yes; blend_compat=yes; fi
             ;;
+        beauty:*.[bB][lL][eE][nN][dD])
+            if native_beauty_options "$@"; then
+                native_stage=yes
+                # --threads has no legacy equivalent; keep all validation in the core.
+                [ "$beauty_threads" = yes ] || blend_compat=yes
+            fi
+            ;;
     esac
     if [ "$native_stage" = yes ]; then
         if [ ! -x "$root/bin/bloodforge" ]; then
+            if [ "$2" = beauty ] && [ "$blend_compat" = yes ] && [ -x "$root/.native-venv/bin/python" ]; then
+                # Classify inside the independent reader, reusing its decompressed stream.
+                BLOODFORGE_LEGACY_BEAUTY_ONLY=1 exec "$root/.native-venv/bin/python" -E "$root/bloodforge.py" "$@"
+            fi
             printf '%s\n' 'bloodforge is not built; run make' >&2
             exit 1
         fi
@@ -53,9 +116,11 @@ if [ "${1:-}" = stage ]; then
             exec "$root/bin/bloodforge" "$@"
         fi
         # The core requests legacy dispatch only for unsupported Blend formats or time.
-        status=0
-        BLOODFORGE_LAUNCHER_BLEND_COMPAT=1 "$root/bin/bloodforge" "$@" || status=$?
-        [ "$status" -eq 78 ] || exit "$status"
+        if [ "$2" != beauty ] || [ -z "$beauty_time" ] || ! python_positive_time "$beauty_time"; then
+            status=0
+            BLOODFORGE_LAUNCHER_BLEND_COMPAT=1 "$root/bin/bloodforge" "$@" || status=$?
+            [ "$status" -eq 78 ] || exit "$status"
+        fi
     fi
     for arg do
         case "$arg" in

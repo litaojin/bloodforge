@@ -15,7 +15,7 @@ from stage.scene import load_project, world_matrices
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def input_scene(path, core):
+def input_scene(path, core, *, legacy_blend_only=False):
     if path.suffix.lower() == '.blend':
         # Check compression/header before attempting SDNA access.
         with path.open('rb') as stream:
@@ -23,7 +23,7 @@ def input_scene(path, core):
         if magic != b'BLENDER' and not magic.startswith((b'\x28\xb5\x2f\xfd', b'\x1f\x8b')):
             raise ValueError('invalid Blender file header')
         from stage.blend_scene import read_blend
-        return read_blend(path)
+        return read_blend(path, legacy_only=legacy_blend_only)
     if path.suffix.lower() == '.glb':
         from stage.glb import read_glb
         return read_glb(path)
@@ -137,7 +137,10 @@ def main(argv=None):
             raise ValueError('--denoise requires --beauty for video')
         if args.verb == 'export' and (args.source.suffix.lower() == '.blend' or args.output.suffix.lower() == '.blend'):
             raise ValueError('native .blend support is read-only: inspect or render; native export is not implemented')
-        scene = input_scene(args.source, args.core)
+        legacy_blend_only = (args.verb == 'beauty' and
+                             os.environ.get('BLOODFORGE_LEGACY_BEAUTY_ONLY') == '1' and
+                             not (math.isfinite(args.time) and args.time > 0))
+        scene = input_scene(args.source, args.core, legacy_blend_only=legacy_blend_only)
         world = scene.get('world')
         native = scene.get('blend_report')
         if getattr(args, 'look', None) is not None:

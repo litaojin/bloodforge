@@ -162,6 +162,7 @@ tests/            命令、文件格式和渲染回归测试
 | [`tests/test_stage_cli.py`](../tests/test_stage_cli.py) | 测试独立 Stage 启动入口、场景检查和缺少机位时的报错。 |
 | [`tests/test_stage_blood_inspect.py`](../tests/test_stage_blood_inspect.py) | 对比原生 Stage 检查与 Python 参考实现，并验证 PATH 不含 Python 时的启动行为。 |
 | [`tests/test_stage_blood_glb.py`](../tests/test_stage_blood_glb.py) | 验证 Blood 与 Python 双向 GLB 互操作，以及无虚拟环境的启动路由。 |
+| [`tests/test_stage_blood_beauty.py`](../tests/test_stage_blood_beauty.py) | 验证 `beauty` 默认原生分派，以及仍由 Python 提供的选项。 |
 | [`tests/test_stage_blood_preview.py`](../tests/test_stage_blood_preview.py) | 验证无 Python 环境的启动器能将房间工程预览为 PNG 和 MP4。 |
 | [`tests/test_stage_scene.py`](../tests/test_stage_scene.py) | 检查 `.bfs.json` 加载、关键帧插值、场景层级和摄影机朝向。 |
 | [`tests/test_stage_native_cli.py`](../tests/test_stage_native_cli.py) | 检查原生 `.blend` 的命令行错误提示，以及只读边界。 |

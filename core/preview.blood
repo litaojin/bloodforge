@@ -137,14 +137,16 @@ priv fn png_chunk(mut file: std.bytes.Bytes, kind: str, data: [u8]) {
     file.push_u32_be(checksum)
 }
 
-priv fn render_preview(path: str, options: PreviewOptions, video: bool, blend: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu }
+priv fn render_preview(path: str, options: PreviewOptions, video: bool, blend: bool, compatibility: bool) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if blend {
+        let .Some(data) = blend_read_compatible(path, compatibility)? else { return false }
+        render_blend_mode(data, options, 0, BeautyTuning {})?
+        return true
+    }
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
-    if blend {
-        render_blend_mode(path, options, 0, BeautyTuning {})?
-        return
-    }
     let source = std.sys.Fs.read_text(path)?
     let parsed = std.json.Doc.parse(source)?
     let doc = parsed.root()
@@ -159,32 +161,7 @@ priv fn render_preview(path: str, options: PreviewOptions, video: bool, blend: b
         let frame = preview_frame(doc, project, camera, options.width, options.height, options.time)?
         publish_bytes(output, preview_png(frame))?
     }
-}
-
-priv const PREVIEW_USE_LEGACY: u8 = 78
-
-priv fn preview_header_digits(data: [u8], from_at: u64, until: u64) -> bool {
-    if data.len() < until { return false }
-    for i in from_at..until {
-        if data[i] < 48 || data[i] > 57 { return false }
-    }
     true
-}
-
-priv fn preview_legacy_blend_header(data: [u8]) -> bool {
-    if blend_tag(data, 0, BLEND_HEADER) { return false }
-    if blend_tag(data, 0, "BLENDER17-01v") { return preview_header_digits(data, 13, 17) }
-    if data.len() < 12 || !blend_tag(data, 0, "BLENDER") { return false }
-    (data[7] == 45 || data[7] == 95) && (data[8] == 86 || data[8] == 118) && preview_header_digits(data, 9, 12)
-}
-
-priv fn preview_legacy_blend_prefix(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
-    defer std.sys.Fs.close_quiet(move fd)
-    let info = std.sys.Fs.stat_fd(fd)?
-    if info.kind != .File || info.len < 3 { return false }
-    let prefix = std.sys.Fs.read_exact_at(fd, 0, std.num.min(info.len, 17))?
-    (prefix[0] == 31 && prefix[1] == 139 && prefix[2] == 8) || preview_legacy_blend_header(prefix)
 }
 
 priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, BeautyCpu } {
@@ -215,22 +192,15 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, st
             return 2
         }
     }
-    let compatibility = blend && (std.sys.Env.var("BLOODFORGE_LAUNCHER_BLEND_COMPAT") ?? "") == "1"
+    let compatibility = blend && launcher_blend_compat()
     if blend && requested.time != 0.0 {
-        if compatibility { return PREVIEW_USE_LEGACY }
+        if compatibility { return BLEND_USE_LEGACY }
         std.sys.Stdio.eprintln("bloodforge stage: native .blend snapshot accepts only --time 0 (saved frame)")
         return 2
     }
     let output = requested.output
-    if compatibility && (preview_legacy_blend_prefix(path) ?? false) { return PREVIEW_USE_LEGACY }
-    render_preview(path, requested, video, blend) catch {
+    let rendered = render_preview(path, requested, video, blend, compatibility) catch {
         StageError { reason } => {
-            // Only a recognized legacy header inside a readable compressed file may
-            // request fallback. Keep render, parse, I/O and Zstd failures terminal.
-            if compatibility && reason == "unsupported .blend header; expected little-endian 64-bit Blender 5.2 ($BLEND_HEADER)" {
-                let data = blend_read(path) ?? []
-                if preview_legacy_blend_header(data) { return PREVIEW_USE_LEGACY }
-            }
             std.sys.Stdio.eprintln("bloodforge stage: $reason")
             return 1
         }
@@ -247,6 +217,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, st
             return 1
         }
     }
+    if !rendered { return BLEND_USE_LEGACY }
     std.sys.Stdio.write_out("$output\n") catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("bloodforge stage: unable to write stdout")

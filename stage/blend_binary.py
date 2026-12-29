@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 _MAX_STAGED_BYTES = 8 * 1024**3
 _MAX_ZSTD_WINDOW_BYTES = 128 * 1024**2
 _CHUNK = 1024**2
+_NATIVE_HEADER = b'BLENDER17-01v0502'
 
 
 def _check_blocks(stream, path):
@@ -40,7 +41,7 @@ def _check_blocks(stream, path):
 
 
 @contextmanager
-def open_blend(path: Path):
+def open_blend(path: Path, *, legacy_only=False):
     """Yield a read-only BAT BlendFile; compressed inputs stage to bounded disk."""
     from blender_asset_tracer.blendfile import BlendFile, exceptions, magic_compression
 
@@ -72,6 +73,12 @@ def open_blend(path: Path):
             stream = stack.enter_context(raw_path.open("rb"))
         else:
             raise ValueError(f"{path}: not a recognized Blender file")
+        if legacy_only and compression != compression_types.GZIP:
+            # Mirror the core's supported header on the same stream we'll import.
+            if stream.read(len(_NATIVE_HEADER)) == _NATIVE_HEADER:
+                raise ValueError('bloodforge is not built; run make')
+            stream.seek(0)
+
         class _ReadOnlyBlend(BlendFile):
             def _open_file(self, path, mode):
                 self.is_compressed = compression != compression_types.NONE

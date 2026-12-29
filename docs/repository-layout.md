@@ -162,6 +162,7 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`tests/test_stage_cli.py`](../tests/test_stage_cli.py) | Tests the independent Stage launcher, scene inspection, and missing-camera errors. |
 | [`tests/test_stage_blood_inspect.py`](../tests/test_stage_blood_inspect.py) | Compares native Stage inspection with the Python reference and checks the launcher with no Python on PATH. |
 | [`tests/test_stage_blood_glb.py`](../tests/test_stage_blood_glb.py) | Tests two-way native/Python GLB interoperability and launcher routing without a virtual environment. |
+| [`tests/test_stage_blood_beauty.py`](../tests/test_stage_blood_beauty.py) | Tests default native beauty routing and retained Python options. |
 | [`tests/test_stage_blood_preview.py`](../tests/test_stage_blood_preview.py) | Exercises authored-room PNG and MP4 preview through a launcher without Python. |
 | [`tests/test_stage_scene.py`](../tests/test_stage_scene.py) | Checks `.bfs.json` loading, interpolation, hierarchy, and camera orientation. |
 | [`tests/test_stage_native_cli.py`](../tests/test_stage_native_cli.py) | Checks direct `.blend` CLI errors and the read-only boundary. |
