@@ -36,4 +36,13 @@ bin/bloodforge stage video examples/room/room.bfs.json --camera Follow --clay -o
 # For a saved Blender 5.2 scene:
 bin/bloodforge stage inspect /path/to/Scene.blend
 bin/bloodforge stage snapshot /path/to/Scene.blend --clay --width 800 -o out/scene.png
+bin/bloodforge stage beauty /path/to/Scene.blend --width 640 --height 360 --spp 32 --depth 4 --threads 8 -o out/beauty.png
 ```
+
+Native `beauty` uses an in-process CPU path tracer. It supports saved perspective cameras, base meshes, basic Principled materials, packed sRGB PNG/JPEG base-color textures, and point, sun and area lights. It reports unsupported inputs and approximations on stderr. It does not evaluate animation, modifiers, procedural shaders, volumes or refraction, and it does not match Cycles. The repository shell launcher retains the transitional `beauty` route, including its `--look` and `--denoise` options; call `bin/bloodforge` explicitly for the native route.
+
+原生 `beauty` 使用进程内 CPU 路径追踪器，支持保存的透视摄影机、基础网格、基础 Principled 材质、内嵌 sRGB PNG/JPEG 底色贴图，以及点光、太阳光和面光。不支持的输入与近似处理会输出到 stderr；不求值动画、修改器、程序化着色器、体积或折射，不等同于 Cycles。仓库 Shell 启动器仍保留含 `--look` 与 `--denoise` 的过渡版 `beauty`；使用原生路线请直接调用 `bin/bloodforge`。
+
+`--threads N` selects 1–64 total CPU workers. On Linux, omission uses the process's CPU affinity where available; macOS uses the online CPU count and has not been exercised. Other platforms render serially. Set an explicit count when CPU quotas are lower than CPU affinity. Changing the worker count does not change sample order within each pixel; the Linux Autumn benchmark produced byte-identical PNGs at one and eight workers.
+
+`--threads N` 可指定 1–64 个 CPU 工作线程。Linux 默认优先使用进程的 CPU 亲和性；macOS 使用在线 CPU 数量，尚未实测。其他平台串行渲染。CPU 配额低于亲和性允许的核心数时，建议显式指定线程数。线程数不改变单个像素的采样顺序；Linux 秋林实测中，单线程与八线程的 PNG 逐字节一致。

@@ -1,0 +1,238 @@
+namespace bloodforge
+
+priv fn beauty_node(data: [u8], ctx: BlendContext, node: BlendBlock, kind: str) -> bool fails { StageError } {
+    let row = blend_record(ctx.dna, node, "bNode")?
+    (blend_integer(data, ctx.dna, row, "flag")? & 512) == 0 && blend_chars(data, ctx.dna, row, "idname", kind)?
+}
+
+priv fn beauty_output_socket(data: [u8], ctx: BlendContext, graph: BlendGraph, edge: BlendRecord, name: str)
+    -> bool fails { StageError } {
+    let .Some(port) = blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, edge, "fromsock")?) else { return false }
+    blend_chars(data, ctx.dna, blend_record(ctx.dna, port, "bNodeSocket")?, "identifier", name)?
+}
+
+priv fn beauty_socket(data: [u8], ctx: BlendContext, graph: BlendGraph, ports: Vec<BlendLink>, name: str)
+    -> Option<BlendBlock> fails { StageError } {
+    for item in ports {
+        let b = blend_owned_required(ctx, graph.material, item.address, "shader input socket")?
+        let r = blend_record(ctx.dna, b, "bNodeSocket")?
+        if blend_chars(data, ctx.dna, r, "identifier", name)? {
+            return blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, r, "default_value")?)
+        }
+    }
+    .None
+}
+
+priv fn beauty_ports(data: [u8], ctx: BlendContext, graph: BlendGraph, node: BlendBlock) -> Vec<BlendLink> fails { StageError } {
+    let row = blend_record(ctx.dna, node, "bNode")?
+    blend_links(data, ctx, blend_list(data, ctx.dna, row, "inputs")?, graph.material.index, "bNodeSocket", "", false)?
+}
+
+priv fn beauty_scalar(data: [u8], ctx: BlendContext, graph: BlendGraph, ports: Vec<BlendLink>, name: str, fallback: f64)
+    -> f64 fails { StageError } {
+    let .Some(b) = beauty_socket(data, ctx, graph, ports, name)? else { return fallback }
+    blend_float(data, ctx.dna, blend_record(ctx.dna, b, "bNodeSocketValueFloat")?, "value")?
+}
+
+priv fn beauty_color(data: [u8], ctx: BlendContext, graph: BlendGraph, ports: Vec<BlendLink>, name: str, fallback: [f64; 3])
+    -> [f64; 3] fails { StageError } {
+    let .Some(b) = beauty_socket(data, ctx, graph, ports, name)? else { return fallback }
+    let rgba = blend_float_array(data, ctx.dna, blend_record(ctx.dna, b, "bNodeSocketValueRGBA")?, "value", 4)?
+    [rgba[0],rgba[1],rgba[2]]
+}
+
+priv fn beauty_packed_image(data: [u8], ctx: BlendContext, addr: u64, handle: u64) -> u32 needs { BeautyCpu } fails { StageError } {
+    if addr == 0 { return 0 }
+    let b = blend_id(data, ctx, addr, BLEND_IM, "image")?
+    if b.code == BLEND_LINK_PLACEHOLDER { return 0 }
+    let row = blend_record(ctx.dna, b, "Image")?
+    if blend_integer(data, ctx.dna, row, "source")? != 1 { return 0 }
+    let cs = blend_embedded(ctx.dna, row, "colorspace_settings", "ColorManagedColorspaceSettings")?
+    if !blend_chars(data, ctx.dna, cs, "name", "sRGB")? && !blend_chars(data, ctx.dna, cs, "name", "")? { return 0 }
+    let list = blend_list(data, ctx.dna, row, "packedfiles")?
+    let packed = blend_pointer(data, ctx.dna, row, "packedfile")?
+    if list.first != 0 {
+        if list.first != list.last { return 0 }
+        let p = blend_owned_required(ctx, b, list.first, "packed image entry")?
+        let link = blend_record(ctx.dna, p, "ImagePackedFile")?
+        if blend_pointer(data, ctx.dna, link, "next")? != 0 { return 0 }
+        packed = blend_pointer(data, ctx.dna, link, "packedfile")?
+    }
+    let .Some(p) = blend_owned(ctx, b, packed) else { return 0 }
+    let file = blend_record(ctx.dna, p, "PackedFile")?
+    let n = blend_integer(data, ctx.dna, file, "size")?
+    if n <= 0 || n > 33554432 { return 0 }
+    let raw = blend_owned_required(ctx, b, blend_pointer(data, ctx.dna, file, "data")?, "packed image bytes")?
+    if n.to_u64() > raw.len { return 0 }
+    BeautyCpu.texture(handle, data[raw.at..(raw.at+n.to_u64())])
+}
+
+priv fn beauty_texture(data: [u8], ctx: BlendContext, graph: BlendGraph, principled: BlendBlock, mut scene: BlendBeauty)
+    -> u32 needs { BeautyCpu } fails { StageError } {
+    let .Some(edge) = blend_graph_edge(data, ctx, graph, principled.address, "Base Color")? else { return 0 }
+    let .Some(node) = blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, edge, "fromnode")?) else { return 0 }
+    if !beauty_node(data, ctx, node, "ShaderNodeTexImage")? || !beauty_output_socket(data, ctx, graph, edge, "Color")? { return 0 }
+    let row = blend_record(ctx.dna, node, "bNode")?
+    let .Some(b) = blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, row, "storage")?) else { scene.failed_textures += 1; return 0 }
+    let storage = blend_record(ctx.dna, b, "NodeTexImage")?
+    if blend_integer(data, ctx.dna, storage, "projection")? != 0 || blend_integer(data, ctx.dna, storage, "interpolation")? != 0 ||
+       blend_integer(data, ctx.dna, storage, "extension")? != 0 { scene.failed_textures += 1; return 0 }
+    if blend_graph_edge(data, ctx, graph, node.address, "Vector")? is .Some(vector_edge) {
+        let .Some(vec) = blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, vector_edge, "fromnode")?) else {
+            scene.failed_textures += 1
+            return 0
+        }
+        if !beauty_node(data, ctx, vec, "ShaderNodeTexCoord")? || !beauty_output_socket(data, ctx, graph, vector_edge, "UV")? {
+            scene.failed_textures += 1
+            return 0
+        }
+    }
+    let addr = blend_pointer(data, ctx.dna, row, "id")?
+    let tex = if scene.images.lookup(addr) is .Some(t) { t } else {
+        let loaded = beauty_packed_image(data, ctx, addr, scene.handle)?
+        scene.images.insert(addr, loaded)
+        loaded
+    }
+    if tex == 0 { scene.failed_textures += 1 }
+    tex
+}
+
+priv fn beauty_register(scene: BlendBeauty, base: [f64; 3], emission: [f64; 3], rough: f64, metal: f64, tex: u32)
+    -> u32 needs { BeautyCpu } fails { StageError } {
+    let a = [std.num.clamp(base[0],0.0,1.0),std.num.clamp(base[1],0.0,1.0),std.num.clamp(base[2],0.0,1.0),
+             std.num.clamp(emission[0],0.0,1e6),std.num.clamp(emission[1],0.0,1e6),std.num.clamp(emission[2],0.0,1e6),
+             std.num.clamp(rough,0.0,1.0),std.num.clamp(metal,0.0,1.0)]
+    let id = BeautyCpu.material(scene.handle, a, tex)
+    if id == 0 { fail StageError { reason: "native beauty exceeded its material limit" } }
+    id
+}
+
+priv fn beauty_material(data: [u8], ctx: BlendContext, addr: u64, mut scene: BlendBeauty)
+    -> BeautyMaterial needs { BeautyCpu } fails { StageError } {
+    if scene.materials.lookup(addr) is .Some(entry) { return entry }
+    let entry = beauty_material_read(data, ctx, addr, mut scene)?
+    scene.materials.insert(addr, entry)
+    entry
+}
+
+priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene: BlendBeauty)
+    -> BeautyMaterial needs { BeautyCpu } fails { StageError } {
+    let base: [f64; 3] = [0.8,0.8,0.8]
+    let emission: [f64; 3] = [0.0,0.0,0.0]
+    let rough: f64 = 0.5
+    let metal: f64 = 0.0
+    let tex: u32 = 0
+    if addr != 0 && blend_lookup(ctx.index.ids, 0, addr).is_some() {
+        let b = blend_id(data, ctx, addr, BLEND_MA, "material")?
+        if b.code == BLEND_MA {
+            let m = blend_record(ctx.dna, b, "Material")?
+            base = [blend_float(data, ctx.dna, m, "r") ?? 0.8,blend_float(data, ctx.dna, m, "g") ?? 0.8,
+                    blend_float(data, ctx.dna, m, "b") ?? 0.8]
+            rough = blend_float(data, ctx.dna, m, "roughness") ?? 0.5
+            metal = blend_float(data, ctx.dna, m, "metallic") ?? 0.0
+            if blend_integer(data, ctx.dna, m, "use_nodes")? != 0 {
+                let .Some(btree) = blend_owned(ctx, b, blend_pointer(data, ctx.dna, m, "nodetree")?) else {
+                    scene.fallback_shaders += 1
+                    return BeautyMaterial { plain: beauty_register(scene, base, emission, rough, metal, 0)? }
+                }
+                let tree = blend_record(ctx.dna, btree, "bNodeTree")?
+                let output = blend_graph_output(data, ctx, b, tree, "ShaderNodeOutputMaterial", .Cycles)?
+                let graph = blend_graph(data, ctx, b, tree)?
+                let volume = blend_graph_source(data, ctx, graph, output, "Volume")?.is_some()
+                if volume { scene.volumes += 1 }
+                if output != 0 && blend_omit_surface(data, ctx, graph, output)? { return BeautyMaterial { omit: true } }
+                if blend_graph_source(data, ctx, graph, output, "Surface")? is .Some(node) {
+                    if beauty_node(data, ctx, node, "ShaderNodeBsdfPrincipled")? {
+                        scene.principled += 1
+                        let ports = beauty_ports(data, ctx, graph, node)?
+                        base = beauty_color(data, ctx, graph, ports, "Base Color", base)?
+                        rough = beauty_scalar(data, ctx, graph, ports, "Roughness", rough)?
+                        metal = beauty_scalar(data, ctx, graph, ports, "Metallic", metal)?
+                        let tint = beauty_color(data, ctx, graph, ports, "Emission Color", emission)?
+                        let power = beauty_scalar(data, ctx, graph, ports, "Emission Strength", 0.0)?
+                        for i in 0..3 { emission[i] = tint[i]*power }
+                        if blend_graph_edge(data, ctx, graph, node.address, "Base Color")?.is_some() {
+                            tex = beauty_texture(data, ctx, graph, node, mut scene)?
+                            if tex == 0 { scene.fallback_colors += 1 }
+                        }
+                        let partial = volume || blend_graph_edge(data, ctx, graph, output, "Displacement")?.is_some() ||
+                            beauty_scalar(data, ctx, graph, ports, "Alpha", 1.0)? < 1.0 ||
+                            beauty_scalar(data, ctx, graph, ports, "IOR", 1.5)? != 1.5 ||
+                            beauty_scalar(data, ctx, graph, ports, "Specular IOR Level", 0.5)? != 0.5
+                        for key in ["Coat Weight", "Subsurface Weight", "Sheen Weight", "Transmission Weight", "Anisotropic IOR Level", "Thin Film Thickness", "Diffuse Roughness"] {
+                            if beauty_scalar(data, ctx, graph, ports, key, 0.0)? != 0.0 { partial = true }
+                        }
+                        for key in ["Metallic", "Roughness", "Normal", "Alpha", "Emission Color", "Emission Strength", "Coat Normal", "Tangent",
+                                    "IOR", "Specular IOR Level", "Specular Tint", "Coat Weight", "Subsurface Weight", "Sheen Weight", "Transmission Weight",
+                                    "Anisotropic IOR Level", "Thin Film Thickness", "Diffuse Roughness"] {
+                            if blend_graph_edge(data, ctx, graph, node.address, key)?.is_some() { partial = true }
+                        }
+                        if partial { scene.partial_shaders += 1 }
+                    } else { scene.fallback_shaders += 1 }
+                } else {
+                    // A deliberately disconnected material output has no surface.
+                    if output != 0 { return BeautyMaterial { omit: true } }
+                    scene.fallback_shaders += 1
+                }
+            }
+        } else { scene.fallback_shaders += 1 }
+    }
+    let plain = beauty_register(scene, base, emission, rough, metal, 0)?
+    let textured = if tex != 0 { beauty_register(scene, base, emission, rough, metal, tex)? } else { 0 }
+    if textured != 0 { scene.material_images.insert(textured, tex) }
+    BeautyMaterial { plain, textured }
+}
+
+priv fn beauty_background(data: [u8], ctx: BlendContext, graph: BlendGraph, node: Option<BlendBlock>)
+    -> Option<[f64; 3]> fails { StageError } {
+    let .Some(b) = node else { return .Some([0.0,0.0,0.0]) }
+    if !beauty_node(data, ctx, b, "ShaderNodeBackground")? ||
+        blend_graph_edge(data, ctx, graph, b.address, "Color")?.is_some() ||
+        blend_graph_edge(data, ctx, graph, b.address, "Strength")?.is_some() { return .None }
+    let ports = beauty_ports(data, ctx, graph, b)?
+    let color = beauty_color(data, ctx, graph, ports, "Color", [0.0,0.0,0.0])?
+    let power = std.num.clamp(beauty_scalar(data, ctx, graph, ports, "Strength", 0.0)?, 0.0, 1e6)
+    .Some([std.num.clamp(color[0]*power,0.0,1e6),std.num.clamp(color[1]*power,0.0,1e6),std.num.clamp(color[2]*power,0.0,1e6)])
+}
+
+priv fn beauty_world(data: [u8], ctx: BlendContext, scene: BlendRecord, mut notes: BlendBeauty)
+    -> [[f64; 3]; 2] fails { StageError } {
+    let black: [f64; 3] = [0.0,0.0,0.0]
+    let addr = blend_pointer(data, ctx.dna, scene, "world") ?? 0
+    if addr == 0 { return [black,black] }
+    let b = blend_id(data, ctx, addr, BLEND_WO, "world")?
+    if b.code == BLEND_LINK_PLACEHOLDER { notes.unsupported_world = true; return [black,black] }
+    let row = blend_record(ctx.dna, b, "World")?
+    if blend_integer(data, ctx.dna, row, "use_nodes")? == 0 {
+        let color = [blend_float(data, ctx.dna, row, "horr")?,blend_float(data, ctx.dna, row, "horg")?,blend_float(data, ctx.dna, row, "horb")?]
+        for i in 0..3 { color[i] = std.num.clamp(color[i],0.0,1e6) }
+        return [color,color]
+    }
+    let .Some(tree) = blend_owned(ctx, b, blend_pointer(data, ctx.dna, row, "nodetree")?) else {
+        notes.unsupported_world = true
+        return [black,black]
+    }
+    let r = blend_record(ctx.dna, tree, "bNodeTree")?
+    let output = blend_graph_output(data, ctx, b, r, "ShaderNodeOutputWorld", .Cycles)?
+    if output == 0 { notes.unsupported_world = true; return [black,black] }
+    let graph = blend_graph(data, ctx, b, r)?
+    if blend_graph_edge(data, ctx, graph, output, "Volume")?.is_some() { notes.unsupported_world = true }
+    let root = blend_graph_source(data, ctx, graph, output, "Surface")?
+    if beauty_background(data, ctx, graph, root)? is .Some(color) { return [color,color] }
+    if root is .Some(node) {
+        if beauty_node(data, ctx, node, "ShaderNodeMixShader")? {
+            if blend_graph_edge(data, ctx, graph, node.address, "Fac")? is .Some(edge) {
+                if blend_graph_source(data, ctx, graph, node.address, "Fac")? is .Some(select) {
+                    if beauty_node(data, ctx, select, "ShaderNodeLightPath")? && beauty_output_socket(data, ctx, graph, edge, "Is Camera Ray")? {
+                        let env = beauty_background(data, ctx, graph, blend_graph_source(data, ctx, graph, node.address, "Shader")?)?
+                        let bg = beauty_background(data, ctx, graph, blend_graph_source(data, ctx, graph, node.address, "Shader_001")?)?
+                        notes.unsupported_world = notes.unsupported_world || env.is_none() || bg.is_none()
+                        return [env ?? black,bg ?? black]
+                    }
+                }
+            }
+        }
+    }
+    notes.unsupported_world = true
+    [black,black]
+}

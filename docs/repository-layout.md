@@ -77,6 +77,11 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/blend_preview.blood`](../core/blend_preview.blood) | Resolves saved transforms and perspective cameras and renders Blender clay snapshots. |
 | [`core/blend_preview_mesh.blood`](../core/blend_preview_mesh.blood) | Decodes saved mesh attributes and triangulates polygons. |
 | [`core/blend_preview_materials.blood`](../core/blend_preview_materials.blood) | Identifies saved volume and glass surfaces to omit from clay rendering. |
+| [`core/blend_beauty.blood`](../core/blend_beauty.blood) | Native beauty CLI and Blender scene assembly. |
+| [`core/blend_beauty_materials.blood`](../core/blend_beauty_materials.blood) | Reads supported materials, packed textures, lights and World settings. |
+| [`core/native/beauty.c`](../core/native/beauty.c) | In-process CPU BVH path tracer. |
+| [`core/native/vendor/stb_image.h`](../core/native/vendor/stb_image.h) | Vendored PNG/JPEG decoder with upstream license. |
+| [`core/native/vendor/README.md`](../core/native/vendor/README.md) | Decoder provenance and local memory-limit changes. |
 | [`core/preview.blood`](../core/preview.blood) | Native clay preview options, scene preparation and in-process PNG encoding. |
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | Perspective clipping, depth-buffer rasterization and clay face shading. |
 | [`core/preview_video.blood`](../core/preview_video.blood) | Samples the timeline and streams RGB frames to FFmpeg for H.264 MP4. |
@@ -91,6 +96,22 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/tests/test_preview.py`](../core/tests/test_preview.py) | Native preview tests for clipping, occlusion, encoding and failure handling. |
 | [`core/tests/test_blend_inspect.py`](../core/tests/test_blend_inspect.py) | Verifies native Blender inventory, compressed/raw parity, and invalid-input handling. |
 | [`core/tests/test_blend_preview.py`](../core/tests/test_blend_preview.py) | Tests saved-frame Blender clay snapshots, camera options, and geometry handling. |
+| [`core/tests/test_blend_beauty.py`](../core/tests/test_blend_beauty.py) | Tests native beauty rendering, authored lights, textures and indirect light. |
+| [`core/tests/test_blend_beauty_targets.py`](../core/tests/test_blend_beauty_targets.py) | Checks Cycles output selection for materials and World. |
+| [`core/tests/test_texture_decode.py`](../core/tests/test_texture_decode.py) | Builds and runs the standalone texture decoder tests. |
+| [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
+| [`core/tests/fixtures/author_beauty.py`](../core/tests/fixtures/author_beauty.py) | Regenerates the authored fixtures using Blender for testing only. |
+| [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | Regenerates the shader target fixtures using Blender for testing only. |
+| [`core/tests/fixtures/beauty-target-eevee-only.blend`](../core/tests/fixtures/beauty-target-eevee-only.blend) | Checks that Eevee-only shaders are ignored. |
+| [`core/tests/fixtures/beauty-target-exact.blend`](../core/tests/fixtures/beauty-target-exact.blend) | Checks priority for an exact Cycles output. |
+| [`core/tests/fixtures/beauty-target-fallback.blend`](../core/tests/fixtures/beauty-target-fallback.blend) | Checks fallback to an All-target output. |
+| [`core/tests/fixtures/author-tile.jpg`](../core/tests/fixtures/author-tile.jpg) | Source JPEG tile for the packed texture fixture. |
+| [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | Scene with no contributing authored light. |
+| [`core/tests/fixtures/beauty-indirect.blend`](../core/tests/fixtures/beauty-indirect.blend) | Scene for indirect illumination from emissive geometry. |
+| [`core/tests/fixtures/beauty-jpg.blend`](../core/tests/fixtures/beauty-jpg.blend) | Scene with a packed JPEG texture. |
+| [`core/tests/fixtures/beauty-png.blend`](../core/tests/fixtures/beauty-png.blend) | Scene with a packed PNG texture. |
+| [`core/tests/fixtures/beauty-point.blend`](../core/tests/fixtures/beauty-point.blend) | Scene with a point light. |
+| [`core/tests/fixtures/beauty-sun.blend`](../core/tests/fixtures/beauty-sun.blend) | Scene with a sun light. |
 | [`core/tests/fixtures/nested.bfs.json`](../core/tests/fixtures/nested.bfs.json) | Small nested scene used to verify native world transforms and animation. |
 
 ## `stage/` — independent scene I/O and rendering

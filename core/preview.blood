@@ -137,12 +137,12 @@ priv fn png_chunk(mut file: std.bytes.Bytes, kind: str, data: [u8]) {
     file.push_u32_be(checksum)
 }
 
-priv fn render_preview(path: str, options: PreviewOptions, video: bool, blend: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+priv fn render_preview(path: str, options: PreviewOptions, video: bool, blend: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
     if blend {
-        render_blend_preview(path, options)?
+        render_blend_mode(path, options, 0, BeautyTuning {})?
         return
     }
     let source = std.sys.Fs.read_text(path)?
@@ -187,7 +187,7 @@ priv fn preview_legacy_blend_prefix(path: str) -> bool needs { std.sys.Fs } fail
     (prefix[0] == 31 && prefix[1] == 139 && prefix[2] == 8) || preview_legacy_blend_header(prefix)
 }
 
-priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, BeautyCpu } {
     let verb = if video { "video" } else { "snapshot" }
     if argv.len() < 3 {
         let end = if video { " [--end SECONDS]" } else { "" }

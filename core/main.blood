@@ -299,7 +299,7 @@ priv fn parse(source: str) -> Scene fails { ScriptError } {
     Scene { objects: move objects }
 }
 
-priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, BeautyCpu } {
     let argv = std.os.args()
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "inspect" {
         return stage_inspect(argv)
@@ -309,6 +309,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
     }
     if argv.len() >= 2 && argv[0] == "stage" && (argv[1] == "snapshot" || argv[1] == "video") {
         return stage_preview(argv, argv[1] == "video")
+    }
+    if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "beauty" {
+        return stage_blend_beauty(argv)
     }
     if argv.len() != 1 {
         std.sys.Stdio.eprintln("usage: bloodforge-core INPUT.bf")
@@ -342,5 +345,5 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { run() }
+    provide { std.sys.Host, BeautyCpu } { run() }
 }

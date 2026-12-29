@@ -1,5 +1,12 @@
 namespace bloodforge
 
+priv const BLEND_OUTPUT_ALL: i64 = 0
+priv const BLEND_OUTPUT_CYCLES: i64 = 2
+priv const BLEND_NODE_DO_OUTPUT: i64 = 64
+
+@derive(Copy)
+priv enum BlendOutputPolicy { Clay, Cycles }
+
 // Direct DATA belongs to the preceding serialized ID, even when another
 // ID uses the same saved temporary address. Never fall back to global IDs.
 priv fn blend_owned(ctx: BlendContext, owner: BlendBlock, addr: u64) -> Option<BlendBlock> {
@@ -28,13 +35,19 @@ priv struct BlendGraph {
 
 priv fn blend_graph_source(data: [u8], ctx: BlendContext, graph: BlendGraph, target: u64, socket: str)
     -> Option<BlendBlock> fails { StageError } {
+    let .Some(row) = blend_graph_edge(data, ctx, graph, target, socket)? else { return .None }
+    blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, row, "fromnode")?)
+}
+
+priv fn blend_graph_edge(data: [u8], ctx: BlendContext, graph: BlendGraph, target: u64, socket: str)
+    -> Option<BlendRecord> fails { StageError } {
     for link in graph.links {
         let block = blend_owned_required(ctx, graph.material, link.address, "shader link")?
         let row = blend_record(ctx.dna, block, "bNodeLink")?
         if blend_pointer(data, ctx.dna, row, "tonode")? != target || (blend_integer(data, ctx.dna, row, "flag")? & 16) != 0 { continue }
         let port = blend_owned_required(ctx, graph.material, blend_pointer(data, ctx.dna, row, "tosock")?, "shader socket")?
         if blend_chars(data, ctx.dna, blend_record(ctx.dna, port, "bNodeSocket")?, "identifier", socket)? {
-            return blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, row, "fromnode")?)
+            return .Some(row)
         }
     }
     .None
@@ -55,24 +68,46 @@ priv fn blend_omit_material(data: [u8], ctx: BlendContext, address: u64) -> bool
     if blend_integer(data, ctx.dna, material, "use_nodes")? == 0 { return false }
     let .Some(tree) = blend_owned(ctx, b, blend_pointer(data, ctx.dna, material, "nodetree")?) else { return false }
     let row = blend_record(ctx.dna, tree, "bNodeTree")?
+    let output = blend_graph_output(data, ctx, b, row, "ShaderNodeOutputMaterial", .Clay)?
+    if output == 0 { return false }
+    let graph = blend_graph(data, ctx, b, row)?
+    blend_omit_surface(data, ctx, graph, output)?
+}
+
+priv fn blend_graph(data: [u8], ctx: BlendContext, owner: BlendBlock, tree: BlendRecord)
+    -> BlendGraph fails { StageError } {
+    let list = blend_list(data, ctx.dna, tree, "links")?
+    BlendGraph { material: owner, links: blend_links(data, ctx, list, owner.index, "bNodeLink", "", false)? }
+}
+
+priv fn blend_graph_output(data: [u8], ctx: BlendContext, b: BlendBlock, row: BlendRecord, kind: str,
+                           policy: BlendOutputPolicy) -> u64 fails { StageError } {
     let nodes = blend_list(data, ctx.dna, row, "nodes")?
     let output: u64 = 0
     let priority: i64 = -1
     for link in blend_links(data, ctx, nodes, b.index, "bNode", "", false)? {
         let node = blend_owned_required(ctx, b, link.address, "shader node")?
         let n = blend_record(ctx.dna, node, "bNode")?
-        if !blend_chars(data, ctx.dna, n, "idname", "ShaderNodeOutputMaterial")? { continue }
+        if !blend_chars(data, ctx.dna, n, "idname", kind)? { continue }
         let target = blend_integer(data, ctx.dna, n, "custom1")?
-        let score: i64 = if target == 2 { 3 } else if target == 0 { 2 } else { 1 }
-        let active: i64 = if (blend_integer(data, ctx.dna, n, "flag")? & 64) != 0 { 4 } else { 0 }
-        if score + active > priority {
+        let cycles = target == BLEND_OUTPUT_CYCLES
+        let all = target == BLEND_OUTPUT_ALL
+        if policy is .Cycles && !cycles && !all { continue }
+        let rank: i64 = if cycles { 3 } else if all { 2 } else { 1 }
+        let active: i64 = if (blend_integer(data, ctx.dna, n, "flag")? & BLEND_NODE_DO_OUTPUT) != 0 { 1 } else { 0 }
+        // Blender's Cycles lookup compares target before activity. The clay
+        // coverage heuristic remains renderer-agnostic and activity-first.
+        let score = if policy is .Cycles { 2*rank + active } else { rank + 4*active }
+        if score > priority {
             output = node.address
-            priority = score + active
+            priority = score
         }
     }
-    if output == 0 { return false }
-    let links = blend_list(data, ctx.dna, row, "links")?
-    let graph = BlendGraph { material: b, links: blend_links(data, ctx, links, b.index, "bNodeLink", "", false)? }
+    output
+}
+
+priv fn blend_omit_surface(data: [u8], ctx: BlendContext, graph: BlendGraph, output: u64)
+    -> bool fails { StageError } {
     let .Some(surface) = blend_graph_source(data, ctx, graph, output, "Surface")? else {
         return blend_graph_source(data, ctx, graph, output, "Volume")?.is_some()
     }
@@ -89,6 +124,20 @@ priv fn blend_omit_material(data: [u8], ctx: BlendContext, address: u64) -> bool
 
 priv fn blend_surface_slots(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock,
                             mut cache: Map<u64, bool>) -> Vec<bool> fails { StageError } {
+    let slots: Vec<bool> = []
+    for addr in blend_slot_addresses(data, ctx, object, mesh)? {
+        let omit = if cache.lookup(addr) is .Some(v) { v } else {
+            let result = blend_omit_material(data, ctx, addr)?
+            cache.insert(addr, result)
+            result
+        }
+        slots.push(omit)
+    }
+    slots
+}
+
+priv fn blend_slot_addresses(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock)
+    -> Vec<u64> fails { StageError } {
     let m = blend_record(ctx.dna, mesh, "Mesh")?
     let o = blend_record(ctx.dna, object, "Object")?
     let mn = blend_integer(data, ctx.dna, m, "totcol")?
@@ -98,7 +147,7 @@ priv fn blend_surface_slots(data: [u8], ctx: BlendContext, object: BlendBlock, m
     let object_slots = blend_owned(ctx, object, blend_material_address(data, ctx.dna, o)?)
     let overrides = blend_owned(ctx, object, blend_pointer(data, ctx.dna, o, "matbits")?)
     let n = std.num.max(mn, on).to_u64()
-    let slots: Vec<bool> = Vec.with_capacity(n)
+    let slots: Vec<u64> = Vec.with_capacity(n)
     for i in 0..n {
         let addr: u64 = 0
         if i < mn.to_u64() {
@@ -116,12 +165,7 @@ priv fn blend_surface_slots(data: [u8], ctx: BlendContext, object: BlendBlock, m
                 }
             }
         }
-        let omit = if cache.lookup(addr) is .Some(v) { v } else {
-            let result = blend_omit_material(data, ctx, addr)?
-            cache.insert(addr, result)
-            result
-        }
-        slots.push(omit)
+        slots.push(addr)
     }
     slots
 }

@@ -77,6 +77,11 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/blend_preview.blood`](../core/blend_preview.blood) | 解析保存的对象变换和透视摄影机，渲染 Blender 白模图。 |
 | [`core/blend_preview_mesh.blood`](../core/blend_preview_mesh.blood) | 读取保存的网格属性并将多边形三角化。 |
 | [`core/blend_preview_materials.blood`](../core/blend_preview_materials.blood) | 识别白模渲染中应跳过的体积和玻璃表面。 |
+| [`core/blend_beauty.blood`](../core/blend_beauty.blood) | 原生离线渲染命令和 Blender 场景装配。 |
+| [`core/blend_beauty_materials.blood`](../core/blend_beauty_materials.blood) | 读取受支持的材质、内嵌贴图、灯光和世界设置。 |
+| [`core/native/beauty.c`](../core/native/beauty.c) | 进程内 CPU BVH 路径追踪器。 |
+| [`core/native/vendor/stb_image.h`](../core/native/vendor/stb_image.h) | 随源码分发的 PNG/JPEG 解码器，内含上游许可证。 |
+| [`core/native/vendor/README.md`](../core/native/vendor/README.md) | 解码器来源及本地内存限制修改。 |
 | [`core/preview.blood`](../core/preview.blood) | 原生白模预览参数、场景准备及进程内 PNG 编码。 |
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | 透视裁剪、深度缓冲光栅化和白模面着色。 |
 | [`core/preview_video.blood`](../core/preview_video.blood) | 采样时间线，将 RGB 帧送入 FFmpeg 编码为 H.264 MP4。 |
@@ -91,6 +96,22 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/tests/test_preview.py`](../core/tests/test_preview.py) | 测试原生预览的裁剪、遮挡、编码和报错行为。 |
 | [`core/tests/test_blend_inspect.py`](../core/tests/test_blend_inspect.py) | 验证原生 Blender 对象清单、压缩与未压缩结果一致性及错误输入。 |
 | [`core/tests/test_blend_preview.py`](../core/tests/test_blend_preview.py) | 验证 Blender 保存帧白模图、摄影机选项和几何处理。 |
+| [`core/tests/test_blend_beauty.py`](../core/tests/test_blend_beauty.py) | 测试原生离线渲染、场景灯光、贴图和间接光。 |
+| [`core/tests/test_blend_beauty_targets.py`](../core/tests/test_blend_beauty_targets.py) | 验证材质和世界着色器的 Cycles 输出选择。 |
+| [`core/tests/test_texture_decode.py`](../core/tests/test_texture_decode.py) | 构建并运行独立贴图解码测试。 |
+| [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
+| [`core/tests/fixtures/author_beauty.py`](../core/tests/fixtures/author_beauty.py) | 仅供测试使用：用 Blender 重新生成测试场景。 |
+| [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | 仅供测试使用：用 Blender 重新生成着色器目标场景。 |
+| [`core/tests/fixtures/beauty-target-eevee-only.blend`](../core/tests/fixtures/beauty-target-eevee-only.blend) | 验证跳过仅供 Eevee 使用的着色器。 |
+| [`core/tests/fixtures/beauty-target-exact.blend`](../core/tests/fixtures/beauty-target-exact.blend) | 验证优先选用 Cycles 专用输出。 |
+| [`core/tests/fixtures/beauty-target-fallback.blend`](../core/tests/fixtures/beauty-target-fallback.blend) | 验证回退到 All 通用输出。 |
+| [`core/tests/fixtures/author-tile.jpg`](../core/tests/fixtures/author-tile.jpg) | 用于制作内嵌贴图测试场景的 JPEG 图块。 |
+| [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | 没有有效光源的测试场景。 |
+| [`core/tests/fixtures/beauty-indirect.blend`](../core/tests/fixtures/beauty-indirect.blend) | 验证发光几何间接照明的测试场景。 |
+| [`core/tests/fixtures/beauty-jpg.blend`](../core/tests/fixtures/beauty-jpg.blend) | 内嵌 JPEG 贴图的测试场景。 |
+| [`core/tests/fixtures/beauty-png.blend`](../core/tests/fixtures/beauty-png.blend) | 内嵌 PNG 贴图的测试场景。 |
+| [`core/tests/fixtures/beauty-point.blend`](../core/tests/fixtures/beauty-point.blend) | 点光源测试场景。 |
+| [`core/tests/fixtures/beauty-sun.blend`](../core/tests/fixtures/beauty-sun.blend) | 太阳光测试场景。 |
 | [`core/tests/fixtures/nested.bfs.json`](../core/tests/fixtures/nested.bfs.json) | 用于验证层级世界变换和动画的小型场景。 |
 
 ## `stage/` — 独立场景读写与渲染
