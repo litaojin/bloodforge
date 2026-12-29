@@ -82,7 +82,8 @@ priv fn blend_area(a: [f64; 4], b: [f64; 4], c: [f64; 4], x: u64, y: u64) -> f64
 // Dominant-axis ear clipping in mesh-local space. A convex quad takes the
 // no-allocation fast path; larger faces can have concave notches. Collinear
 // in-between vertices may be removed, but don't invent a fan on failure.
-priv fn blend_tessellate(points: Vec<[f64; 4]>, refs: [u64], mut triangles: Vec<[u64; 3]>) -> bool {
+priv fn blend_tessellate(points: Vec<[f64; 4]>, refs: [u64], mut triangles: Vec<[u64; 3]>,
+                         mut budget: Option<u64>) -> bool fails { StageError } {
     triangles.clear()
     let n = refs.len()
     if n > 512 { return false }
@@ -136,6 +137,12 @@ priv fn blend_tessellate(points: Vec<[f64; 4]>, refs: [u64], mut triangles: Vec<
         let best: Option<u64> = .None
         let flat: Option<u64> = .None
         for _ in 0..count {
+            // Charge the maximum number of vertex tests before each ear
+            // attempt; bounding input corners alone misses this nested work.
+            if budget is .Some(left) {
+                if left < count { fail blend_video_error("mesh tessellation work limit exceeded") }
+                budget = .Some(left - count)
+            }
             let p = prev[i]
             let q = next[i]
             let a = points[refs[p]]
@@ -254,7 +261,7 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
             refs.push(index.to_u64())
         }
         if refs.len() == 3 { tris.clear(); tris.push([0,1,2]) }
-        else if !blend_tessellate(local, refs.view_of(), mut tris) {
+        else if !blend_tessellate(local, refs.view_of(), mut tris, mut raster.tessellation_left)? {
             stats.bad_polys += 1
             continue
         }

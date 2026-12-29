@@ -28,8 +28,16 @@ union DecodeBlock {
    max_align_t align;
    struct { size_t bytes; DecodeBlock *next, **link; } heap;
 };
-typedef struct { size_t remaining; DecodeBlock *blocks; } DecodeBudget;
+typedef struct { size_t attempts_left, bytes_left, pixel_work_left; } DecodeWork;
+typedef struct { size_t remaining; DecodeBlock *blocks; DecodeWork *work; } DecodeBudget;
 static _Thread_local DecodeBudget *decode_budget;
+
+static int decode_charge_pixels(DecodeWork *work, size_t pixels) {
+   if (!work) return 1;
+   if (pixels > work->pixel_work_left) return 0;
+   work->pixel_work_left -= pixels;
+   return 1;
+}
 
 static void *decode_alloc(size_t bytes) {
    DecodeBudget *budget = decode_budget;
@@ -83,6 +91,9 @@ static void *decode_realloc(void *ptr, size_t bytes) {
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #define STBI_MAX_DIMENSIONS 8192
+/* Charge each entropy scan using its padded image area, including scans that
+ * fail. A progressive JPEG can traverse the same blocks many times. */
+#define STBI_JPEG_SCAN_BUDGET(w, h) decode_charge_pixels(decode_budget->work, (size_t)(w) * (h))
 /* stb_image 2.30, upstream 5c205738c191bcb0abc65c4febfa9bd25ff35234;
  * the bundled header includes its license text. */
 #include "vendor/stb_image.h"
@@ -128,6 +139,8 @@ typedef struct {
     Mat *mat; uint32_t nm, cm;
     Light lights[LIGHT_LIMIT]; uint32_t nl;
     Tex tex[TEXTURE_LIMIT]; uint32_t nx, texels;
+    int limited_decode_work;
+    DecodeWork decode_work;
     float srgb[256];
 } Scene;
 
@@ -151,6 +164,15 @@ uint64_t bf_beauty_new(void) {
     }
     return (uintptr_t)s;
 }
+uint64_t bf_beauty_new_video(void) {
+    uint64_t id = bf_beauty_new();
+    Scene *s = (Scene *)(uintptr_t)id;
+    if (s) {
+        s->limited_decode_work = 1;
+        s->decode_work = (DecodeWork){TEXTURE_LIMIT, 128u*1024*1024, 128u*1024*1024};
+    }
+    return id;
+}
 void bf_beauty_free(uint64_t id) {
     Scene *s=(Scene *)(uintptr_t)id;
     if (!s) return;
@@ -158,16 +180,25 @@ void bf_beauty_free(uint64_t id) {
     free(s->tri); free(s->nodes); free(s->mat); free(s);
 }
 static uint32_t beauty_texture(uint64_t id,const uint8_t *src,size_t n,size_t limit) {
-    Scene *s=(Scene *)(uintptr_t)id;
+   Scene *s=(Scene *)(uintptr_t)id;
    int w,h;
    if (!s || !src || decode_budget || s->nx>=TEXTURE_LIMIT || n<8 || n>32u*1024*1024) return 0;
-    if (memcmp(src,"\x89PNG\r\n\x1a\n",8) && !(src[0]==255 && src[1]==216 && src[2]==255)) return 0;
-   DecodeBudget budget = {limit, NULL};
+   if (memcmp(src,"\x89PNG\r\n\x1a\n",8) && !(src[0]==255 && src[1]==216 && src[2]==255)) return 0;
+   DecodeWork *work = s->limited_decode_work ? &s->decode_work : NULL;
+   /* Reserve the full packed length before even asking stb for dimensions.
+    * Do not refund work on error; retained texture quotas are separate. */
+   if (work) {
+      if (!work->attempts_left || n > work->bytes_left) return 0;
+      --work->attempts_left;
+      work->bytes_left -= n;
+   }
+   DecodeBudget budget = {limit, NULL, work};
    decode_budget = &budget;
    unsigned char *rgb = NULL;
    if (stbi_info_from_memory(src,(int)n,&w,&h,NULL) && w>0 && h>0 &&
        w<=STBI_MAX_DIMENSIONS && h<=STBI_MAX_DIMENSIONS &&
-       (uint64_t)w*h<=16u*1024*1024 && (uint64_t)w*h<=TEXELS_LIMIT-s->texels) {
+       (uint64_t)w*h<=16u*1024*1024 && (uint64_t)w*h<=TEXELS_LIMIT-s->texels &&
+       decode_charge_pixels(work, (size_t)w*h)) {
       int decoded_w,decoded_h;
       rgb = stbi_load_from_memory(src,(int)n,&decoded_w,&decoded_h,NULL,3);
       if (rgb && decoded_w==w && decoded_h==h) decode_detach((DecodeBlock *)rgb - 1);
@@ -176,10 +207,10 @@ static uint32_t beauty_texture(uint64_t id,const uint8_t *src,size_t n,size_t li
    /* Reclaim any scratch left by a decoder error before ending this scope. */
    while (budget.blocks) decode_free(budget.blocks + 1);
    decode_budget = NULL;
-    if (!rgb) return 0;
-    s->texels+=(uint32_t)w*h;
-    s->tex[s->nx++]=(Tex){rgb,w,h};
-    return s->nx;
+   if (!rgb) return 0;
+   s->texels+=(uint32_t)w*h;
+   s->tex[s->nx++]=(Tex){rgb,w,h};
+   return s->nx;
 }
 uint32_t bf_beauty_texture(uint64_t id,const uint8_t *src,size_t n) {
    return beauty_texture(id,src,n,BEAUTY_DECODE_BUDGET);

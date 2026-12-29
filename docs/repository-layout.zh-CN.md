@@ -78,6 +78,8 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/blend_preview_mesh.blood`](../core/blend_preview_mesh.blood) | 读取保存的网格属性并将多边形三角化。 |
 | [`core/blend_preview_materials.blood`](../core/blend_preview_materials.blood) | 识别白模渲染中应跳过的体积和玻璃表面。 |
 | [`core/blend_beauty.blood`](../core/blend_beauty.blood) | 原生离线渲染命令和 Blender 场景装配。 |
+| [`core/blend_camera_animation.blood`](../core/blend_camera_animation.blood)、[`core/blend_camera_animation_tests.blood`](../core/blend_camera_animation_tests.blood) | 读取和采样受支持的 Blender 相机关键帧，并测试原生插值。 |
+| [`core/blend_video.blood`](../core/blend_video.blood) | Blender 原生相机预演视频命令与逐帧渲染。 |
 | [`core/blend_beauty_materials.blood`](../core/blend_beauty_materials.blood) | 读取受支持的材质、内嵌贴图、灯光和世界设置。 |
 | [`core/blend_beauty_world.blood`](../core/blend_beauty_world.blood) | 读取受支持的 World 背景、方向渐变及镜头光线分支。 |
 | [`core/native/beauty.c`](../core/native/beauty.c) | 进程内 CPU BVH 路径追踪器。 |
@@ -107,6 +109,9 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | 仅供测试使用：用 Blender 重新生成着色器目标场景。 |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | 仅供测试使用：用 Blender 重新生成 World 节点场景。 |
 | [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | 离线重新生成带内嵌贴图的彩色预览测试场景。 |
+| [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py)、`camera-video-*.blend`、[`core/tests/fixtures/camera-video-oracle.json`](../core/tests/fixtures/camera-video-oracle.json) | 离线生成 Blender 场景、受支持及应拒绝的相机视频测试样本，以及求值后的相机参考数据。 |
+| `core/tests/fixtures/camera-video-fractional.blend`、`camera-video-material.blend`、`camera-video-node-color.blend`、`camera-video-backdrop.blend`、`camera-video-packed.blend` | 分数帧常量关键帧、材质 ID 与底色输入动画、整段光栅化预算以及跨帧内嵌贴图测试样本。 |
+| [`core/tests/test_blend_video.py`](../core/tests/test_blend_video.py) | 验证 Blender 原生相机预演视频，并与 Blender 参考数据对照。 |
 | [`core/tests/fixtures/color.blend`](../core/tests/fixtures/color.blend) | 含内嵌贴图与重叠几何的彩色预览测试场景。 |
 | [`core/tests/fixtures/color-reversed.blend`](../core/tests/fixtures/color-reversed.blend) | 绘制顺序反转的同一彩色预览测试场景。 |
 | [`core/tests/fixtures/color-target-cycles.blend`](../core/tests/fixtures/color-target-cycles.blend) | 保存为 Cycles 渲染引擎的彩色预览测试场景。 |

@@ -1,0 +1,30 @@
+namespace bloodforge
+
+test "Blender 5.2 edited camera matches evaluated matrices" {
+    provide { std.sys.Host } {
+        let data = blend_read("tests/fixtures/camera-video-direct.blend")?
+        let ctx = blend_context(data)?
+        let (_, scene, _) = blend_preview_scene(data, ctx)?
+        let addr = blend_pointer(data, ctx.dna, scene, "camera")?
+        let motion = blend_camera_motion(data, ctx, blend_id(data, ctx, addr, BLEND_OB, "camera")?)?
+        let text = std.sys.Fs.read_text("tests/fixtures/camera-video-oracle.json")?
+        let doc = std.json.Doc.parse(text)?
+        let root = doc.root()
+        let .Some(samples) = root.get("samples") else { assert false; return }
+        for i in 0..5 {
+            let .Some(sample) = samples.at(i) else { assert false; return }
+            let .Some(frame) = sample.get("frame") else { assert false; return }
+            let .Some(n) = frame.as_f64() else { assert false; return }
+            let actual = blend_camera_matrix(motion, n)?
+            let .Some(matrix) = sample.get("matrix") else { assert false; return }
+            for j in 0..3 {
+                let .Some(row) = matrix.at(j) else { assert false; return }
+                for k in 0..4 {
+                    let .Some(item) = row.at(k) else { assert false; return }
+                    let .Some(value) = item.as_f64() else { assert false; return }
+                    assert std.f64.abs(actual.rows[j][k] - value) < 0.000002
+                }
+            }
+        }
+    }
+}

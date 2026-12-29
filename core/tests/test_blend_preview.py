@@ -252,12 +252,12 @@ class BlendPreviewTests(unittest.TestCase):
         self.source.write_bytes(saved_scene())
         self.assertEqual(self.pixels('--width', '2048', '--height', '48')[:2], (2048, 48))
 
-    def test_rejects_unavailable_modes_without_publishing(self):
+    def test_rejects_invalid_preview_options_without_publishing(self):
         self.source.write_bytes(saved_scene())
         for args, mode, diagnostic in [(('--camera', 'missing', '--clay'), 'snapshot', 'unknown camera'),
                                        (('--time', '1', '--clay'), 'snapshot', 'only --time 0'),
                                        ((), 'snapshot', 'explicit --clay'),
-                                       (('--clay',), 'video', 'snapshot only')]:
+                                       (('--clay',), 'video', 'output must end in .mp4')]:
             with self.subTest(args=args, mode=mode):
                 result = self.run_preview(*args, mode=mode)
                 self.assertNotEqual(result.returncode, 0)

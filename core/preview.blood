@@ -46,7 +46,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         if !seen.insert(flag.clone()) { fail StageError { reason: "duplicate option: $flag" } }
         i += 1
         if flag == "--clay" { continue }
-        if flag == "--color" && blend && !video { options.color = true; continue }
+        if flag == "--color" && blend { options.color = true; continue }
         if flag != "--camera" && flag != "--width" && flag != "--height" && flag != "--time" &&
            flag != "--output" && !(flag == "--end" && video) {
             fail StageError { reason: "unsupported native preview option: $flag" }
@@ -62,7 +62,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         i += 1
     }
     if options.color && seen.contains("--clay") { fail StageError { reason: "--clay and --color are mutually exclusive" } }
-    if !options.color && !seen.contains("--clay") { fail StageError { reason: "native previews require explicit --clay (or --color for .blend snapshots)" } }
+    if !options.color && !seen.contains("--clay") { fail StageError { reason: "native previews require explicit --clay (or --color for .blend)" } }
     if !blend && options.camera.is_empty() { fail StageError { reason: "specify --camera NAME" } }
     if options.output.is_empty() { fail StageError { reason: "specify -o or --output" } }
     let expected = if video { "mp4" } else { "png" }
@@ -140,11 +140,15 @@ priv fn png_chunk(mut file: std.bytes.Bytes, kind: str, data: [u8]) {
     file.push_u32_be(checksum)
 }
 
-priv fn render_preview(path: str, options: PreviewOptions, video: bool, blend: bool, compatibility: bool) -> bool
+priv fn render_preview(path: str, move options: PreviewOptions, video: bool, blend: bool, compatibility: bool) -> bool
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if blend {
         let .Some(data) = blend_read_compatible(path, compatibility)? else { return false }
+        if video {
+            render_blend_video(move data, move options)?
+            return true
+        }
         let handle = if options.color { BeautyCpu.create() } else { 0 }
         if options.color && handle == 0 { fail StageError { reason: "unable to allocate color snapshot materials" } }
         defer BeautyCpu.destroy(handle)
@@ -162,7 +166,10 @@ priv fn render_preview(path: str, options: PreviewOptions, video: bool, blend: b
     let .Some(index) = project.indices.lookup(name) else { fail StageError { reason: "unknown camera: $name" } }
     let camera = preview_camera(doc, name, index, options.width, options.height)?
     if video {
-        preview_video(doc, project, camera, options)?
+        let fps = project.fps
+        let frames = preview_video_samples(options, project.duration, fps)?
+        let source = PreviewVideoSource.Project { doc, project: move project, camera }
+        publish_preview_video(source, options, fps, frames)?
     } else {
         let frame = preview_frame(doc, project, camera, options.width, options.height, options.time)?
         publish_bytes(output, preview_png(frame))?
@@ -176,7 +183,9 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, st
         let end = if video { " [--end SECONDS]" } else { "" }
         let extension = if video { "mp4" } else { "png" }
         std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json --camera NAME [--time SECONDS]$end [--width W] [--height H] --clay -o OUTPUT.$extension")
-        if !video {
+        if video {
+            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color) [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.mp4")
+        } else {
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend (--clay | --color) [--camera NAME] [--width W] [--height H] -o OUTPUT.png")
         }
         return 2
@@ -184,12 +193,8 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, st
     let path = argv[2]
     let lower = std.text.lower(path)
     let blend = lower.ends_with(".blend")
-    if blend && video {
-        std.sys.Stdio.eprintln("bloodforge stage: native .blend preview supports snapshot only")
-        return 1
-    }
     if !blend && !lower.ends_with(".bfs.json") {
-        std.sys.Stdio.eprintln("bloodforge stage: native preview input must be a .bfs.json scene project or .blend snapshot")
+        std.sys.Stdio.eprintln("bloodforge stage: native preview input must be a .bfs.json scene project or .blend file")
         return 1
     }
     let requested = preview_options(argv, video, blend) catch {
@@ -198,14 +203,14 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, st
             return 2
         }
     }
-    let compatibility = blend && launcher_blend_compat()
-    if blend && requested.time != 0.0 {
+    let compatibility = blend && !video && launcher_blend_compat()
+    if blend && !video && requested.time != 0.0 {
         if compatibility { return BLEND_USE_LEGACY }
         std.sys.Stdio.eprintln("bloodforge stage: native .blend snapshot accepts only --time 0 (saved frame)")
         return 2
     }
-    let output = requested.output
-    let rendered = render_preview(path, requested, video, blend, compatibility) catch {
+    let output = requested.output.clone()
+    let rendered = render_preview(path, move requested, video, blend, compatibility) catch {
         StageError { reason } => {
             std.sys.Stdio.eprintln("bloodforge stage: $reason")
             return 1

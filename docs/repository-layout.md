@@ -78,6 +78,8 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/blend_preview_mesh.blood`](../core/blend_preview_mesh.blood) | Decodes saved mesh attributes and triangulates polygons. |
 | [`core/blend_preview_materials.blood`](../core/blend_preview_materials.blood) | Identifies saved volume and glass surfaces to omit from clay rendering. |
 | [`core/blend_beauty.blood`](../core/blend_beauty.blood) | Native beauty CLI and Blender scene assembly. |
+| [`core/blend_camera_animation.blood`](../core/blend_camera_animation.blood), [`core/blend_camera_animation_tests.blood`](../core/blend_camera_animation_tests.blood) | Read and sample supported Blender camera keyframes, with native interpolation tests. |
+| [`core/blend_video.blood`](../core/blend_video.blood) | Native Blender camera-preview video command and frame rendering. |
 | [`core/blend_beauty_materials.blood`](../core/blend_beauty_materials.blood) | Reads supported materials, packed textures, lights and World settings. |
 | [`core/blend_beauty_world.blood`](../core/blend_beauty_world.blood) | Reads supported World backgrounds, directional gradients, and camera-ray branches. |
 | [`core/native/beauty.c`](../core/native/beauty.c) | In-process CPU BVH path tracer. |
@@ -107,6 +109,9 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | Regenerates the shader target fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | Regenerates the World graph fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | Regenerates the packed-texture color fixtures offline. |
+| [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py), `camera-video-*.blend`, [`camera-video-oracle.json`](../core/tests/fixtures/camera-video-oracle.json) | Offline Blender authoring, camera motion and rejection fixtures, and evaluated camera reference data. |
+| `core/tests/fixtures/camera-video-fractional.blend`, `camera-video-material.blend`, `camera-video-node-color.blend`, `camera-video-backdrop.blend`, `camera-video-packed.blend` | Fractional Constant key, animated Material ID and Base Color input, clip-wide raster budget, and packed texture across frames. |
+| [`core/tests/test_blend_video.py`](../core/tests/test_blend_video.py) | Exercises native Blender camera video and checks it against Blender reference data. |
 | [`core/tests/fixtures/color.blend`](../core/tests/fixtures/color.blend) | Saved color preview scene with packed textures and overlapping geometry. |
 | [`core/tests/fixtures/color-reversed.blend`](../core/tests/fixtures/color-reversed.blend) | Same color preview fixture with reversed draw order. |
 | [`core/tests/fixtures/color-target-cycles.blend`](../core/tests/fixtures/color-target-cycles.blend) | Color preview fixture saved with Cycles as the render engine. |

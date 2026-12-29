@@ -2,6 +2,7 @@ namespace bloodforge
 
 extern service BeautyCpu {
     fn create() -> u64 = "bf_beauty_new";
+    fn create_video() -> u64 = "bf_beauty_new_video";
     fn destroy(handle: u64) = "bf_beauty_free";
     fn texture(handle: u64, data: [u8]) -> u32 = "bf_beauty_texture";
     fn material(handle: u64, values: [f64], image: u32) -> u32 = "bf_beauty_material";

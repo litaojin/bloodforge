@@ -39,13 +39,17 @@ priv fn blend_rotation(data: [u8], dna: BlendDna, row: BlendRecord, mode: i64, d
         let (s, c) = std.f64.sin_cos(angle * 0.5)
         return [s*axis[0], s*axis[1], s*axis[2], c]
     }
+    let angles = blend_float_array(data, dna, row, if delta { "drot" } else { "rot" }, 3)?
+    blend_euler([angles[0], angles[1], angles[2]], mode)?
+}
+
+priv fn blend_euler(angles: [f64; 3], mode: i64) -> [f64; 4] fails { StageError } {
     let axes: [u64; 3] = match mode {
         1 => [0, 1, 2], 2 => [0, 2, 1], 3 => [1, 0, 2],
         4 => [1, 2, 0], 5 => [2, 0, 1], 6 => [2, 1, 0],
         _ => fail StageError { reason: "unsupported Blender object rotation mode" },
     }
-    let angles = blend_float_array(data, dna, row, if delta { "drot" } else { "rot" }, 3)?
-    let q = identity
+    let q: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
     for i in axes {
         let (s, c) = std.f64.sin_cos(angles[i] * 0.5)
         let r: [f64; 4] = [0.0, 0.0, 0.0, c]
@@ -163,11 +167,7 @@ priv fn blend_snapshot_camera(data: [u8], ctx: BlendContext, object: BlendObject
     PreviewCamera { index, near, far, half_x, half_y, shift_x: 2.0*half*sx, shift_y: 2.0*half*sy }
 }
 
-priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuning: BeautyTuning)
-    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError } {
-    let output = options.output
-    if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
-    let ctx = blend_context(data)?
+priv fn blend_preview_scene(data: [u8], ctx: BlendContext) -> (BlendBlock, BlendRecord, Vec<BlendLink>) fails { StageError } {
     let g = blend_record(ctx.dna, ctx.blocks.rows[ctx.blocks.globals], "FileGlobal")?
     let scene_block = blend_id(data, ctx, blend_pointer(data, ctx.dna, g, "curscene")?, BLEND_SC, "active scene")?
     let scene = blend_record(ctx.dna, scene_block, "Scene")?
@@ -178,6 +178,15 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         blend_list(data, ctx.dna, layer, "layer_collections")?
     } else { BlendList { first: 0, last: 0 } }
     let links = blend_collection_links(data, ctx, scene_block.owner, scene, layers)?
+    (scene_block, scene, move links)
+}
+
+priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuning: BeautyTuning)
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError } {
+    let output = options.output
+    if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
+    let ctx = blend_context(data)?
+    let (_, scene, links) = blend_preview_scene(data, ctx)?
     let camera_addr = blend_pointer(data, ctx.dna, scene, "camera")?
     let requested = options.camera
     if !requested.is_empty() {

@@ -45,6 +45,19 @@ class TextureDecodeTests(unittest.TestCase):
     def test_valid_jpeg_respects_small_decode_budget(self):
         self.run_case('budget', (HERE / 'fixtures' / 'author-tile.jpg').read_bytes())
 
+    def test_failed_decodes_spend_job_attempts(self):
+        # A one-byte heap cap fails JPEG header inspection itself.
+        self.run_case('job-attempts', (HERE / 'fixtures' / 'author-tile.jpg').read_bytes())
+
+    def test_failed_decodes_spend_job_input_bytes(self):
+        self.run_case('job-input', png(1, 1, 8, 2, 0, b'\x00\x12\x34\x56'))
+
+    def test_failed_loads_spend_job_pixel_work(self):
+        self.run_case('job-pixels', png(1, 1, 8, 2, 0, b'\x00\x12\x34\x56'))
+
+    def test_jpeg_entropy_scan_spends_job_pixel_work(self):
+        self.run_case('job-jpeg-scan', (HERE / 'fixtures' / 'author-tile.jpg').read_bytes())
+
     def test_incomplete_png_chunk_is_rejected(self):
         self.run_case('truncated', png(1, 1, 8, 2, 0, b'\x00\x12\x34\x56'))
 

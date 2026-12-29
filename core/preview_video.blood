@@ -10,12 +10,30 @@ priv fn preview_encoder_error(kind: std.sys.IoKind) -> StageError {
     StageError { reason: move reason }
 }
 
-priv fn encode_preview_video(doc: std.json.DocNode, project: StageProject, camera: PreviewCamera,
-                             options: PreviewOptions, frames: u64, staging_path: str)
+priv enum PreviewVideoSource {
+    Project { doc: std.json.DocNode, project: StageProject, camera: PreviewCamera },
+    Blend(BlendVideoScene),
+}
+
+priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u64, i: u64, mut state: BlendVideoRender)
+    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
+    match source {
+        .Project { doc, project, camera } => preview_frame(doc, project, camera, options.width, options.height,
+                                                          options.time + i.to_f64()/fps.to_f64())?,
+        .Blend(blend) => blend_video_frame(blend, options, i, mut state)?,
+    }
+}
+
+priv fn encode_preview_video(source: PreviewVideoSource, options: PreviewOptions, fps: u64, frames: u64, staging_path: str)
     needs { std.sys.Process, BeautyCpu } fails { StageError } {
     let width = options.width
     let height = options.height
-    let fps = project.fps
+    // Keep material graphs and packed-image decode results (including failed
+    // decodes) across frames. Only camera-dependent raster data is rebuilt.
+    let handle = if options.color { BeautyCpu.create_video() } else { 0 }
+    if options.color && handle == 0 { fail blend_video_error("unable to allocate color materials") }
+    defer BeautyCpu.destroy(handle)
+    let state = BlendVideoRender { beauty: BlendBeauty { handle } }
     let command = std.sys.command("ffmpeg")
     command.stdout = .Null
     command.stderr = .Inherit
@@ -29,8 +47,7 @@ priv fn encode_preview_video(doc: std.json.DocNode, project: StageProject, camer
         std.sys.IoError { kind, .. } => fail preview_encoder_error(kind)
     }
     for i in 0..frames {
-        let time = options.time + i.to_f64()/fps.to_f64()
-        let frame = preview_frame(doc, project, camera, width, height, time) catch {
+        let frame = video_frame(source, options, fps, i, mut state) catch {
             StageError { reason } => {
                 std.sys.PipeChild.abort(move child)
                 fail StageError { reason: move reason }
@@ -77,16 +94,20 @@ priv fn remove_preview_stage_dir(dir: std.path.OsPath) needs { std.sys.Fs, std.s
     }
 }
 
-priv fn preview_video(doc: std.json.DocNode, project: StageProject, camera: PreviewCamera, options: PreviewOptions)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError, std.Malformed } {
-    let end = options.end ?? project.duration
-    if end <= options.time || end > project.duration {
+priv fn preview_video_samples(options: PreviewOptions, duration: f64, fps: u64) -> u64 fails { StageError } {
+    let end = options.end ?? duration
+    if end <= options.time || end > duration {
         fail StageError { reason: "video end must be greater than start and within the scene duration" }
     }
     // Sample the half-open interval at scene fps. Ignore floating-point residue
     // near an integer frame boundary, as in the transitional Stage command.
-    let samples = std.f64.ceil((end - options.time) * project.fps.to_f64() - 1e-9)
+    let samples = std.f64.ceil((end - options.time) * fps.to_f64() - 1e-9)
     if samples < 1.0 { fail StageError { reason: "video span is shorter than the minimum frame interval" } }
+    samples.to_u64()
+}
+
+priv fn publish_preview_video(source: PreviewVideoSource, options: PreviewOptions, fps: u64, frames: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError, std.Malformed } {
     let output = options.output
     // FFmpeg writes and reopens by path. Keep its file inside a mode-0700
     // directory on the destination filesystem until the no-clobber link.
@@ -101,7 +122,7 @@ priv fn preview_video(doc: std.json.DocNode, project: StageProject, camera: Prev
             fail err
         }
     }
-    encode_preview_video(doc, project, camera, options, samples.to_u64(), path) catch {
+    encode_preview_video(source, options, fps, frames, path) catch {
         err => {
             std.sys.AtomicFile.abort(move staging)
             fail err

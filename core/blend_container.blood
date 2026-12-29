@@ -19,6 +19,7 @@ priv const BLEND_WO: u32 = 0x4f57
 priv const BLEND_GR: u32 = 0x5247
 priv const BLEND_MA: u32 = 0x414d
 priv const BLEND_LINK_PLACEHOLDER: u32 = 0x4449  // Blender ID_LINK_PLACEHOLDER ('ID')
+priv const BLEND_AC: u32 = 0x4341  // Action ('AC')
 
 @derive(Copy)
 priv struct BlendBlock {

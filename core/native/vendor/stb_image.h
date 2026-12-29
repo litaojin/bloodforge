@@ -3422,6 +3422,10 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
    while (!stbi__EOI(m)) {
       if (stbi__SOS(m)) {
          if (!stbi__process_scan_header(j)) return 0;
+#ifdef STBI_JPEG_SCAN_BUDGET
+         if (!STBI_JPEG_SCAN_BUDGET(j->img_mcu_x * j->img_mcu_w, j->img_mcu_y * j->img_mcu_h))
+            return stbi__err("scan budget exceeded", "JPEG exceeds decode work limit");
+#endif
          if (!stbi__parse_entropy_coded_data(j)) return 0;
          if (j->marker == STBI__MARKER_none ) {
          j->marker = stbi__skip_jpeg_junk_at_end(j);

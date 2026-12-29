@@ -10,6 +10,7 @@ __pycache__/
 .env
 .env.*
 *.blend
+!/core/tests/fixtures/camera-video-*.blend
 *.blend1
 *.mp4
 *.tar.gz

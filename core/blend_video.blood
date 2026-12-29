@@ -1,0 +1,215 @@
+namespace bloodforge
+
+priv struct BlendVideoMesh {
+    object: BlendBlock
+    mesh: BlendBlock
+    matrix: StageMatrix
+}
+
+priv struct BlendVideoScene {
+    data: Vec<u8>
+    ctx: BlendContext
+    camera: PreviewCamera
+    motion: BlendCameraMotion
+    first_frame: f64
+    meshes: Vec<BlendVideoMesh>
+    material_output: BlendOutputPolicy
+}
+
+priv struct BlendVideoRender {
+    beauty: BlendBeauty
+    clay_materials: Map<u64, bool> = Map.new()
+    candidates_left: u64 = PREVIEW_CANDIDATE_PIXELS
+    tessellation_left: Option<u64> = .Some(30000000)
+}
+
+priv fn blend_video_material_static(data: [u8], ctx: BlendContext, addr: u64) fails { StageError } {
+    let b = blend_id(data, ctx, addr, BLEND_MA, "material")?
+    let m = blend_record(ctx.dna, b, "Material")?
+    if blend_pointer(data, ctx.dna, m, "adt")? != 0 {
+        fail blend_video_error("Material animation and drivers are not supported in color video")
+    }
+    let pointer = blend_pointer(data, ctx.dna, m, "nodetree")?
+    if pointer != 0 {
+        let tree = blend_record(ctx.dna, blend_owned_required(ctx, b, pointer, "material node tree")?, "bNodeTree")?
+        if blend_pointer(data, ctx.dna, tree, "adt")? != 0 {
+            fail blend_video_error("material node tree animation and drivers are not supported in color video")
+        }
+    }
+}
+
+priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, frames: u64, color: bool)
+    -> Vec<BlendVideoMesh> fails { StageError } {
+    let meshes: Vec<BlendVideoMesh> = []
+    let seen: Set<u64> = Set.new()
+    let materials: Set<u64> = Set.new()
+    let geometry: u64 = 0
+    let metadata: u64 = 0
+    for link in links {
+        if !seen.insert(link.address) { continue }
+        let ob = blend_id(data, ctx, link.address, BLEND_OB, "object")?
+        if ob.code == BLEND_LINK_PLACEHOLDER { fail blend_video_error("linked visible objects are not supported") }
+        let row = blend_record(ctx.dna, ob, "Object")?
+        let kind = blend_integer(data, ctx.dna, row, "type")?
+        // A saved render-hidden object may be visible on other frames.
+        if kind != 10 && kind != 11 && blend_pointer(data, ctx.dna, row, "adt")? != 0 {
+            fail blend_video_error("static mesh scenes cannot have object animation outside the active camera")
+        }
+        if (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 { continue }
+        // Blender 5.2 OB_DUPLI: vertex, collection, face and particle instances.
+        if (blend_integer(data, ctx.dna, row, "transflag")? & 2832) != 0 ||
+           blend_pointer(data, ctx.dna, row, "dup_group")? != 0 {
+            fail blend_video_error("object instances are not supported")
+        }
+        if kind == 0 || kind == 10 || kind == 11 { continue }
+        if kind != 1 { fail blend_video_error("only static mesh geometry is supported") }
+        if blend_pointer(data, ctx.dna, row, "parent")? != 0 ||
+           blend_pointer(data, ctx.dna, row, "track")? != 0 || blend_pointer(data, ctx.dna, row, "rigidbody_object")? != 0 ||
+           blend_list(data, ctx.dna, row, "modifiers")?.first != 0 || blend_list(data, ctx.dna, row, "constraints")?.first != 0 ||
+           blend_list(data, ctx.dna, row, "particlesystem")?.first != 0 {
+            fail blend_video_error("static meshes must be unparented and have no modifiers, constraints or simulation")
+        }
+        let mesh = blend_id(data, ctx, blend_pointer(data, ctx.dna, row, "data")?, BLEND_ME, "mesh")?
+        if mesh.code == BLEND_LINK_PLACEHOLDER { fail blend_video_error("linked mesh data is not supported") }
+        let m = blend_record(ctx.dna, mesh, "Mesh")?
+        if blend_pointer(data, ctx.dna, m, "adt")? != 0 || blend_pointer(data, ctx.dna, m, "key")? != 0 {
+            fail blend_video_error("static mesh data cannot have animation or shape keys")
+        }
+        let vertices = blend_integer(data, ctx.dna, m, "totvert")?
+        let corners = blend_integer(data, ctx.dna, m, "totloop")?
+        if vertices < 0 || corners < 0 { fail blend_video_error("invalid mesh geometry counts") }
+        geometry += (vertices + corners).to_u64()
+        if geometry > 30000000/frames || meshes.len() >= 4096 {
+            fail blend_video_error("geometry work limit exceeded; shorten the video or use fewer mesh objects/vertices")
+        }
+        // Per-frame mesh setup may scan attributes up to five times and visit
+        // every material slot, even for a mesh with very little geometry.
+        let attrs = blend_embedded(ctx.dna, m, "attribute_storage", "AttributeStorage")?
+        let count = blend_integer(data, ctx.dna, attrs, "dna_attributes_num")?
+        let slots = std.num.max(blend_integer(data, ctx.dna, m, "totcol")?, blend_integer(data, ctx.dna, row, "totcol")?)
+        if count < 0 || count > 65536 || slots < 0 || slots > 32767 {
+            fail blend_video_error("invalid mesh metadata counts")
+        }
+        metadata += 1 + 5*count.to_u64() + slots.to_u64()
+        if metadata > 2000000/frames {
+            fail blend_video_error("mesh metadata work limit exceeded; shorten the video or simplify material slots and attributes")
+        }
+        if color {
+            for addr in blend_slot_addresses(data, ctx, ob, mesh)? {
+                if addr != 0 && materials.insert(addr) { blend_video_material_static(data, ctx, addr)? }
+            }
+        }
+        meshes.push(BlendVideoMesh { object: ob, mesh, matrix: blend_local_matrix(data, ctx.dna, row)? })
+    }
+    if meshes.is_empty() { fail blend_video_error("no visible local static mesh objects") }
+    meshes
+}
+
+priv fn blend_video_frame(source: BlendVideoScene, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
+    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
+    let view = preview_view(blend_camera_matrix(source.motion, source.first_frame + i.to_f64())?)?
+    let raster = preview_raster(options.width, options.height)
+    raster.sample_limit = state.candidates_left
+    raster.tessellation_left = state.tessellation_left
+    state.beauty.material_output = source.material_output
+    let stats = BlendPreviewStats {}
+    for mesh in source.meshes {
+        blend_draw_mesh(source.data, source.ctx, mesh.object, mesh.mesh, source.camera,
+                        compose(view, mesh.matrix), options.color, mut raster, mut state.clay_materials, mut stats, mut state.beauty)?
+    }
+    state.candidates_left -= raster.samples
+    state.tessellation_left = raster.tessellation_left
+    move raster.frame
+}
+
+priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError, std.Malformed } {
+    let output = options.output
+    if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
+    if !options.camera.is_empty() { fail blend_video_error("uses the saved active camera; omit --camera") }
+    let ctx = blend_context(data)?
+    if !ctx.index.linked.is_empty() { fail blend_video_error("linked Blender IDs are not supported") }
+    let dna = ctx.dna
+    let (scene_block, scene, links) = blend_preview_scene(data, ctx)?
+    if blend_pointer(data, dna, scene, "adt")? != 0 || blend_pointer(data, dna, scene, "set")? != 0 {
+        fail blend_video_error("scene animation/drivers and background scenes are not supported")
+    }
+    let editing = blend_pointer(data, dna, scene, "ed")?
+    if editing != 0 {
+        let ed = blend_record(dna, blend_local(ctx, editing, scene_block.owner, "sequencer")?, "Editing")?
+        if blend_list(data, dna, ed, "seqbase")?.first != 0 {
+            fail blend_video_error("sequencer strips are not supported")
+        }
+    }
+    let markers = blend_links(data, ctx, blend_list(data, dna, scene, "markers")?, scene_block.owner, "TimeMarker", "", false)?
+    for marker in markers {
+        let row = blend_record(dna, blend_local(ctx, marker.address, scene_block.owner, "TimeMarker")?, "TimeMarker")?
+        if blend_pointer(data, dna, row, "camera")? != 0 { fail blend_video_error("camera markers and cuts are not supported") }
+    }
+    let address = blend_pointer(data, dna, scene, "camera")?
+    if address == 0 { fail blend_video_error("scene has no saved active camera") }
+    let cb = blend_id(data, ctx, address, BLEND_OB, "active camera object")?
+    let obj = blend_object(data, ctx, cb)?
+    if obj.linked || obj.kind != 11 { fail blend_video_error("requires a local active Camera object") }
+    let .Some(ci) = obj.data_block else { fail blend_video_error("requires local active Camera data") }
+    let camera_data = blend_record(dna, ctx.blocks.rows[ci], "Camera")?
+    if blend_pointer(data, dna, camera_data, "adt")? != 0 { fail blend_video_error("Camera data animation and drivers are not supported") }
+    if blend_integer(data, dna, camera_data, "type")? != 0 { fail blend_video_error("requires a perspective camera") }
+    let motion = blend_camera_motion(data, ctx, cb)?
+    let r = blend_embedded(dna, scene, "r", "RenderData")?
+    let fps = blend_integer(data, dna, r, "frs_sec")?
+    let first = blend_integer(data, dna, r, "sfra")?
+    let last = blend_integer(data, dna, r, "efra")?
+    if fps < 1 || fps > 120 || blend_float(data, dna, r, "frs_sec_base")? != 1.0 {
+        fail blend_video_error("requires a whole saved frame rate from 1 to 120 fps (FPS base 1)")
+    }
+    if first < -1000000 || last > 1000000 || first > last || blend_integer(data, dna, r, "frame_step")? != 1 ||
+       blend_integer(data, dna, r, "images")? != blend_integer(data, dna, r, "framapto")? ||
+       blend_float(data, dna, r, "framelen")? != 1.0 {
+        fail blend_video_error("requires a valid saved frame range, frame step 1 and no time remapping")
+    }
+    // Blender 5.2 R_BORDER and R_MULTIVIEW change camera framing/render targets.
+    if (blend_integer(data, dna, r, "mode")? & 512) != 0 ||
+       (blend_integer(data, dna, r, "scemode")? & 2097152) != 0 {
+        fail blend_video_error("render borders and multiview are not supported")
+    }
+    let (width, height) = blend_snapshot_size(data, dna, r, options)?
+    if width % 2 != 0 || height % 2 != 0 { fail blend_video_error("MP4 requires even width and height") }
+    options.width = width
+    options.height = height
+    let available = (last - first + 1).to_f64()
+    let duration = available/fps.to_f64()
+    let end = options.end ?? duration
+    if end <= options.time || end > duration {
+        fail blend_video_error("video end must be greater than start and within the saved scene duration")
+    }
+    let offset = options.time * fps.to_f64()
+    let rounded = std.f64.round(offset)
+    if std.f64.abs(offset - rounded) > 1e-8 {
+        fail blend_video_error("--time must align with a saved frame at scene fps")
+    }
+    // Compare the candidate in seconds: multiplying can round onto a frame
+    // boundary, and a fixed epsilon can discard an end just past that boundary.
+    let candidate = std.f64.floor(end * fps.to_f64())
+    let stop = std.f64.min(available, if candidate/fps.to_f64() < end { candidate + 1.0 } else { candidate })
+    if stop <= rounded { fail blend_video_error("video end must follow the aligned start frame") }
+    let frames = stop.to_u64() - rounded.to_u64()
+    if frames > 1800 || width*height > 400000000/frames {
+        fail blend_video_error("work limit exceeded (1800 frames, 400 million frame pixels); reduce the time span or resolution")
+    }
+    let xasp = blend_float(data, dna, r, "xasp")?
+    let yasp = blend_float(data, dna, r, "yasp")?
+    if xasp <= 0.0 || yasp <= 0.0 { fail blend_video_error("invalid Blender pixel aspect") }
+    let camera = blend_snapshot_camera(data, ctx, obj, width.to_f64()*xasp/(height.to_f64()*yasp))?
+    let meshes = blend_video_meshes(data, ctx, links, frames, options.color)?
+    let material_output = if options.color { blend_color_output(data, dna, r) } else { BlendOutputPolicy.Clay }
+    let name = obj.name
+    let source = BlendVideoScene { data: move data, ctx: move ctx, camera, motion: move motion,
+                                   first_frame: first.to_f64()+rounded, meshes: move meshes, material_output }
+    let mode = if options.color { "color" } else { "clay" }
+    let mesh_count = source.meshes.len()
+    let input = PreviewVideoSource.Blend(move source)
+    publish_preview_video(input, options, fps.to_u64(), frames)?
+    std.sys.Stdio.eprintln("bloodforge stage: Blender native $mode camera preview ($name; $frames frames at $fps fps; $width x $height; $mesh_count static mesh objects)")
+    std.sys.Stdio.eprintln("bloodforge stage: direct camera location and XYZ Euler keys, native raster only; no Blender lighting, shader evaluation, compositing or depth of field")
+}

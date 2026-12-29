@@ -1,0 +1,201 @@
+namespace bloodforge
+
+@derive(Copy)
+priv struct BlendCameraKey {
+    frame: f64
+    value: f64
+    linear: bool
+}
+
+priv struct BlendCameraCurve {
+    channel: u64
+    keys: Vec<BlendCameraKey>
+}
+
+priv struct BlendCameraMotion {
+    base: [f64; 6]
+    curves: Vec<BlendCameraCurve>
+}
+
+priv fn blend_video_error(reason: str) -> StageError {
+    StageError { reason: "native .blend video: $reason" }
+}
+
+priv fn blend_action_ptrs(data: [u8], ctx: BlendContext, action: BlendBlock,
+                          row: BlendRecord, field: str, count: u64) -> BlendBlock fails { StageError } {
+    let ptr = blend_member(ctx.dna, row, field)?
+    if ptr.pointers != 2 || ptr.array || ptr.len != 8 { fail blend_dna_error("expected action pointer array $field") }
+    let block = blend_owned_required(ctx, action, std.bytes.load_u64_le(data, ptr.at), field)?
+    if block.struct_index != 0 || block.len != count*8 || block.count != 1 {
+        fail blend_dna_error("invalid action pointer array $field")
+    }
+    block
+}
+
+priv fn blend_action_item(data: [u8], ctx: BlendContext, action: BlendBlock,
+                          pointers: BlendBlock, index: u64, kind: str) -> BlendRecord fails { StageError } {
+    if index >= pointers.len/8 { fail blend_dna_error("action pointer index out of bounds") }
+    let block = blend_owned_required(ctx, action, std.bytes.load_u64_le(data, pointers.at + index*8), kind)?
+    blend_record(ctx.dna, block, kind)?
+}
+
+priv fn blend_single_action_item(data: [u8], ctx: BlendContext, action: BlendBlock, row: BlendRecord,
+                                 field: str, count_field: str, kind: str) -> BlendRecord fails { StageError } {
+    if blend_integer(data, ctx.dna, row, count_field)? != 1 {
+        fail blend_video_error("camera action needs exactly one $kind")
+    }
+    let pointers = blend_action_ptrs(data, ctx, action, row, field, 1)?
+    blend_action_item(data, ctx, action, pointers, 0, kind)?
+}
+
+priv fn blend_camera_curve(data: [u8], ctx: BlendContext, action: BlendBlock, row: BlendRecord)
+    -> BlendCameraCurve fails { StageError } {
+    let dna = ctx.dna
+    let flags = blend_integer(data, dna, row, "flag")?
+    // Blender 5.2 selection/visibility/active bits only. Reject special evaluation flags.
+    if flags < 0 || flags > 7 || blend_integer(data, dna, row, "extend")? != 0 ||
+       blend_pointer(data, dna, row, "driver")? != 0 || blend_pointer(data, dna, row, "fpt")? != 0 ||
+       blend_list(data, dna, row, "modifiers")?.first != 0 {
+        fail blend_video_error("unsupported camera F-curve flags, driver, sampled points, modifier or extrapolation")
+    }
+    let group = blend_pointer(data, dna, row, "grp")?
+    if group != 0 {
+        let block = blend_owned_required(ctx, action, group, "camera action group")?
+        let record = blend_record(dna, block, "bActionGroup")?
+        if (blend_integer(data, dna, record, "flag")? & 16) != 0 {
+            fail blend_video_error("muted camera action groups are not supported")
+        }
+    }
+    let path = blend_owned_required(ctx, action, blend_pointer(data, dna, row, "rna_path")?, "camera F-curve path")?
+    let axis = blend_integer(data, dna, row, "array_index")?
+    if axis < 0 || axis >= 3 || path.struct_index != 0 || path.count != 1 {
+        fail blend_video_error("invalid camera F-curve channel")
+    }
+    let channel = if path.len == 9 && blend_tag(data, path.at, "location") && data[path.at+8] == 0 {
+        axis.to_u64()
+    } else if path.len == 15 && blend_tag(data, path.at, "rotation_euler") && data[path.at+14] == 0 {
+        3 + axis.to_u64()
+    } else {
+        fail blend_video_error("camera F-curves may target only location and rotation_euler")
+    }
+    let count = blend_integer(data, dna, row, "totvert")?
+    let block = blend_owned_required(ctx, action, blend_pointer(data, dna, row, "bezt")?, "camera keyframes")?
+    if count < 1 || count > 4096 || count.to_u64() != block.count {
+        fail blend_video_error("invalid camera keyframe count (limit 4096 per channel)")
+    }
+    let keys = Vec.with_capacity<BlendCameraKey>(block.count)
+    let previous = -1000001.0
+    for i in 0..block.count {
+        let key = blend_record_item(dna, block, "BezTriple", i)?
+        let vec = blend_float_array(data, dna, key, "vec", 9)?
+        // vec[1] is the authored (frame, value); the two handles are unused.
+        let frame = vec[3]
+        if frame <= previous || frame < -1000000.0 || frame > 1000000.0 || std.f64.abs(vec[4]) > 1e6 {
+            fail blend_video_error("camera keys must be strictly ordered and inside numeric limits")
+        }
+        // Blender's exact-key tolerance can change a Constant segment at an
+        // integer sample before a fractional key. Only accept whole frames.
+        if frame != std.f64.round(frame) { fail blend_video_error("only whole-frame camera keys are supported") }
+        let ipo = blend_integer(data, dna, key, "ipo")?
+        if ipo != 0 && ipo != 1 { fail blend_video_error("camera key interpolation must be Constant or Linear") }
+        keys.push(BlendCameraKey { frame, value: vec[4], linear: ipo == 1 })
+        previous = frame
+    }
+    BlendCameraCurve { channel, keys: move keys }
+}
+
+priv fn blend_camera_motion(data: [u8], ctx: BlendContext, object: BlendBlock) -> BlendCameraMotion fails { StageError } {
+    let dna = ctx.dna
+    let row = blend_record(dna, object, "Object")?
+    if blend_pointer(data, dna, row, "parent")? != 0 || blend_pointer(data, dna, row, "track")? != 0 ||
+       blend_list(data, dna, row, "constraints")?.first != 0 {
+        fail blend_video_error("the active camera must be unparented and unconstrained")
+    }
+    if blend_integer(data, dna, row, "rotmode")? != 1 {
+        fail blend_video_error("the active camera must use XYZ Euler rotation")
+    }
+    let loc = blend_float_array(data, dna, row, "loc", 3)?
+    let rot = blend_float_array(data, dna, row, "rot", 3)?
+    let dloc = blend_float_array(data, dna, row, "dloc", 3)?
+    let drot = blend_float_array(data, dna, row, "drot", 3)?
+    let scale = blend_float_array(data, dna, row, "size", 3)?
+    let dscale = blend_float_array(data, dna, row, "dscale", 3)?
+    for i in 0..3 {
+        if dloc[i] != 0.0 || drot[i] != 0.0 || scale[i] != 1.0 || dscale[i] != 1.0 {
+            fail blend_video_error("camera scale and delta transforms must be default")
+        }
+        if std.f64.abs(loc[i]) > 1e6 || std.f64.abs(rot[i]) > 1e6 {
+            fail blend_video_error("saved camera transform is outside numeric limits")
+        }
+    }
+    let adt_addr = blend_pointer(data, dna, row, "adt")?
+    if adt_addr == 0 { fail blend_video_error("the active camera has no direct transform action") }
+    let adt = blend_record(dna, blend_owned_required(ctx, object, adt_addr, "camera AnimData")?, "AnimData")?
+    if blend_list(data, dna, adt, "nla_tracks")?.first != 0 || blend_pointer(data, dna, adt, "tmpact")? != 0 ||
+       blend_pointer(data, dna, adt, "act_track")? != 0 || blend_pointer(data, dna, adt, "actstrip")? != 0 ||
+       blend_list(data, dna, adt, "drivers")?.first != 0 || blend_list(data, dna, adt, "overrides")?.first != 0 ||
+       blend_integer(data, dna, adt, "flag")? != 0 || blend_integer(data, dna, adt, "act_blendmode")? != 0 ||
+       blend_integer(data, dna, adt, "act_extendmode")? != 0 || blend_float(data, dna, adt, "act_influence")? != 1.0 {
+        fail blend_video_error("camera NLA, drivers, overrides and non-default action evaluation are not supported")
+    }
+    let action = blend_id(data, ctx, blend_pointer(data, dna, adt, "action")?, BLEND_AC, "camera action")?
+    if action.code == BLEND_LINK_PLACEHOLDER { fail blend_video_error("linked camera actions are not supported") }
+    let act = blend_record(dna, action, "bAction")?
+    if blend_integer(data, dna, act, "flag")? != 0 { fail blend_video_error("non-default camera action flags are not supported") }
+    let layer = blend_single_action_item(data, ctx, action, act, "layer_array", "layer_array_num", "ActionLayer")?
+    if blend_integer(data, dna, layer, "layer_flags")? != 0 || blend_integer(data, dna, layer, "layer_mix_mode")? != 0 ||
+       blend_float(data, dna, layer, "influence")? != 1.0 {
+        fail blend_video_error("camera action layer needs default flags, mix mode and full influence")
+    }
+    let strip = blend_single_action_item(data, ctx, action, layer, "strip_array", "strip_array_num", "ActionStrip")?
+    if blend_integer(data, dna, strip, "strip_type")? != 0 || blend_integer(data, dna, strip, "data_index")? != 0 ||
+       blend_float_bits(data, dna, strip, "frame_start")? != 0xff800000 ||
+       blend_float_bits(data, dna, strip, "frame_end")? != 0x7f800000 || blend_float(data, dna, strip, "frame_offset")? != 0.0 {
+        fail blend_video_error("camera action needs an unbounded, unshifted keyframe strip")
+    }
+    let slot = blend_single_action_item(data, ctx, action, act, "slot_array", "slot_array_num", "ActionSlot")?
+    let strip_data = blend_single_action_item(data, ctx, action, act, "strip_keyframe_data_array",
+                                              "strip_keyframe_data_array_num", "ActionStripKeyframeData")?
+    let bag = blend_single_action_item(data, ctx, action, strip_data, "channelbag_array", "channelbag_array_num", "ActionChannelBag")?
+    let handle = blend_integer(data, dna, adt, "slot_handle")?
+    if handle <= 0 || blend_integer(data, dna, slot, "idtype")? != BLEND_OB.to_i64() ||
+       blend_integer(data, dna, slot, "handle")? != handle || blend_integer(data, dna, bag, "slot_handle")? != handle {
+        fail blend_video_error("camera action slot does not match the Object and channel bag")
+    }
+    let count = blend_integer(data, dna, bag, "fcurve_array_num")?
+    if count < 1 || count > 6 { fail blend_video_error("camera action needs one to six transform F-curves") }
+    let pointers = blend_action_ptrs(data, ctx, action, bag, "fcurve_array", count.to_u64())?
+    let curves: Vec<BlendCameraCurve> = []
+    let seen: Set<u64> = Set.new()
+    for i in 0..count.to_u64() {
+        let curve = blend_camera_curve(data, ctx, action, blend_action_item(data, ctx, action, pointers, i, "FCurve")?)?
+        if !seen.insert(curve.channel) { fail blend_video_error("duplicate camera animation channel") }
+        curves.push(move curve)
+    }
+    BlendCameraMotion { base: [loc[0], loc[1], loc[2], rot[0], rot[1], rot[2]], curves: move curves }
+}
+
+priv fn blend_camera_value(keys: Vec<BlendCameraKey>, frame: f64) -> f64 {
+    if frame <= keys[0].frame { return keys[0].value }
+    let lo: u64 = 0
+    let hi = keys.len() - 1
+    if frame >= keys[hi].frame { return keys[hi].value }
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo)/2
+        if frame < keys[mid].frame { hi = mid } else { lo = mid }
+    }
+    let a = keys[lo]
+    let b = keys[hi]
+    if !a.linear { return a.value }
+    std.f64.lerp(a.value, b.value, (frame - a.frame)/(b.frame - a.frame))
+}
+
+priv fn blend_camera_matrix(motion: BlendCameraMotion, frame: f64) -> StageMatrix fails { StageError } {
+    let trs = motion.base
+    for curve in motion.curves { trs[curve.channel] = blend_camera_value(curve.keys, frame) }
+    local_matrix(StageTransform {
+        translation: [trs[0], trs[1], trs[2], 0.0],
+        rotation: blend_euler([trs[3], trs[4], trs[5]], 1)?,
+        scale: [1.0, 1.0, 1.0, 0.0],
+    })?
+}
