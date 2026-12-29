@@ -9,11 +9,34 @@ priv struct BlendVideoMesh {
 priv struct BlendVideoScene {
     data: Vec<u8>
     ctx: BlendContext
-    camera: PreviewCamera
-    motion: BlendCameraMotion
-    first_frame: f64
+    cameras: Vec<BlendVideoCamera>
+    cuts: Vec<BlendCameraCut>
+    first_frame: i64
     meshes: Vec<BlendVideoMesh>
     material_output: BlendOutputPolicy
+}
+
+priv struct BlendVideoCamera {
+    name: str
+    optics: PreviewCamera
+    view: BlendVideoCameraView
+}
+
+priv enum BlendVideoCameraView {
+    Fixed(StageMatrix),
+    Animated(BlendCameraMotion),
+}
+
+@derive(Copy)
+priv struct BlendCameraCut {
+    frame: i64
+    camera: u64
+}
+
+@derive(Copy)
+priv struct BlendCameraMarker {
+    frame: i64
+    address: u64
 }
 
 priv struct BlendVideoRender {
@@ -21,6 +44,126 @@ priv struct BlendVideoRender {
     clay_materials: Map<u64, bool> = Map.new()
     candidates_left: u64 = PREVIEW_CANDIDATE_PIXELS
     tessellation_left: Option<u64> = .Some(30000000)
+}
+
+priv fn blend_video_camera(data: [u8], ctx: BlendContext, block: BlendBlock, aspect: f64)
+    -> BlendVideoCamera fails { StageError } {
+    let obj = blend_object(data, ctx, block)?
+    let name = obj.name
+    if obj.linked || obj.kind != 11 { fail blend_video_error("$name: requires a local Camera object") }
+    let .Some(ci) = obj.data_block else { fail blend_video_error("$name: requires local Camera data") }
+    let camera_data = blend_record(ctx.dna, ctx.blocks.rows[ci], "Camera")?
+    if blend_pointer(data, ctx.dna, camera_data, "adt")? != 0 {
+        fail blend_video_error("$name: Camera data animation and drivers are not supported")
+    }
+    if blend_integer(data, ctx.dna, camera_data, "type")? != 0 { fail blend_video_error("$name: requires a perspective camera") }
+    let optics = blend_snapshot_camera(data, ctx, obj, aspect)?
+    let view = blend_video_camera_view(data, ctx, block) catch {
+        StageError { reason } => fail StageError { reason: "$name: $reason" },
+    }
+    BlendVideoCamera { name: name.clone(), optics, view: move view }
+}
+
+priv fn blend_video_camera_view(data: [u8], ctx: BlendContext, block: BlendBlock)
+    -> BlendVideoCameraView fails { StageError } {
+    let dna = ctx.dna
+    let row = blend_video_camera_object(data, dna, block)?
+    if blend_pointer(data, dna, row, "adt")? != 0 { return .Animated(blend_camera_motion(data, ctx, block)?) }
+    let scale = blend_float_array(data, dna, row, "size", 3)?
+    let delta = blend_float_array(data, dna, row, "dscale", 3)?
+    for i in 0..3 {
+        if scale[i] != 1.0 || delta[i] != 1.0 { fail blend_video_error("fixed cameras must have unit scale") }
+    }
+    .Fixed(preview_view(blend_local_matrix(data, dna, row)?)?)
+}
+
+priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: BlendRecord,
+                            aspect: f64, switch_cameras: bool, first: i64, last: i64)
+    -> (Vec<BlendVideoCamera>, Vec<BlendCameraCut>) fails { StageError } {
+    let cameras: Vec<BlendVideoCamera> = []
+    let cuts: Vec<BlendCameraCut> = []
+    let markers: Vec<BlendCameraMarker> = []
+    let hidden_animated: Vec<BlendCameraMarker> = []
+    let hidden: Set<u64> = Set.new()
+    let marked_frames: Set<i64> = Set.new()
+    let dna = ctx.dna
+    if switch_cameras {
+        let links = blend_links(data, ctx, blend_list(data, dna, scene, "markers")?, owner, "TimeMarker", "", false)?
+        for marker in links {
+            let row = blend_record(dna, blend_local(ctx, marker.address, owner, "TimeMarker")?, "TimeMarker")?
+            let address = blend_pointer(data, dna, row, "camera")?
+            if address == 0 || hidden.contains(address) { continue }
+            let frame = blend_integer(data, dna, row, "frame")?
+            // Blender 5.2 BKE_scene_camera_switch_find: first eligible marker
+            // in saved list order wins ties; the earliest shot extends backward.
+            if marked_frames.contains(frame) { continue }
+            if frame < -1048574 || frame > 1048574 { fail blend_video_error("camera marker frame is outside Blender's frame range") }
+            let block = blend_id(data, ctx, address, BLEND_OB, "camera marker target")?
+            let object = blend_record(dna, block, "Object")?
+            if (blend_integer(data, dna, object, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 {
+                if blend_pointer(data, dna, object, "adt")? != 0 {
+                    hidden_animated.push(BlendCameraMarker { frame, address })
+                } else {
+                    let _ = hidden.insert(address)
+                }
+                continue
+            }
+            let _ = marked_frames.insert(frame)
+            markers.push(BlendCameraMarker { frame, address })
+        }
+    }
+    markers.sort_by_key({ marker => marker.frame })
+    let start: u64 = 0
+    while start + 1 < markers.len() && markers[start + 1].frame <= first { start += 1 }
+    for marker in hidden_animated {
+        // A hidden camera may animate hide_render. It matters only if showing
+        // it could win a sampled frame, including the earliest-marker fallback.
+        if !markers.is_empty() && (marker.frame > std.num.max(last, markers[0].frame) ||
+           (markers[0].frame <= first && marker.frame < markers[start].frame)) { continue }
+        let block = blend_id(data, ctx, marker.address, BLEND_OB, "camera marker target")?
+        let name = blend_id_name(data, dna, blend_record(dna, block, "Object")?, "OB")?
+        fail blend_video_error("$name: render-hidden camera marker targets must not have Object animation or drivers")
+    }
+    if markers.is_empty() {
+        let address = blend_pointer(data, dna, scene, "camera")?
+        if address == 0 { fail blend_video_error("scene has no saved active camera") }
+        let block = blend_id(data, ctx, address, BLEND_OB, "active camera object")?
+        cameras.push(blend_video_camera(data, ctx, block, aspect)?)
+    } else {
+        let indices: Map<u64, u64> = Map.new()
+        let keys: u64 = 0
+        // The first selected marker can lie before the clip, or after it if
+        // Blender extends the earliest shot backward. All later cuts must be sampled.
+        for i in start..markers.len() {
+            let marker = markers[i]
+            if i != start && marker.frame > last { break }
+            let index = if indices.lookup(marker.address) is .Some(index) { index } else {
+                let block = blend_id(data, ctx, marker.address, BLEND_OB, "camera marker target")?
+                let camera = blend_video_camera(data, ctx, block, aspect)?
+                if camera.view is .Animated(motion) {
+                    for curve in motion.curves { keys += curve.keys.len() }
+                }
+                if keys > 262144 { fail blend_video_error("camera keyframe work limit exceeded") }
+                let index = cameras.len()
+                indices.insert(marker.address, index)
+                cameras.push(move camera)
+                index
+            }
+            cuts.push(BlendCameraCut { frame: marker.frame, camera: index })
+        }
+    }
+    (move cameras, move cuts)
+}
+
+priv fn blend_video_camera_index(cuts: Vec<BlendCameraCut>, frame: i64) -> u64 {
+    if cuts.is_empty() { return 0 }
+    let lo: u64 = 0
+    let hi = cuts.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo)/2
+        if frame < cuts[mid].frame { hi = mid } else { lo = mid }
+    }
+    cuts[lo].camera
 }
 
 priv fn blend_video_material_static(data: [u8], ctx: BlendContext, addr: u64) fails { StageError } {
@@ -53,7 +196,7 @@ priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
         let kind = blend_integer(data, ctx.dna, row, "type")?
         // A saved render-hidden object may be visible on other frames.
         if kind != 10 && kind != 11 && blend_pointer(data, ctx.dna, row, "adt")? != 0 {
-            fail blend_video_error("static mesh scenes cannot have object animation outside the active camera")
+            fail blend_video_error("static mesh scenes cannot have object animation outside the cameras")
         }
         if (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 { continue }
         // Blender 5.2 OB_DUPLI: vertex, collection, face and particle instances.
@@ -107,14 +250,20 @@ priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
 
 priv fn blend_video_frame(source: BlendVideoScene, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
     -> PreviewFrame needs { BeautyCpu } fails { StageError } {
-    let view = preview_view(blend_camera_matrix(source.motion, source.first_frame + i.to_f64())?)?
+    let frame = source.first_frame + i.to_i64()
+    let index = blend_video_camera_index(source.cuts, frame)
+    let .Some(camera) = source.cameras.get_view(index) else { fail blend_video_error("invalid camera timeline") }
+    let view = match camera.view {
+        .Fixed(view) => view,
+        .Animated(motion) => preview_view(blend_camera_matrix(motion, frame.to_f64())?)?,
+    }
     let raster = preview_raster(options.width, options.height)
     raster.sample_limit = state.candidates_left
     raster.tessellation_left = state.tessellation_left
     state.beauty.material_output = source.material_output
     let stats = BlendPreviewStats {}
     for mesh in source.meshes {
-        blend_draw_mesh(source.data, source.ctx, mesh.object, mesh.mesh, source.camera,
+        blend_draw_mesh(source.data, source.ctx, mesh.object, mesh.mesh, camera.optics,
                         compose(view, mesh.matrix), options.color, mut raster, mut state.clay_materials, mut stats, mut state.beauty)?
     }
     state.candidates_left -= raster.samples
@@ -126,7 +275,7 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError, std.Malformed } {
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
-    if !options.camera.is_empty() { fail blend_video_error("uses the saved active camera; omit --camera") }
+    if !options.camera.is_empty() { fail blend_video_error("uses the saved active camera or timeline cameras; omit --camera") }
     let ctx = blend_context(data)?
     if !ctx.index.linked.is_empty() { fail blend_video_error("linked Blender IDs are not supported") }
     let dna = ctx.dna
@@ -141,22 +290,8 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
             fail blend_video_error("sequencer strips are not supported")
         }
     }
-    let markers = blend_links(data, ctx, blend_list(data, dna, scene, "markers")?, scene_block.owner, "TimeMarker", "", false)?
-    for marker in markers {
-        let row = blend_record(dna, blend_local(ctx, marker.address, scene_block.owner, "TimeMarker")?, "TimeMarker")?
-        if blend_pointer(data, dna, row, "camera")? != 0 { fail blend_video_error("camera markers and cuts are not supported") }
-    }
-    let address = blend_pointer(data, dna, scene, "camera")?
-    if address == 0 { fail blend_video_error("scene has no saved active camera") }
-    let cb = blend_id(data, ctx, address, BLEND_OB, "active camera object")?
-    let obj = blend_object(data, ctx, cb)?
-    if obj.linked || obj.kind != 11 { fail blend_video_error("requires a local active Camera object") }
-    let .Some(ci) = obj.data_block else { fail blend_video_error("requires local active Camera data") }
-    let camera_data = blend_record(dna, ctx.blocks.rows[ci], "Camera")?
-    if blend_pointer(data, dna, camera_data, "adt")? != 0 { fail blend_video_error("Camera data animation and drivers are not supported") }
-    if blend_integer(data, dna, camera_data, "type")? != 0 { fail blend_video_error("requires a perspective camera") }
-    let motion = blend_camera_motion(data, ctx, cb)?
     let r = blend_embedded(dna, scene, "r", "RenderData")?
+    let render_mode = blend_integer(data, dna, r, "mode")?
     let fps = blend_integer(data, dna, r, "frs_sec")?
     let first = blend_integer(data, dna, r, "sfra")?
     let last = blend_integer(data, dna, r, "efra")?
@@ -169,7 +304,7 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
         fail blend_video_error("requires a valid saved frame range, frame step 1 and no time remapping")
     }
     // Blender 5.2 R_BORDER and R_MULTIVIEW change camera framing/render targets.
-    if (blend_integer(data, dna, r, "mode")? & 512) != 0 ||
+    if (render_mode & 512) != 0 ||
        (blend_integer(data, dna, r, "scemode")? & 2097152) != 0 {
         fail blend_video_error("render borders and multiview are not supported")
     }
@@ -200,16 +335,20 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
     let xasp = blend_float(data, dna, r, "xasp")?
     let yasp = blend_float(data, dna, r, "yasp")?
     if xasp <= 0.0 || yasp <= 0.0 { fail blend_video_error("invalid Blender pixel aspect") }
-    let camera = blend_snapshot_camera(data, ctx, obj, width.to_f64()*xasp/(height.to_f64()*yasp))?
+    let first_frame = first + rounded.to_i64()
+    let last_frame = first + stop.to_i64() - 1
+    // R_NO_CAMERA_SWITCH leaves Scene.camera in effect even if markers exist.
+    let (cameras, cuts) = blend_video_cameras(data, ctx, scene_block.owner, scene,
+        width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame)?
     let meshes = blend_video_meshes(data, ctx, links, frames, options.color)?
     let material_output = if options.color { blend_color_output(data, dna, r) } else { BlendOutputPolicy.Clay }
-    let name = obj.name
-    let source = BlendVideoScene { data: move data, ctx: move ctx, camera, motion: move motion,
-                                   first_frame: first.to_f64()+rounded, meshes: move meshes, material_output }
+    let camera_label = if cameras.len() == 1 { cameras[0].name.clone() } else { "timeline cameras" }
+    let source = BlendVideoScene { data: move data, ctx: move ctx, cameras: move cameras, cuts: move cuts,
+                                   first_frame, meshes: move meshes, material_output }
     let mode = if options.color { "color" } else { "clay" }
     let mesh_count = source.meshes.len()
     let input = PreviewVideoSource.Blend(move source)
     publish_preview_video(input, options, fps.to_u64(), frames)?
-    std.sys.Stdio.eprintln("bloodforge stage: Blender native $mode camera preview ($name; $frames frames at $fps fps; $width x $height; $mesh_count static mesh objects)")
-    std.sys.Stdio.eprintln("bloodforge stage: direct camera location and XYZ Euler keys, native raster only; no Blender lighting, shader evaluation, compositing or depth of field")
+    std.sys.Stdio.eprintln("bloodforge stage: Blender native $mode camera preview ($camera_label; $frames frames at $fps fps; $width x $height; $mesh_count static mesh objects)")
+    std.sys.Stdio.eprintln("bloodforge stage: fixed cameras or direct camera location and XYZ Euler keys, native raster only; no Blender lighting, shader evaluation, compositing or depth of field")
 }

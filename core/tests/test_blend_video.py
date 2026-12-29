@@ -33,8 +33,8 @@ class BlendVideoTests(unittest.TestCase):
             (tools / 'ffmpeg').symlink_to(FFMPEG)
         self.env = {'PATH': str(tools)}
 
-    def run_video(self, fixture, *args, mode='--clay', program=BIN, env=None):
-        original = (FIXTURES / f'camera-video-{fixture}.blend').read_bytes()
+    def run_video(self, fixture, *args, mode='--clay', program=BIN, env=None, prefix='camera-video'):
+        original = (FIXTURES / f'{prefix}-{fixture}.blend').read_bytes()
         self.source.write_bytes(original)
         modes = [mode] if mode else []
         result = subprocess.run([program, 'stage', 'video', self.source, *modes, *args, '-o', self.output],
@@ -80,10 +80,12 @@ class BlendVideoTests(unittest.TestCase):
 
     def assert_matches_oracle(self, frames, indices, *, color, packed=False):
         oracle = json.loads((FIXTURES / 'camera-video-oracle.json').read_text())['samples']
-        self.assertEqual(len(frames), len(indices))
         self.assertEqual(len(set(frames)), len(frames))
-        for frame, index in zip(frames, indices):
-            quads = oracle[index]['uv']
+        self.assert_projected_landmarks(frames, [(i, oracle[i]['uv']) for i in indices], color=color, packed=packed)
+
+    def assert_projected_landmarks(self, frames, projections, *, color, packed=False):
+        self.assertEqual(len(frames), len(projections))
+        for frame, (index, quads) in zip(frames, projections):
             expected = [set(), set()]
             actual = [set(), set()]
             for i in range(W*H):
@@ -105,6 +107,62 @@ class BlendVideoTests(unittest.TestCase):
                 expected = [expected[0] | expected[1]]
             for got, want in zip(actual, expected):
                 self.assertGreater(len(got & want)/len(got | want), .94, (index, len(got), len(want)))
+
+    def timeline_projections(self, fixture, start, end):
+        oracle = json.loads((FIXTURES / f'{fixture}-oracle.json').read_text())
+        return [(s['frame'], [[corner[:2] for corner in obj['corners']] for obj in s['landmarks']])
+                for s in oracle['samples'] if start <= s['frame'] <= end]
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
+    def test_three_shot_video_matches_blender_at_each_frame_in_both_modes(self):
+        projections = self.timeline_projections('camera-cuts', 21, 31)
+        self.assertEqual([frame for frame, _ in projections], list(range(21, 32)))
+        for mode in ('--clay', '--color'):
+            with self.subTest(mode=mode):
+                result = self.run_video('three-shot', mode=mode, prefix='camera-cuts')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f'{self.output}\n')
+                self.assert_projected_landmarks(self.decode(), projections, color=mode == '--color')
+                self.output.unlink()
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
+    def test_bezier_shot_matches_blender_at_each_frame_in_both_modes(self):
+        projections = self.timeline_projections('camera-bezier', 21, 39)
+        self.assertEqual([frame for frame, _ in projections], list(range(21, 40)))
+        for mode in ('--clay', '--color'):
+            with self.subTest(mode=mode):
+                result = self.run_video('shot', mode=mode, prefix='camera-bezier')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f'{self.output}\n')
+                self.assert_projected_landmarks(self.decode(), projections, color=mode == '--color')
+                self.output.unlink()
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
+    def test_trimmed_clip_starts_on_cut_via_source_launcher(self):
+        result = self.run_video('three-shot', '--time', '.75', '--end', '2.25', mode='--color',
+                                prefix='camera-cuts', program=self.install_launcher())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_projected_landmarks(self.decode(), self.timeline_projections('camera-cuts', 24, 29), color=True)
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, 'requires independent MP4 encoding and decoding tools')
+    def test_clip_ending_at_orthographic_cut_only_renders_perspective_shots(self):
+        for mode in ('--clay', '--color'):
+            with self.subTest(mode=mode):
+                result = self.run_video('orthographic', '--end', '2', mode=mode, prefix='camera-cuts')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f'{self.output}\n')
+                self.assert_projected_landmarks(self.decode(), self.timeline_projections('camera-cuts', 21, 28), color=mode == '--color')
+                self.output.unlink()
+
+    def test_orthographic_marker_target_is_rejected_before_encoder(self):
+        for mode in ('--clay', '--color'):
+            with self.subTest(mode=mode):
+                result = self.run_video('orthographic', '--end', '2.25', mode=mode,
+                                        prefix='camera-cuts', env={'PATH': '/nonexistent'})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Fixed tight: requires a perspective camera', result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertFalse(self.output.exists())
 
     def install_launcher(self):
         layout = self.cwd / 'install'
@@ -131,10 +189,10 @@ class BlendVideoTests(unittest.TestCase):
         self.assertEqual(result.stdout, f'{self.output}\n')
         self.assert_matches_oracle(self.decode(), range(1, 4), color=True)
         self.output.unlink()
-        rejected = self.run_video('bezier', program=launcher)
-        self.assertIn('interpolation', rejected.stderr)
-        self.assertEqual(rejected.stdout, '')
-        self.assertFalse(self.output.exists())
+        bezier = self.run_video('bezier', program=launcher)
+        self.assertEqual(bezier.returncode, 0, bezier.stderr)
+        self.assertEqual(bezier.stdout, f'{self.output}\n')
+        self.assertEqual(len(self.decode()), 5)
 
     def test_blend_video_without_explicit_native_mode_stays_on_transition_route(self):
         launcher = self.install_launcher()
@@ -153,7 +211,7 @@ class BlendVideoTests(unittest.TestCase):
         self.assert_matches_oracle(self.decode(), range(5), color=True, packed=True)
 
     def test_unsupported_authored_features_fail_before_encoder(self):
-        for name, diagnostic in [('bezier', 'interpolation'), ('lens', 'Camera data'), ('cut', 'camera marker'),
+        for name, diagnostic in [('lens', 'Camera data'),
                                  ('parent', 'unparented'), ('nla', 'NLA'), ('mesh', 'static mesh'),
                                  ('fractional', 'whole-frame camera keys')]:
             with self.subTest(name=name):

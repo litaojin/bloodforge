@@ -11,6 +11,9 @@ __pycache__/
 .env.*
 *.blend
 !/core/tests/fixtures/camera-video-*.blend
+!/core/tests/fixtures/camera-cuts-three-shot.blend
+!/core/tests/fixtures/camera-cuts-orthographic.blend
+!/core/tests/fixtures/camera-bezier-shot.blend
 *.blend1
 *.mp4
 *.tar.gz

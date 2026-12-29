@@ -1,10 +1,19 @@
 namespace bloodforge
 
 @derive(Copy)
+priv enum BlendCameraInterpolation {
+    Constant
+    Linear
+    Bezier
+}
+
+@derive(Copy)
 priv struct BlendCameraKey {
     frame: f64
     value: f64
-    linear: bool
+    left: [f64; 2]
+    right: [f64; 2]
+    interpolation: BlendCameraInterpolation
 }
 
 priv struct BlendCameraCurve {
@@ -85,34 +94,52 @@ priv fn blend_camera_curve(data: [u8], ctx: BlendContext, action: BlendBlock, ro
     }
     let keys = Vec.with_capacity<BlendCameraKey>(block.count)
     let previous = -1000001.0
+    let previous_bezier = false
     for i in 0..block.count {
         let key = blend_record_item(dna, block, "BezTriple", i)?
         let vec = blend_float_array(data, dna, key, "vec", 9)?
-        // vec[1] is the authored (frame, value); the two handles are unused.
+        // BezTriple.vec stores the left handle, the key and the right handle.
         let frame = vec[3]
         if frame <= previous || frame < -1000000.0 || frame > 1000000.0 || std.f64.abs(vec[4]) > 1e6 {
             fail blend_video_error("camera keys must be strictly ordered and inside numeric limits")
         }
-        // Blender's exact-key tolerance can change a Constant segment at an
-        // integer sample before a fractional key. Only accept whole frames.
+        // Blender's exact-key tolerance can snap an integer sample to a nearby
+        // fractional key. Only accept whole frames.
         if frame != std.f64.round(frame) { fail blend_video_error("only whole-frame camera keys are supported") }
-        let ipo = blend_integer(data, dna, key, "ipo")?
-        if ipo != 0 && ipo != 1 { fail blend_video_error("camera key interpolation must be Constant or Linear") }
-        keys.push(BlendCameraKey { frame, value: vec[4], linear: ipo == 1 })
+        let interpolation: BlendCameraInterpolation = match blend_integer(data, dna, key, "ipo")? {
+            0 => .Constant,
+            1 => .Linear,
+            2 => .Bezier,
+            _ => fail blend_video_error("camera key interpolation must be Constant, Linear or Bézier"),
+        }
+        let bezier = interpolation is .Bezier
+        // Only bound handles used by a Bézier segment; Constant and Linear
+        // curves have never depended on the magnitude of their unused handles.
+        if (previous_bezier && (std.f64.abs(vec[0]) > 1e6 || std.f64.abs(vec[1]) > 1e6)) ||
+           (bezier && i + 1 < block.count && (std.f64.abs(vec[6]) > 1e6 || std.f64.abs(vec[7]) > 1e6)) {
+            fail blend_video_error("camera Bézier handle is outside numeric limits")
+        }
+        keys.push(BlendCameraKey { frame, value: vec[4], left: [vec[0], vec[1]], right: [vec[6], vec[7]], interpolation })
         previous = frame
+        previous_bezier = bezier
     }
     BlendCameraCurve { channel, keys: move keys }
 }
 
-priv fn blend_camera_motion(data: [u8], ctx: BlendContext, object: BlendBlock) -> BlendCameraMotion fails { StageError } {
-    let dna = ctx.dna
+priv fn blend_video_camera_object(data: [u8], dna: BlendDna, object: BlendBlock) -> BlendRecord fails { StageError } {
     let row = blend_record(dna, object, "Object")?
     if blend_pointer(data, dna, row, "parent")? != 0 || blend_pointer(data, dna, row, "track")? != 0 ||
        blend_list(data, dna, row, "constraints")?.first != 0 {
-        fail blend_video_error("the active camera must be unparented and unconstrained")
+        fail blend_video_error("camera must be unparented and unconstrained")
     }
+    row
+}
+
+priv fn blend_camera_motion(data: [u8], ctx: BlendContext, object: BlendBlock) -> BlendCameraMotion fails { StageError } {
+    let dna = ctx.dna
+    let row = blend_video_camera_object(data, dna, object)?
     if blend_integer(data, dna, row, "rotmode")? != 1 {
-        fail blend_video_error("the active camera must use XYZ Euler rotation")
+        fail blend_video_error("camera must use XYZ Euler rotation")
     }
     let loc = blend_float_array(data, dna, row, "loc", 3)?
     let rot = blend_float_array(data, dna, row, "rot", 3)?
@@ -129,7 +156,7 @@ priv fn blend_camera_motion(data: [u8], ctx: BlendContext, object: BlendBlock) -
         }
     }
     let adt_addr = blend_pointer(data, dna, row, "adt")?
-    if adt_addr == 0 { fail blend_video_error("the active camera has no direct transform action") }
+    if adt_addr == 0 { fail blend_video_error("camera has no direct transform action") }
     let adt = blend_record(dna, blend_owned_required(ctx, object, adt_addr, "camera AnimData")?, "AnimData")?
     if blend_list(data, dna, adt, "nla_tracks")?.first != 0 || blend_pointer(data, dna, adt, "tmpact")? != 0 ||
        blend_pointer(data, dna, adt, "act_track")? != 0 || blend_pointer(data, dna, adt, "actstrip")? != 0 ||
@@ -175,6 +202,100 @@ priv fn blend_camera_motion(data: [u8], ctx: BlendContext, object: BlendBlock) -
     BlendCameraMotion { base: [loc[0], loc[1], loc[2], rot[0], rot[1], rot[2]], curves: move curves }
 }
 
+priv fn blend_bezier_coefficients(a: f32, b: f32, c: f32, d: f32) -> [f32; 4] {
+    [a, 3.0*(b - a), 3.0*(a - 2.0*b + c), (d - a) + 3.0*(b - c)]
+}
+
+priv fn blend_bezier_limit_handle(x: f32, y: f32, handle: [f64; 2], span: f32) -> (f32, f32) {
+    let hx = handle[0].to_f32()
+    let hy = handle[1].to_f32()
+    let dx = x - hx
+    let extent = std.f32.abs(dx)
+    if extent > span {
+        // Keep float32 rounding on the corrected X as well as Y. Snapping X
+        // to the opposite key can change a near-stationary root substantially.
+        let fac = span/extent
+        return (x - fac*dx, y - fac*(y - hy))
+    }
+    (hx, hy)
+}
+
+priv fn blend_bezier_first_root(roots: [f64]) -> Option<f32> {
+    for root in roots {
+        let t = root.to_f32()
+        if t >= -1e-10 && t <= 1.000001 { return .Some(t) }
+    }
+    .None
+}
+
+priv fn blend_bezier_signed_cube_root(x: f64) -> f64 {
+    // Blender's sqrt3d uses this form, not cbrt; cancellation can be visible.
+    if x == 0.0 { return 0.0 }
+    let magnitude = std.f64.exp(std.f64.ln(std.f64.abs(x))/3.0)
+    if x < 0.0 { -magnitude } else { magnitude }
+}
+
+priv fn blend_bezier_root(c0: f64, c1: f64, c2: f64, c3: f64) -> Option<f32> {
+    // The Blender 5.2 findzero evaluator uses a double-precision closed-form
+    // solve on float32 coefficients. Bisection changes some nearly quadratic
+    // cases. Preserve the reference candidate order, including its endpoint slack.
+    // At most three candidates are checked; a non-finite result cannot pass.
+    if c3 == 0.0 {
+        if c2 != 0.0 {
+            let discr = c1*c1 - 4.0*c2*c0
+            if discr < 0.0 { return .None }
+            let delta = std.f64.sqrt(discr)
+            return blend_bezier_first_root([(-c1 - delta)/(2.0*c2), (-c1 + delta)/(2.0*c2)])
+        }
+        if c1 != 0.0 { return blend_bezier_first_root([-c0/c1]) }
+        return if c0 == 0.0 { .Some(0.0) } else { .None }
+    }
+    let a = (c2/c3)/3.0
+    let b = c1/c3
+    let p = b/3.0 - a*a
+    let q = (2.0*a*a*a - a*b + c0/c3)/2.0
+    let p3 = p*p*p
+    let discr = q*q + p3
+    if discr > 0.0 {
+        let delta = std.f64.sqrt(discr)
+        return blend_bezier_first_root([blend_bezier_signed_cube_root(-q + delta) +
+                                        blend_bezier_signed_cube_root(-q - delta) - a])
+    }
+    if discr == 0.0 {
+        let r = blend_bezier_signed_cube_root(-q)
+        return blend_bezier_first_root([2.0*r - a, -r - a])
+    }
+    let phase = std.f64.acos(-q/std.f64.sqrt(-p3))/3.0
+    let r = std.f64.sqrt(-p)
+    let c = std.f64.cos(phase)
+    let s = std.f64.sqrt(3.0 - 3.0*c*c)
+    blend_bezier_first_root([2.0*r*c - a, -r*(c + s) - a, -r*(c - s) - a])
+}
+
+priv fn blend_camera_bezier(a: BlendCameraKey, b: BlendCameraKey, frame: f64) -> f64 {
+    let x0 = a.frame.to_f32()
+    let x3 = b.frame.to_f32()
+    let y0 = a.value.to_f32()
+    let y3 = b.value.to_f32()
+    let out_y = a.right[1].to_f32()
+    let in_y = b.left[1].to_f32()
+    // Match Blender's float32 flat-value fast path, before correcting the handles.
+    let eps = 0.00000011920928955078125f32 // FLT_EPSILON
+    if std.f32.abs(y0 - y3) < eps && std.f32.abs(out_y - in_y) < eps && std.f32.abs(in_y - y3) < eps {
+        return a.value
+    }
+    let span = x3 - x0
+    let (x1, y1) = blend_bezier_limit_handle(x0, y0, a.right, span)
+    let (x2, y2) = blend_bezier_limit_handle(x3, y3, b.left, span)
+    let x = blend_bezier_coefficients(x0, x1, x2, x3)
+    let offset = x[0] - frame.to_f32()
+    let .Some(t) = blend_bezier_root(offset.to_f64(), x[1].to_f64(), x[2].to_f64(), x[3].to_f64()) else {
+        return 0.0 // Blender returns zero if no parameter passes its range check.
+    }
+    let y = blend_bezier_coefficients(y0, y1, y2, y3)
+    (y[0] + t*y[1] + t*t*y[2] + t*t*t*y[3]).to_f64()
+}
+
 priv fn blend_camera_value(keys: Vec<BlendCameraKey>, frame: f64) -> f64 {
     if frame <= keys[0].frame { return keys[0].value }
     let lo: u64 = 0
@@ -186,8 +307,12 @@ priv fn blend_camera_value(keys: Vec<BlendCameraKey>, frame: f64) -> f64 {
     }
     let a = keys[lo]
     let b = keys[hi]
-    if !a.linear { return a.value }
-    std.f64.lerp(a.value, b.value, (frame - a.frame)/(b.frame - a.frame))
+    if frame == a.frame { return a.value }
+    match a.interpolation {
+        .Constant => a.value,
+        .Linear => std.f64.lerp(a.value, b.value, (frame - a.frame)/(b.frame - a.frame)),
+        .Bezier => blend_camera_bezier(a, b, frame),
+    }
 }
 
 priv fn blend_camera_matrix(motion: BlendCameraMotion, frame: f64) -> StageMatrix fails { StageError } {
