@@ -42,6 +42,7 @@ Stage uses the saved active camera and aspect ratio unless you override them. Fo
 
 ## Documentation and development
 
+- [Repository layout: what each file does](docs/repository-layout.md)
 - [Stage user guide](stage/README.md) · [`.bf` geometry language](core/README.md) · [Optional Blender bridge](bridge/README.md)
 - [Render mode design](stage/render-modes-design.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 

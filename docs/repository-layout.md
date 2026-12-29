@@ -1,0 +1,127 @@
+# Repository layout
+
+This guide explains every version-controlled file in BloodForge. It covers source files, examples, tests, and project configuration, not machine-local build products or the original Autumn Blender scene.
+
+## How the pieces fit together
+
+1. The [`bloodforge` launcher](../bloodforge) selects a Python environment. [`bloodforge.py`](../bloodforge.py) handles legacy mesh commands or dispatches `stage` to [`stage/cli.py`](../stage/cli.py).
+2. Stage loads a `.bfs.json` project using the Blood-built mesh generator, reads `.blend` scene data directly, or loads GLB. All three routes feed the same internal scene representation.
+3. Stage evaluates transforms at the requested time and sends the scene to the CPU preview renderer or the optional Mitsuba path tracer. Optional OIDN filters the linear image before tone mapping; FFmpeg encodes MP4.
+
+The legacy [`bridge/`](#bridge--optional-blender-tools) is separate. It requires `bpy` and is never a fallback for Stage's direct `.blend` input. The Autumn EGL comparison is an example script, not the standard Stage renderer.
+
+## Repository root
+
+| File | Purpose |
+|---|---|
+| [`.gitignore`](../.gitignore) | Keeps environments, caches, output directories, and generated or personal scene/media files out of Git. |
+| [`README.md`](../README.md) | English landing page, quick start, and compatibility summary. |
+| [`README.zh-CN.md`](../README.zh-CN.md) | Simplified Chinese version of the landing page. |
+| [`CHANGELOG.md`](../CHANGELOG.md) | Release milestones and known limits. |
+| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow, test commands, and guidance on what not to commit. |
+| [`Makefile`](../Makefile) | Builds the Blood geometry executable and defines environment setup, test, and smoke-test targets. |
+| [`bloodforge`](../bloodforge) | Shell launcher; selects the independent Stage/native environment or the legacy command environment. |
+| [`bloodforge.py`](../bloodforge.py) | Python entry point. Runs the Blood executable, handles legacy mesh import/export and its optional bridge worker, or dispatches to Stage. |
+| [`requirements-stage.txt`](../requirements-stage.txt) | NumPy and Pillow dependencies for the Stage preview renderer and image handling. |
+| [`requirements-native.txt`](../requirements-native.txt) | Blender Asset Tracer and Zstandard for direct, read-only `.blend` input without `bpy`. |
+| [`requirements-beauty.txt`](../requirements-beauty.txt) | Mitsuba and Dr.Jit for the optional path tracer. |
+| [`requirements-denoise.txt`](../requirements-denoise.txt) | CPU Open Image Denoise bindings used by `--denoise`. |
+| [`requirements-blender.txt`](../requirements-blender.txt) | `bpy` for the separate legacy bridge and Blender-side checks. |
+| [`requirements-preview.txt`](../requirements-preview.txt) | ModernGL and EGL context dependencies used by the Autumn comparison example. |
+
+## `.github/` — GitHub configuration
+
+| File | Purpose |
+|---|---|
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | Linux CI: verifies and installs the pinned Blood toolchain and runs core and standalone Stage tests. |
+| [`.github/ISSUE_TEMPLATE/bug.md`](../.github/ISSUE_TEMPLATE/bug.md) | Bug report template for commands, expected and actual behavior, environment, and safe reproduction inputs. |
+| [`.github/ISSUE_TEMPLATE/feature.md`](../.github/ISSUE_TEMPLATE/feature.md) | Feature request template for the use case, proposal, acceptance check, and trade-offs. |
+| [`.github/pull_request_template.md`](../.github/pull_request_template.md) | PR template for scope, verification, and related issues. |
+
+## `docs/` — repository-wide documentation
+
+| File | Purpose |
+|---|---|
+| [`docs/repository-layout.md`](repository-layout.md) | This file map and entry-point guide. |
+
+## `core/` — Blood geometry executable
+
+| File | Purpose |
+|---|---|
+| [`core/.gitignore`](../core/.gitignore) | Ignores the executable when built directly under `core/`. |
+| [`core/README.md`](../core/README.md) | `.bf` command syntax, parameter limits, transform order, and executable contract. |
+| [`core/package.blood`](../core/package.blood) | Blood package manifest and main entry point. |
+| [`core/main.blood`](../core/main.blood) | Parses `.bf` geometry commands, builds and transforms primitive meshes, and emits a JSON scene. |
+| [`core/main_tests.blood`](../core/main_tests.blood) | Native Blood tests for the geometry implementation. |
+| [`core/tests/test_core.py`](../core/tests/test_core.py) | Runs the compiled program to check winding, topology, transforms, and malformed input. |
+
+## `stage/` — independent scene I/O and rendering
+
+| File | Purpose |
+|---|---|
+| [`stage/README.md`](../stage/README.md) | Stage command reference, project format, setup options, and compatibility limits. |
+| [`stage/render-modes-design.md`](../stage/render-modes-design.md) | Design for layout, clay, color, and final modes, including planned control passes and performance targets. |
+| [`stage/cli.py`](../stage/cli.py) | Implements `stage inspect`, `export`, `snapshot`, `video`, and `beauty`; handles atomic outputs and starts FFmpeg for MP4. |
+| [`stage/scene.py`](../stage/scene.py) | Loads `.bfs.json` projects, validates scene data, samples keyframes, and computes world transforms. |
+| [`stage/glb.py`](../stage/glb.py) | Reads and writes the supported GLB subset, including geometry, materials, cameras, lights, and transform animation. |
+| [`stage/blend_binary.py`](../stage/blend_binary.py) | Validates native `.blend` containers, bounds decompression, and exposes read-only Blender data blocks. |
+| [`stage/blend_scene.py`](../stage/blend_scene.py) | Maps the saved Blender scene and view layer to Stage nodes, transforms, cameras, and lights; records imported and unsupported features. |
+| [`stage/blend_mesh.py`](../stage/blend_mesh.py) | Decodes native mesh attributes, triangulates faces, and preserves material slots and UV seams. |
+| [`stage/blend_look.py`](../stage/blend_look.py) | Reads supported native material and image data, maps basic world and fog settings, and reports approximations. |
+| [`stage/render.py`](../stage/render.py) | CPU rasterizer for Stage's fast clay and color stills and video frames. |
+| [`stage/beauty.py`](../stage/beauty.py) | Configures the independent Mitsuba path tracer and converts rendered HDR frames to display images. |
+| [`stage/beauty_materials.py`](../stage/beauty_materials.py) | Maps Stage's textures, material parameters, glass, and emission to Mitsuba. |
+| [`stage/look.py`](../stage/look.py) | Validates and applies an optional render-only look file; this is not required for native `.blend` input. |
+| [`stage/denoise.py`](../stage/denoise.py) | Runs the CPU OIDN filter on linear HDR RGB frames before tone mapping. |
+
+## `bridge/` — optional Blender tools
+
+| File | Purpose |
+|---|---|
+| [`bridge/README.md`](../bridge/README.md) | Documents the mesh-only interchange API, Blender environment, and limits. |
+| [`bridge/blender_io.py`](../bridge/blender_io.py) | Uses `bpy` for legacy mesh-only `.blend` and GLB import/export. Not used by Stage's direct reader. |
+| [`bridge/clay_preview.py`](../bridge/clay_preview.py) | Uses Blender Cycles to render a clay snapshot and optional turntable frames from a trusted `.blend`. |
+| [`bridge/test_blender_io.py`](../bridge/test_blender_io.py) | Exercises the optional bridge with real Blender files and GLB round trips. |
+
+## `examples/` — sample projects and reproduction scripts
+
+| File | Purpose |
+|---|---|
+| [`examples/beacon.bf`](../examples/beacon.bf) | Small standalone `.bf` scene for geometry and legacy export checks. |
+| [`examples/room/room.bf`](../examples/room/room.bf) | Procedural meshes for the demo room, furniture, and walking proxy. |
+| [`examples/room/room.bfs.json`](../examples/room/room.bfs.json) | Editable Stage scene using those meshes; adds materials, lights, motion tracks, and two camera views. |
+| [`examples/room/beauty-look.json`](../examples/room/beauty-look.json) | Optional path-tracing overrides for the demo room. |
+| [`examples/room/grid.png`](../examples/room/grid.png) | Small bundled texture used by the room scene. |
+| [`examples/room/make_texture.py`](../examples/room/make_texture.py) | Recreates the room texture with Pillow. |
+| [`examples/autumn/README.md`](../examples/autumn/README.md) | Explains both the direct native walkthrough comparison and the separate, optional Blender-to-GLB beauty comparison. |
+| [`examples/autumn/render_modes.py`](../examples/autumn/render_modes.py) | Reads the original `.blend` and renders matching layout, clay, and color frame sequences with the EGL example rasterizer. |
+| [`examples/autumn/render_walk.py`](../examples/autumn/render_walk.py) | Defines the shared interior camera path and can render the original `.blend` with the path tracer. |
+| [`examples/autumn/prepare_beauty.py`](../examples/autumn/prepare_beauty.py) | Optional, explicit `bpy` converter for the historical GLB-plus-look comparison; it does not overwrite the `.blend`. |
+| [`examples/autumn/calibrate_look.py`](../examples/autumn/calibrate_look.py) | Produces a separate, tuned look file for that optional GLB comparison. |
+| [`examples/autumn/test_beauty_assets.py`](../examples/autumn/test_beauty_assets.py) | Checks the optional GLB handoff for framing, glazing, material bindings, and preservation of the original input. |
+
+## `tests/` — CLI, interoperability, and renderer checks
+
+| File | Purpose |
+|---|---|
+| [`tests/test_cli.py`](../tests/test_cli.py) | Tests legacy command behavior, export formats, overwrite protection, and error output. |
+| [`tests/test_stage_cli.py`](../tests/test_stage_cli.py) | Tests the independent Stage launcher, scene inspection, and missing-camera errors. |
+| [`tests/test_stage_scene.py`](../tests/test_stage_scene.py) | Checks `.bfs.json` loading, interpolation, hierarchy, and camera orientation. |
+| [`tests/test_stage_native_cli.py`](../tests/test_stage_native_cli.py) | Checks direct `.blend` CLI errors and the read-only boundary. |
+| [`tests/test_stage_blend_mesh.py`](../tests/test_stage_blend_mesh.py) | Tests serialized Blender containers, mesh attributes, triangulation, material slots, and UVs. |
+| [`tests/test_stage_blend_scene.py`](../tests/test_stage_blend_scene.py) | Tests saved scene and collection selection, transforms, cameras, lights, and compatibility reporting. |
+| [`tests/test_stage_blend_look.py`](../tests/test_stage_blend_look.py) | Checks native material, environment, fog and image handling, including relative-path restrictions. |
+| [`tests/test_stage_glb.py`](../tests/test_stage_glb.py) | Checks GLB structure, coordinate conversion, material and camera exchange, and timeline round trips. |
+| [`tests/test_stage_two_sided.py`](../tests/test_stage_two_sided.py) | Checks that two-sided materials survive GLB exchange and reflect light from the back in Mitsuba. |
+| [`tests/test_stage_render.py`](../tests/test_stage_render.py) | Pixel tests for CPU preview depth, lighting, clipping, textures, and camera motion. |
+| [`tests/test_stage_beauty.py`](../tests/test_stage_beauty.py) | Pixel tests for real Mitsuba renders, including lighting, fog, transparency-related paths, and camera behavior. |
+| [`tests/test_stage_beauty_materials.py`](../tests/test_stage_beauty_materials.py) | Tests real Mitsuba materials, normal maps, wood, HDR emission, and glass. |
+| [`tests/test_stage_look.py`](../tests/test_stage_look.py) | Tests render-only look files and related command validation. |
+| [`tests/test_stage_denoise.py`](../tests/test_stage_denoise.py) | Checks OIDN on HDR data and the `--denoise` CLI behavior. |
+| [`tests/check_native_autumn.py`](../tests/check_native_autumn.py) | Runs the direct-read and render acceptance check with only a copy of the original Autumn `.blend` in the input directory. |
+| [`tests/check_stage_blender.py`](../tests/check_stage_blender.py) | Runs the Blender-side GLB interoperability check for camera and object motion, lights, and textures. |
+| [`tests/smoke.py`](../tests/smoke.py) | End-to-end test for the compiled Blood core, legacy exporter, and real Blender bridge. |
+
+## Generated and local-only directories
+
+`bin/` contains compiled executables; `out/` contains generated models, images, and videos. `.stage-venv/` is the regular Stage environment, `.native-venv/` is the independent native-reader environment, and `.venv/` is the optional Blender bridge environment. Caches and the original `Autumn-Panoramic-Study.blend` are not tracked. See the [contribution guide](../CONTRIBUTING.md) for test and artifact conventions.

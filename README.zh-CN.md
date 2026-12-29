@@ -42,6 +42,7 @@ sh bloodforge stage beauty /path/to/scene.blend --width 800 --spp 24 -o out/nati
 
 ## 文档与开发
 
+- [仓库目录与文件说明（英文）](docs/repository-layout.md)
 - [Stage 使用指南](stage/README.md) · [`.bf` 几何脚本](core/README.md) · [可选 Blender 桥](bridge/README.md)
 - [渲染模式设计](stage/render-modes-design.md) · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)
 
