@@ -49,7 +49,7 @@ bloodforge stage beauty /path/to/scene.blend --width 800 --spp 24 -o native.png
 
 ## 兼容范围与限制
 
-- **原生 `.blend` 目前只读。** Stage 读取受支持的已保存网格、灯光、透视摄影机和基础材质。原生白模和彩色视频可采样受支持的单相机关键帧，但不求值通用 Blender 动画、修改器、约束或任意材质节点图。检查命令会列出不支持或被近似的内容；渲染结果不保证与 Cycles 一致。
+- **原生 `.blend` 目前只读。** Stage 读取受支持的已保存网格、灯光、透视摄影机和基础材质。原生白模和彩色视频会按绑定相机的时间线标记切镜，并采样受支持的相机关键帧，但不求值通用 Blender 动画、修改器、约束或任意材质节点图。检查命令会列出不支持或被近似的内容；渲染结果不保证与 Cycles 一致。
 - Stage 使用文档约定的 [GLB 子集](stage/README.md#exchange-limits)。使用 `stage inspect` 检查 `.blend` 和 GLB，使用 `stage export` 导出 GLB。顶层 `build` 命令可将 `.bf` 几何导出为 OBJ、STL 或 JSON。
 
 旧 `bpy` 桥和顶层 `convert` 命令已移除。检查或渲染 `.blend` 请直接用 `stage inspect` 或 `stage beauty`；导出 GLB 请对 `.bfs.json` 工程使用 `stage export`。不再提供 `.blend` 写出功能。

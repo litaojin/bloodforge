@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Native Blender clay/color MP4 previews follow timeline markers bound to supported perspective cameras, with hard cuts on marker frames.
+- Native camera previews support Blender Bézier interpolation for direct whole-frame location and XYZ Euler keys, using saved handle coordinates. Object animation and beauty video remain out of scope.
+
 ## 0.5.0 — native Linux preview
 
 - Added direct native Blender 5.2 scene inspection and clay, unlit color, and offline beauty stills. Supported `.blend` files are opened read-only without Python, Blender, a GLB conversion, or a sidecar.

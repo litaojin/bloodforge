@@ -1,5 +1,112 @@
 namespace bloodforge
 
+test "Blender 5.2 Bézier camera matches evaluated translation" {
+    provide { std.sys.Host } {
+        let data = blend_read("tests/fixtures/camera-video-bezier.blend")?
+        let ctx = blend_context(data)?
+        let (_, scene, _) = blend_preview_scene(data, ctx)?
+        let addr = blend_pointer(data, ctx.dna, scene, "camera")?
+        let motion = blend_camera_motion(data, ctx, blend_id(data, ctx, addr, BLEND_OB, "camera")?)?
+        // FCurve.evaluate() from Blender 5.2.3 on the saved location.x curve.
+        let expected: [f64; 5] = [-0.6499999761581421, -0.4624999165534973, -0.04999995231628418,
+                                 0.36250007152557373, 0.550000011920929]
+        for i in 0..5 {
+            let actual = blend_camera_matrix(motion, 11.0 + i.to_f64())?
+            assert std.f64.abs(actual.rows[0][3] - expected[i]) < 0.000002
+        }
+    }
+}
+
+test "Blender 5.2 Bézier shortens each overlong handle independently" {
+    let a = BlendCameraKey { frame: 10.0, value: 0.0, left: [10.0, 0.0], right: [19.0, 8.0], interpolation: .Bezier }
+    let b = BlendCameraKey { frame: 14.0, value: 4.0, left: [2.0, -9.0], right: [14.0, 4.0], interpolation: .Constant }
+    // Blender 5.2.3 FCurve.evaluate(), FREE handles. Includes crossing handles
+    // inside the span, a zero X derivative at the midpoint and vertical handles.
+    let controls: [[f64; 2]; 4] = [[19.0, 2.0], [13.0, 11.0], [14.0, 10.0], [10.0, 14.0]]
+    let expected: [[f64; 3]; 4] = [[0.8798342943191528, 1.7083333730697632, 2.9043092727661133],
+                                    [2.0484514236450195, 0.125, 0.13239288330078125],
+                                    [1.7379659414291382, 0.125, 0.8743896484375],
+                                    [1.756234884262085, 0.125, -1.0539302825927734]]
+    for j in 0..4 {
+        a.right[0] = controls[j][0]
+        b.left[0] = controls[j][1]
+        let keys: Vec<BlendCameraKey> = [a, b]
+        for i in 0..3 {
+            // Blender evaluates the value polynomial in float32.
+            assert std.f64.abs(blend_camera_value(keys, 11.0 + i.to_f64()) - expected[j][i]) < 0.000005
+        }
+    }
+}
+
+test "Blender 5.2 Bézier holds near-flat segments without moving the next key" {
+    let keys: Vec<BlendCameraKey> = [
+        BlendCameraKey { frame: 10.0, value: 0.25, left: [10.0, 0.25], right: [13.0, 0.2500000596046448], interpolation: .Bezier },
+        BlendCameraKey { frame: 14.0, value: 0.25000008940696716, left: [11.0, 0.2500000298023224],
+                         right: [14.0, 1.0], interpolation: .Bezier },
+        BlendCameraKey { frame: 17.0, value: 0.5, left: [17.0, 1.0], right: [17.0, 0.5], interpolation: .Linear },
+    ]
+    assert blend_camera_value(keys, 12.0) == 0.25
+    assert blend_camera_value(keys, 14.0) == keys[1].value
+}
+
+// These samples matched both FCurve.evaluate() and the evaluated camera's
+// world translation after saving and reopening FREE handles in Blender 5.2.3.
+test "Blender 5.2 Bézier preserves rounding when shortening overlong handles" {
+    let keys: Vec<BlendCameraKey> = [
+        BlendCameraKey { frame: 0.0, value: 0.0, left: [0.0, 0.0], right: [41.0, 41.0], interpolation: .Bezier },
+        BlendCameraKey { frame: 4.0, value: 0.0, left: [-37.0, 0.0], right: [4.0, 0.0], interpolation: .Linear },
+    ]
+    assert blend_camera_value(keys, 2.0) == 1.5073096752166748
+}
+
+test "Blender 5.2 Bézier compares flatness after rounding the difference" {
+    let eps = 0.00000011920928955078125f64
+    let tiny = 8.881784197001252e-16f64
+    let keys: Vec<BlendCameraKey> = [
+        BlendCameraKey { frame: 0.0, value: eps, left: [0.0, eps], right: [1.0, tiny], interpolation: .Bezier },
+        BlendCameraKey { frame: 3.0, value: tiny, left: [2.0, tiny], right: [3.0, tiny], interpolation: .Linear },
+    ]
+    assert blend_camera_value(keys, 1.0) == 3.5321274793886914e-08
+}
+
+test "Blender 5.2 Bézier retains the reference root for a nearly quadratic time polynomial" {
+    let keys: Vec<BlendCameraKey> = [
+        BlendCameraKey { frame: 10.0, value: 0.0, left: [10.0, 0.0], right: [10.0, 8.0], interpolation: .Bezier },
+        BlendCameraKey { frame: 14.0, value: 4.0, left: [11.33333683013916, -9.0], right: [14.0, 4.0], interpolation: .Linear },
+    ]
+    assert blend_camera_value(keys, 13.0) == 0.25821685791015625
+}
+
+test "Blender 5.2 camera rejects out-of-range Bézier handles before evaluation" {
+    provide { std.sys.Host } {
+        let data = blend_read("tests/fixtures/camera-video-bezier.blend")?
+        let ctx = blend_context(data)?
+        let (_, scene, _) = blend_preview_scene(data, ctx)?
+        let addr = blend_pointer(data, ctx.dna, scene, "camera")?
+        let camera = blend_id(data, ctx, addr, BLEND_OB, "camera")?
+        let checked = false
+        for block in ctx.blocks.rows {
+            if ctx.dna.types[ctx.dna.structs[block.struct_index].data_type] != "BezTriple" || block.count != 2 { continue }
+            let first = blend_record_item(ctx.dna, block, "BezTriple", 0)?
+            if blend_integer(data, ctx.dna, first, "ipo")? != 2 { continue }
+            let next = blend_record_item(ctx.dna, block, "BezTriple", 1)?
+            let right = blend_member(ctx.dna, first, "vec")?.at + 24
+            let left = blend_member(ctx.dna, next, "vec")?.at
+            for at in [left, left + 4, right, right + 4] {
+                let changed = std.bytes.Bytes.from_vec(data.clone())
+                changed.put_u32_le(at, 1000001.0f32.to_bits())
+                let accepted = {
+                    let _motion = blend_camera_motion(changed.view_of(), ctx, camera)?
+                    true
+                } catch { StageError { reason } => !reason.contains("Bézier handle is outside numeric limits") }
+                assert !accepted
+            }
+            checked = true
+        }
+        assert checked
+    }
+}
+
 test "Blender 5.2 edited camera matches evaluated matrices" {
     provide { std.sys.Host } {
         let data = blend_read("tests/fixtures/camera-video-direct.blend")?

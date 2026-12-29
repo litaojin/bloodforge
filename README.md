@@ -49,7 +49,7 @@ These commands use the installed binary (or `bin/bloodforge` after `make`) and t
 
 ## Compatibility and limits
 
-- **Native `.blend` support is read-only.** Stage reads supported saved meshes, lights, perspective cameras, and basic materials. Native clay/color video can sample supported single-camera keys; it does not evaluate general Blender animation, modifiers, constraints, or arbitrary shader graphs. Inspection reports unsupported features and approximations; renders are not guaranteed to match Cycles.
+- **Native `.blend` support is read-only.** Stage reads supported saved meshes, lights, perspective cameras, and basic materials. Native clay/color video follows camera-bound timeline markers and samples supported camera keys; it does not evaluate general Blender animation, modifiers, constraints, or arbitrary shader graphs. Inspection reports unsupported features and approximations; renders are not guaranteed to match Cycles.
 - Stage scene exchange uses the documented [GLB subset](stage/README.md#exchange-limits). Use `stage inspect` for `.blend` and GLB files, and `stage export` for GLB export. The top-level `build` command exports `.bf` geometry to OBJ, STL, or JSON.
 
 The former `bpy` bridge and top-level `convert` command have been removed. Use `stage inspect` or `stage beauty` directly on a `.blend`; use `stage export` on a `.bfs.json` project to produce GLB. Writing `.blend` files is no longer offered.
