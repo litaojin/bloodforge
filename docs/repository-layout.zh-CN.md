@@ -1,0 +1,130 @@
+# 仓库目录与文件说明
+
+[English](repository-layout.md) · **简体中文**
+
+本文按目录说明 BloodForge 中所有受 Git 跟踪文件的用途，包括源代码、示例、测试和项目配置。本地构建产物和秋林书房的原始 Blender 工程不在此列。
+
+## 各部分如何协作
+
+1. [`bloodforge` 启动脚本](../bloodforge)选择 Python 环境。[`bloodforge.py`](../bloodforge.py)处理旧版网格命令，或将 `stage` 命令交给 [`stage/cli.py`](../stage/cli.py)。
+2. Stage 可加载 `.bfs.json` 工程并调用 Blood 几何程序，也可直接读取 `.blend` 或 GLB。三种输入最终都映射到同一套内部场景数据。
+3. Stage 按指定时间求值物体和摄影机的变换，再用 CPU 光栅渲染器预览，或用可选的 Mitsuba 路径追踪器出图。可选的 OIDN 在线性图像进入色调映射前降噪；MP4 由 FFmpeg 编码。
+
+旧版 [`bridge/`](#bridge--可选-blender-工具)是独立工具，需要 `bpy`，不会作为 Stage 原生 `.blend` 读取失败时的备用方案。秋林书房的 EGL 对照渲染是示例，不是 Stage 的默认渲染器。
+
+## 仓库根目录
+
+| 文件 | 用途 |
+|---|---|
+| [`.gitignore`](../.gitignore) | 排除虚拟环境、缓存、输出目录，以及生成的或本地的场景和视频文件。 |
+| [`README.md`](../README.md) | 默认英文首页，包含快速开始和兼容范围。 |
+| [`README.zh-CN.md`](../README.zh-CN.md) | 简体中文首页。 |
+| [`CHANGELOG.md`](../CHANGELOG.md) | 记录版本里程碑和已知限制。 |
+| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | 说明贡献流程、测试命令和不应提交的内容。 |
+| [`Makefile`](../Makefile) | 编译 Blood 几何程序，提供环境安装、测试和端到端冒烟测试命令。 |
+| [`bloodforge`](../bloodforge) | Shell 启动脚本，根据命令选择常规 Stage、原生读取或旧版网格处理环境。 |
+| [`bloodforge.py`](../bloodforge.py) | Python 命令入口：调用 Blood 程序、处理旧版网格导入导出及可选桥接进程，或转交 Stage。 |
+| [`requirements-stage.txt`](../requirements-stage.txt) | Stage 预览和图像处理所需的 NumPy、Pillow 依赖。 |
+| [`requirements-native.txt`](../requirements-native.txt) | 直接只读打开 `.blend` 所需的 Blender Asset Tracer 和 Zstandard，不包含 `bpy`。 |
+| [`requirements-beauty.txt`](../requirements-beauty.txt) | 可选路径追踪器所需的 Mitsuba 和 Dr.Jit。 |
+| [`requirements-denoise.txt`](../requirements-denoise.txt) | `--denoise` 所用的 CPU Open Image Denoise 绑定。 |
+| [`requirements-blender.txt`](../requirements-blender.txt) | 可选旧版桥接和 Blender 端验证使用的 `bpy`。 |
+| [`requirements-preview.txt`](../requirements-preview.txt) | 秋林书房对照示例使用的 ModernGL 和 EGL 上下文依赖。 |
+
+## `.github/` — GitHub 配置
+
+| 文件 | 用途 |
+|---|---|
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | Linux 持续集成：校验并安装锁定版本的 Blood 工具链，运行核心和独立 Stage 测试。 |
+| [`.github/ISSUE_TEMPLATE/bug.md`](../.github/ISSUE_TEMPLATE/bug.md) | 缺陷模板：记录运行命令、预期与实际结果、环境和可分享的复现输入。 |
+| [`.github/ISSUE_TEMPLATE/feature.md`](../.github/ISSUE_TEMPLATE/feature.md) | 功能建议模板：记录场景、方案、验收条件和取舍。 |
+| [`.github/pull_request_template.md`](../.github/pull_request_template.md) | PR 模板：记录变更范围、验证结果和关联议题。 |
+
+## `docs/` — 仓库级文档
+
+| 文件 | 用途 |
+|---|---|
+| [`docs/repository-layout.md`](repository-layout.md) | 英文仓库文件索引和入口说明。 |
+| [`docs/repository-layout.zh-CN.md`](repository-layout.zh-CN.md) | 本文：简体中文仓库文件索引和入口说明。 |
+
+## `core/` — Blood 几何程序
+
+| 文件 | 用途 |
+|---|---|
+| [`core/.gitignore`](../core/.gitignore) | 排除直接在 `core/` 下构建的几何可执行文件。 |
+| [`core/README.md`](../core/README.md) | 说明 `.bf` 语法、参数范围、变换顺序和命令输入输出约定。 |
+| [`core/package.blood`](../core/package.blood) | Blood 包清单，声明主程序入口。 |
+| [`core/main.blood`](../core/main.blood) | 解析 `.bf` 几何指令，构建和变换基本网格，输出 JSON 场景。 |
+| [`core/main_tests.blood`](../core/main_tests.blood) | 用 Blood 编写的原生几何测试。 |
+| [`core/tests/test_core.py`](../core/tests/test_core.py) | 运行编译后的程序，检查面绕序、拓扑、变换和非法输入。 |
+
+## `stage/` — 独立场景读写与渲染
+
+| 文件 | 用途 |
+|---|---|
+| [`stage/README.md`](../stage/README.md) | Stage 命令、场景格式、环境安装选项及兼容范围。 |
+| [`stage/render-modes-design.md`](../stage/render-modes-design.md) | 搭景、白模、彩模和终稿模式的设计，包括计划中的控制通道和性能目标。 |
+| [`stage/cli.py`](../stage/cli.py) | 实现 `stage inspect`、`export`、`snapshot`、`video` 和 `beauty`，以原子方式发布输出，并调用 FFmpeg 编码 MP4。 |
+| [`stage/scene.py`](../stage/scene.py) | 加载 `.bfs.json` 工程、校验场景、采样关键帧并计算世界变换。 |
+| [`stage/glb.py`](../stage/glb.py) | 读写受支持的 GLB 子集，包括几何、材质、摄影机、灯光和变换动画。 |
+| [`stage/blend_binary.py`](../stage/blend_binary.py) | 校验原生 `.blend` 容器，限制解压大小，并提供只读 Blender 数据块。 |
+| [`stage/blend_scene.py`](../stage/blend_scene.py) | 将保存的 Blender 场景和视图层映射为 Stage 节点、变换、摄影机和灯光，并记录导入统计和不支持项。 |
+| [`stage/blend_mesh.py`](../stage/blend_mesh.py) | 解码原生网格属性，将面三角化，保留材质槽和 UV 接缝。 |
+| [`stage/blend_look.py`](../stage/blend_look.py) | 读取受支持的原生材质与图像，映射基础环境光和雾设置，并报告近似。 |
+| [`stage/render.py`](../stage/render.py) | Stage 的 CPU 光栅渲染器，用于快速白模和彩模静帧或视频帧。 |
+| [`stage/beauty.py`](../stage/beauty.py) | 配置独立 Mitsuba 路径追踪器，将渲染后的 HDR 帧转换为可显示图像。 |
+| [`stage/beauty_materials.py`](../stage/beauty_materials.py) | 将 Stage 的贴图、材质参数、玻璃与发光映射到 Mitsuba。 |
+| [`stage/look.py`](../stage/look.py) | 校验并应用可选的外观覆盖文件；直接读取 `.blend` 时不需要它。 |
+| [`stage/denoise.py`](../stage/denoise.py) | 在色调映射前，对线性 HDR RGB 帧运行 CPU OIDN 降噪。 |
+
+## `bridge/` — 可选 Blender 工具
+
+| 文件 | 用途 |
+|---|---|
+| [`bridge/README.md`](../bridge/README.md) | 说明仅网格交换的 API、Blender 环境及限制。 |
+| [`bridge/blender_io.py`](../bridge/blender_io.py) | 使用 `bpy` 为旧版命令导入导出 `.blend` 和 GLB 网格，不参与 Stage 原生读取。 |
+| [`bridge/clay_preview.py`](../bridge/clay_preview.py) | 对可信 `.blend` 使用 Blender Cycles，输出白模快照和可选的环绕序列帧。 |
+| [`bridge/test_blender_io.py`](../bridge/test_blender_io.py) | 使用真实 Blender 文件和 GLB 往返验证可选桥接。 |
+
+## `examples/` — 示例工程与复现脚本
+
+| 文件 | 用途 |
+|---|---|
+| [`examples/beacon.bf`](../examples/beacon.bf) | 小型信标场景，用于检查几何和旧版导出。 |
+| [`examples/room/room.bf`](../examples/room/room.bf) | 生成演示房间、家具和走位代理人的网格。 |
+| [`examples/room/room.bfs.json`](../examples/room/room.bfs.json) | 可编辑的 Stage 房间工程，引用上述网格并添加材质、灯光、运动轨道和两个机位。 |
+| [`examples/room/beauty-look.json`](../examples/room/beauty-look.json) | 房间示例的可选路径追踪外观覆盖。 |
+| [`examples/room/grid.png`](../examples/room/grid.png) | 房间示例使用的小型内置纹理。 |
+| [`examples/room/make_texture.py`](../examples/room/make_texture.py) | 用 Pillow 重新生成房间纹理。 |
+| [`examples/autumn/README.md`](../examples/autumn/README.md) | 说明秋林书房的原生直读运镜对照，以及独立可选的 Blender 转 GLB 渲染对照。 |
+| [`examples/autumn/render_modes.py`](../examples/autumn/render_modes.py) | 直接读取原始 `.blend`，用 EGL 示例渲染器输出同轨迹的搭景、白模和彩模序列。 |
+| [`examples/autumn/render_walk.py`](../examples/autumn/render_walk.py) | 定义共用的室内摄影机轨迹，也可对原始 `.blend` 做路径追踪渲染。 |
+| [`examples/autumn/prepare_beauty.py`](../examples/autumn/prepare_beauty.py) | 显式使用 `bpy`，为早期 GLB 加外观文件的对照准备资产，不覆盖原始 `.blend`。 |
+| [`examples/autumn/calibrate_look.py`](../examples/autumn/calibrate_look.py) | 为上述可选 GLB 对照输出一份单独调校的外观配置。 |
+| [`examples/autumn/test_beauty_assets.py`](../examples/autumn/test_beauty_assets.py) | 检查可选 GLB 交接的构图、玻璃、材质绑定，以及原始输入是否保持不变。 |
+
+## `tests/` — 命令、互操作与渲染验证
+
+| 文件 | 用途 |
+|---|---|
+| [`tests/test_cli.py`](../tests/test_cli.py) | 测试旧版命令、导出格式、覆盖保护和错误输出。 |
+| [`tests/test_stage_cli.py`](../tests/test_stage_cli.py) | 测试独立 Stage 启动入口、场景检查和缺少机位时的报错。 |
+| [`tests/test_stage_scene.py`](../tests/test_stage_scene.py) | 检查 `.bfs.json` 加载、关键帧插值、场景层级和摄影机朝向。 |
+| [`tests/test_stage_native_cli.py`](../tests/test_stage_native_cli.py) | 检查原生 `.blend` 的命令行错误提示，以及只读边界。 |
+| [`tests/test_stage_blend_mesh.py`](../tests/test_stage_blend_mesh.py) | 测试序列化 Blender 容器、网格属性、三角化、材质槽和 UV。 |
+| [`tests/test_stage_blend_scene.py`](../tests/test_stage_blend_scene.py) | 测试保存的场景与集合选择、变换、摄影机、灯光和兼容性报告。 |
+| [`tests/test_stage_blend_look.py`](../tests/test_stage_blend_look.py) | 检查原生材质、环境、雾、图像读取和相对路径限制。 |
+| [`tests/test_stage_glb.py`](../tests/test_stage_glb.py) | 检查 GLB 结构、坐标转换、材质和摄影机交换，以及时间线往返。 |
+| [`tests/test_stage_two_sided.py`](../tests/test_stage_two_sided.py) | 检查双面材质能否经过 GLB 保留，并在 Mitsuba 中从背面反射光线。 |
+| [`tests/test_stage_render.py`](../tests/test_stage_render.py) | CPU 快速预览的像素测试，覆盖深度、光照、裁剪、贴图和摄影机运动。 |
+| [`tests/test_stage_beauty.py`](../tests/test_stage_beauty.py) | 对真实 Mitsuba 渲染做像素测试，检查光照、雾、透明边界和摄影机行为。 |
+| [`tests/test_stage_beauty_materials.py`](../tests/test_stage_beauty_materials.py) | 测试 Mitsuba 材质、法线贴图、木纹、HDR 发光和玻璃。 |
+| [`tests/test_stage_look.py`](../tests/test_stage_look.py) | 测试渲染外观覆盖文件和相关命令参数校验。 |
+| [`tests/test_stage_denoise.py`](../tests/test_stage_denoise.py) | 检查 OIDN 对 HDR 数据的处理和 `--denoise` 命令行行为。 |
+| [`tests/check_native_autumn.py`](../tests/check_native_autumn.py) | 在输入目录中只放一份秋林书房原始 `.blend` 的副本，验收直接读取和实际渲染。 |
+| [`tests/check_stage_blender.py`](../tests/check_stage_blender.py) | 在 Blender 端检查 GLB 互操作，包括摄影机与物体运动、灯光和贴图。 |
+| [`tests/smoke.py`](../tests/smoke.py) | 对编译后的 Blood 核心、旧版导出命令和真实 Blender 桥执行端到端冒烟测试。 |
+
+## 生成目录和仅本地使用的内容
+
+`bin/` 存放编译后的程序，`out/` 存放生成的模型、图像和视频。`.stage-venv/` 是常规 Stage 环境，`.native-venv/` 是独立原生读取环境，`.venv/` 是可选 Blender 桥环境。缓存和 `Autumn-Panoramic-Study.blend` 原件不入库。有关测试和产物约定，见[贡献指南](../CONTRIBUTING.md)。

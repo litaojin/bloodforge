@@ -1,5 +1,7 @@
 # Repository layout
 
+**English** · [简体中文](repository-layout.zh-CN.md)
+
 This guide explains every version-controlled file in BloodForge. It covers source files, examples, tests, and project configuration, not machine-local build products or the original Autumn Blender scene.
 
 ## How the pieces fit together
@@ -43,6 +45,7 @@ The legacy [`bridge/`](#bridge--optional-blender-tools) is separate. It requires
 | File | Purpose |
 |---|---|
 | [`docs/repository-layout.md`](repository-layout.md) | This file map and entry-point guide. |
+| [`docs/repository-layout.zh-CN.md`](repository-layout.zh-CN.md) | Simplified Chinese version of the file map and entry-point guide. |
 
 ## `core/` — Blood geometry executable
 
