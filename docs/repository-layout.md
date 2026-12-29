@@ -96,6 +96,7 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/tests/test_glb_write.py`](../core/tests/test_glb_write.py) | Native export content, portability, and output safety tests. |
 | [`core/tests/test_preview.py`](../core/tests/test_preview.py) | Native preview tests for clipping, occlusion, encoding and failure handling. |
 | [`core/tests/test_blend_inspect.py`](../core/tests/test_blend_inspect.py) | Verifies native Blender inventory, compressed/raw parity, and invalid-input handling. |
+| [`core/tests/test_blend_color.py`](../core/tests/test_blend_color.py) | Checks saved-frame base colors, packed textures, clipping, and occlusion. |
 | [`core/tests/test_blend_preview.py`](../core/tests/test_blend_preview.py) | Tests saved-frame Blender clay snapshots, camera options, and geometry handling. |
 | [`core/tests/test_blend_beauty.py`](../core/tests/test_blend_beauty.py) | Tests native beauty rendering, authored lights, textures and indirect light. |
 | [`core/tests/test_blend_beauty_targets.py`](../core/tests/test_blend_beauty_targets.py) | Checks Cycles output selection for materials and World. |
@@ -105,6 +106,12 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/tests/fixtures/author_beauty.py`](../core/tests/fixtures/author_beauty.py) | Regenerates the authored fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | Regenerates the shader target fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | Regenerates the World graph fixtures using Blender for testing only. |
+| [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | Regenerates the packed-texture color fixtures offline. |
+| [`core/tests/fixtures/color.blend`](../core/tests/fixtures/color.blend) | Saved color preview scene with packed textures and overlapping geometry. |
+| [`core/tests/fixtures/color-reversed.blend`](../core/tests/fixtures/color-reversed.blend) | Same color preview fixture with reversed draw order. |
+| [`core/tests/fixtures/color-target-cycles.blend`](../core/tests/fixtures/color-target-cycles.blend) | Color preview fixture saved with Cycles as the render engine. |
+| [`core/tests/fixtures/color-target-eevee.blend`](../core/tests/fixtures/color-target-eevee.blend) | Color preview fixture saved with Eevee as the render engine. |
+| [`core/tests/fixtures/color-target-workbench.blend`](../core/tests/fixtures/color-target-workbench.blend) | Color preview fixture for generic material output selection. |
 | [`core/tests/fixtures/beauty-world-camera.blend`](../core/tests/fixtures/beauty-world-camera.blend) | Camera-only directional gradient fixture. |
 | [`core/tests/fixtures/beauty-world-direct.blend`](../core/tests/fixtures/beauty-world-direct.blend) | Directional Background connected directly to World Output. |
 | [`core/tests/fixtures/beauty-world-lighting.blend`](../core/tests/fixtures/beauty-world-lighting.blend) | Lamp-free receiver lit by a directional World branch. |

@@ -314,13 +314,17 @@ static V texel(const Scene *s,const Tex *t,int x,int y) {
     const uint8_t *p=t->rgb+3*((size_t)y*t->w+x);
     return v(s->srgb[p[0]],s->srgb[p[1]],s->srgb[p[2]]);
 }
+/* Inputs are Blender UV. Packed decoder rows are top-first; flip V here only. */
+static V sample_uv(const Scene *s,const Tex *t,float u,float y) {
+    u=(u-floorf(u))*t->w-.5f; y=(1-y+floorf(y))*t->h-.5f;
+    int a=(int)floorf(u),b=(int)floorf(y);
+    return mix(mix(texel(s,t,a,b),texel(s,t,a+1,b),u-a),mix(texel(s,t,a,b+1),texel(s,t,a+1,b+1),u-a),y-b);
+}
 static V texture(const Scene *s,const Tex *t,const Tri *tri,const Hit *h) {
     float k=1-h->u-h->v;
     float u=k*tri->uv[0]+h->u*tri->uv[2]+h->v*tri->uv[4];
     float y=k*tri->uv[1]+h->u*tri->uv[3]+h->v*tri->uv[5];
-    u=(u-floorf(u))*t->w-.5f; y=(1-y+floorf(y))*t->h-.5f;
-    int a=(int)floorf(u),b=(int)floorf(y);
-    return mix(mix(texel(s,t,a,b),texel(s,t,a+1,b),u-a),mix(texel(s,t,a,b+1),texel(s,t,a+1,b+1),u-a),y-b);
+    return sample_uv(s,t,u,y);
 }
 
 /* Direct illumination uses shadow rays and matching area-geometry terms.
@@ -445,12 +449,22 @@ static V path(const Scene *s,Ray r,unsigned depth,const Environment *env,const E
     }
     return total;
 }
+static uint8_t srgb_channel(float x) {
+    x=x<=.0031308f?12.92f*x:1.055f*powf(x,1/2.4f)-.055f;
+    return (uint8_t)(sat(x)*255+.5f);
+}
 static uint8_t channel(float x) {
     /* Fixed Reinhard + standard sRGB. No Blender view-transform simulation. */
     if (!isfinite(x)) return x>0?255:0;
-    x=fmaxf(0,x); x=x/(1+x);
-    x=x<=.0031308f?12.92f*x:1.055f*powf(x,1/2.4f)-.055f;
-    return (uint8_t)(sat(x)*255+.5f);
+    x=fmaxf(0,x);
+    return srgb_channel(x/(1+x));
+}
+uint32_t bf_preview_base_rgb(uint64_t id,uint32_t material,double u,double y) {
+    const Scene *s=(const Scene *)(uintptr_t)id;
+    const Mat *m=&s->mat[material-1];
+    // The supported direct graph replaces Base Color; it does not tint the image.
+    V base=m->tex?sample_uv(s,&s->tex[m->tex-1],(float)(u-floor(u)),(float)(y-floor(y))):m->base;
+    return ((uint32_t)srgb_channel(base.x)<<16) | ((uint32_t)srgb_channel(base.y)<<8) | srgb_channel(base.z);
 }
 typedef struct {
     const Scene *scene;

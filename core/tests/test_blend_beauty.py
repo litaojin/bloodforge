@@ -66,7 +66,7 @@ class BlendBeautyTests(unittest.TestCase):
             with self.subTest(codec=codec):
                 stderr, _, pixel = self.pixels(codec)
                 self.assertIn('1 area', stderr)
-                self.assertIn('1 packed textures used', stderr)
+                self.assertIn('1 distinct packed textures bound to submitted triangles', stderr)
                 self.assertGreater(pixel(69, 20)[1], 2 * max(pixel(69, 20)[0], pixel(69, 20)[2], 24))
                 self.assertGreater(pixel(69, 42)[2], 2 * max(pixel(69, 42)[0], pixel(69, 42)[1], 24))
                 self.assertGreater(pixel(26, 32)[0], 90)

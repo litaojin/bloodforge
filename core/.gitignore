@@ -1,2 +1,5 @@
 /bloodforge-core
 !/tests/fixtures/beauty-*.blend
+!/tests/fixtures/color.blend
+!/tests/fixtures/color-reversed.blend
+!/tests/fixtures/color-target-*.blend

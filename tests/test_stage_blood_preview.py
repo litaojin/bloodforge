@@ -12,13 +12,14 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOM = ROOT / 'examples' / 'room' / 'room.bfs.json'
+COLOR = ROOT / 'core' / 'tests' / 'fixtures' / 'color.blend'
 NATIVE = Path(os.environ.get('BLOODFORGE_CORE', ROOT / 'bin' / 'bloodforge')).resolve()
 FFMPEG = shutil.which('ffmpeg')
 FFPROBE = shutil.which('ffprobe')
 
 
 class NativePreviewTests(unittest.TestCase):
-    def run_preview(self, command, *args, video=False, legacy=False):
+    def run_preview(self, command, *args, video=False, legacy=False, built=True):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             tools = root / 'tools'
@@ -27,8 +28,9 @@ class NativePreviewTests(unittest.TestCase):
             if video:
                 (tools / 'ffmpeg').symlink_to(FFMPEG)
             if command == 'launcher':
-                (root / 'bin').mkdir()
-                (root / 'bin' / 'bloodforge').symlink_to(NATIVE)
+                if built:
+                    (root / 'bin').mkdir()
+                    (root / 'bin' / 'bloodforge').symlink_to(NATIVE)
                 launcher = root / 'bloodforge'
                 launcher.write_bytes((ROOT / 'bloodforge').read_bytes())
                 argv = ['/bin/sh', str(launcher)]
@@ -73,29 +75,109 @@ class NativePreviewTests(unittest.TestCase):
             root = Path(directory)
             source = root / 'file.BLEND'
             output = root / 'unused.PNG'
-            args = ('snapshot', source, '--clay', '-o', output)
-            for data, time in ((old, ()), (gzip.compress(native), ()), (zstd_old, ()),
-                               (native, ('--time', '1.25'))):
-                with self.subTest(data=data, time=time):
-                    source.write_bytes(data)
-                    run = self.run_preview('launcher', *args, *time, legacy=True)
-                    self.assertEqual((run.returncode, run.stdout, run.stderr), (23, '', 'legacy\n'))
-            # A corrupt supported file is a real native error, not a reason to use Python.
-            for data, time, err in ((native, (), 'truncated'), (native, ('--time', 'no'), 'expects seconds'),
-                                    (b'not a blend file', (), 'unsupported .blend header'),
-                                    (b'\x28\xb5\x2f\xfdinvalid', (), 'Zstd')):
-                with self.subTest(data=data, time=time):
-                    source.write_bytes(data)
-                    run = self.run_preview('launcher', *args, *time, legacy=True)
-                    self.assertNotIn('legacy', run.stderr)
-                    self.assertIn(err, run.stderr)
-                    self.assertNotEqual(run.returncode, 0)
-                    self.assertEqual(run.stdout, '')
-            source.unlink()
-            run = self.run_preview('launcher', *args, legacy=True)
-            self.assertIn('unable to read', run.stderr)
-            self.assertNotIn('legacy', run.stderr)
+            for mode in ('--clay', '--color'):
+                args = ('snapshot', source, mode, '-o', output)
+                for data, time in ((old, ()), (gzip.compress(native), ()), (zstd_old, ()),
+                                   (native, ('--time', '1.25'))):
+                    with self.subTest(mode=mode, data=data, time=time):
+                        source.write_bytes(data)
+                        run = self.run_preview('launcher', *args, *time, legacy=True)
+                        self.assertEqual((run.returncode, run.stdout, run.stderr), (23, '', 'legacy\n'))
+                # A corrupt supported file is a real native error, not a reason to use Python.
+                for data, time, err in ((native, (), 'truncated'), (native, ('--time', 'no'), 'expects seconds'),
+                                        (b'not a blend file', (), 'unsupported .blend header'),
+                                        (b'\x28\xb5\x2f\xfdinvalid', (), 'Zstd')):
+                    with self.subTest(mode=mode, data=data, time=time):
+                        source.write_bytes(data)
+                        run = self.run_preview('launcher', *args, *time, legacy=True)
+                        self.assertNotIn('legacy', run.stderr)
+                        self.assertIn(err, run.stderr)
+                        self.assertNotEqual(run.returncode, 0)
+                        self.assertEqual(run.stdout, '')
+                source.unlink()
+                run = self.run_preview('launcher', *args, legacy=True)
+                self.assertIn('unable to read', run.stderr)
+                self.assertNotIn('legacy', run.stderr)
+                self.assertFalse(output.exists())
+
+    def test_blend_color_option_errors_stay_native(self):
+        # The legacy interpreter is a sentinel, not a renderer.
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'unused.png'
+            for options, error in (
+                (('--width=48', '--color'), 'unsupported native preview option: --width=48'),
+                (('--color', '--height=48'), 'unsupported native preview option: --height=48'),
+                (('--not-a-preview-option', '--time', '1', '--color'), 'unsupported native preview option'),
+                (('--camera=--color', '--color'), 'unsupported native preview option: --camera=--color'),
+                (('-oignored.png', '--color'), 'unsupported native preview option: -oignored.png'),
+                (('--color=yes',), 'unsupported native preview option: --color=yes'),
+                (('--color', '--color'), 'duplicate option: --color'),
+                (('--clay', '--color'), '--clay and --color are mutually exclusive'),
+            ):
+                with self.subTest(options=options):
+                    args = ('snapshot', COLOR, *options, '-o', output)
+                    native = self.run_preview('native', *args)
+                    launched = self.run_preview('launcher', *args, legacy=True)
+                    self.assertEqual((native.returncode, native.stdout), (2, ''))
+                    self.assertIn(error, native.stderr)
+                    self.assertEqual((launched.returncode, launched.stdout, launched.stderr),
+                                     (2, '', native.stderr))
             self.assertFalse(output.exists())
+
+    def test_blend_color_value_slots_preserve_no_flag_and_clay_dispatch(self):
+        for options in (
+            (), ('--camera', '--color'), ('--camera=--color',),
+            ('--output', '--color'), ('--output=--color',), ('-o--color',),
+            ('--', '--color'), ('--clay', '--width=48'),
+        ):
+            with self.subTest(options=options):
+                run = self.run_preview('launcher', 'snapshot', COLOR, *options, legacy=True)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (23, '', 'legacy\n'))
+
+    def test_blend_color_without_core_does_not_use_legacy(self):
+        run = self.run_preview('launcher', 'snapshot', COLOR, '--width=48', '--color', legacy=True, built=False)
+        self.assertEqual((run.returncode, run.stdout), (1, ''))
+        self.assertIn('run make', run.stderr)
+        self.assertNotIn('legacy', run.stderr)
+
+    def test_blend_color_launcher_matches_native_png_without_virtualenv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'Input.BLEND'
+            shutil.copyfile(COLOR, source)
+            path, reference = root / 'preview.PNG', root / 'native.png'
+            settings = ('snapshot', source, '--color', '--camera', 'Front', '--time', '0', '--width', 81)
+            direct = self.run_preview('native', *settings, '-o', reference)
+            self.assertEqual(direct.returncode, 0, direct.stderr)
+            launched = self.run_preview('launcher', *settings, '-o', path)
+            self.assertEqual(launched.returncode, 0, launched.stderr)
+            self.assertEqual((launched.stdout, launched.stderr), (f'{path}\n', direct.stderr))
+            self.assertEqual(path.read_bytes(), reference.read_bytes())
+            refused = self.run_preview('launcher', *settings, '-o', path, legacy=True)
+            self.assertEqual((refused.returncode, refused.stdout), (1, ''))
+            self.assertIn('already exists', refused.stderr)
+            self.assertNotIn('legacy', refused.stderr)
+            self.assertEqual(path.read_bytes(), reference.read_bytes())
+            self.assertEqual(set(root.iterdir()), {source, path, reference})
+
+    def test_blend_color_positive_time_matches_existing_independent_snapshot(self):
+        interpreter = ROOT / '.native-venv' / 'bin' / 'python'
+        if not interpreter.is_file():
+            self.skipTest('requires make native-setup')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'compat.png'
+            reference = path.with_name('reference.png')
+            source = COLOR.with_name('beauty-point.blend')
+            settings = ('stage', 'snapshot', source, '--time', '0.5', '--width', '48')
+            direct = subprocess.run([interpreter, '-E', ROOT / 'bloodforge.py', *settings, '-o', reference],
+                                    cwd='/', capture_output=True, text=True, timeout=30)
+            self.assertEqual(direct.returncode, 0, direct.stderr)
+            launched = subprocess.run([ROOT / 'bloodforge', *settings, '--color', '-o', path], cwd='/',
+                                      capture_output=True, text=True, timeout=30)
+            self.assertEqual(launched.returncode, 0, launched.stderr)
+            self.assertIn('using the independent lit preview', launched.stderr)
+            self.assertEqual(launched.stdout, f'{path}\n')
+            self.assertEqual(path.read_bytes(), reference.read_bytes())
 
     @unittest.skipUnless(os.getenv('STAGE_AUTUMN_BLEND'), 'set STAGE_AUTUMN_BLEND to the Autumn asset')
     def test_blend_snapshot_launcher_uses_saved_camera_without_virtualenv(self):

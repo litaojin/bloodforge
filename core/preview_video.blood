@@ -12,7 +12,7 @@ priv fn preview_encoder_error(kind: std.sys.IoKind) -> StageError {
 
 priv fn encode_preview_video(doc: std.json.DocNode, project: StageProject, camera: PreviewCamera,
                              options: PreviewOptions, frames: u64, staging_path: str)
-    needs { std.sys.Process } fails { StageError } {
+    needs { std.sys.Process, BeautyCpu } fails { StageError } {
     let width = options.width
     let height = options.height
     let fps = project.fps
@@ -78,7 +78,7 @@ priv fn remove_preview_stage_dir(dir: std.path.OsPath) needs { std.sys.Fs, std.s
 }
 
 priv fn preview_video(doc: std.json.DocNode, project: StageProject, camera: PreviewCamera, options: PreviewOptions)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { StageError, std.sys.IoError, std.Malformed } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError, std.Malformed } {
     let end = options.end ?? project.duration
     if end <= options.time || end > project.duration {
         fail StageError { reason: "video end must be greater than start and within the scene duration" }

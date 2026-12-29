@@ -1,6 +1,7 @@
 namespace bloodforge
 
 priv struct PreviewOptions {
+    color: bool = false
     camera: str = ""
     output: str = ""
     width: u64 = 0
@@ -45,6 +46,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         if !seen.insert(flag.clone()) { fail StageError { reason: "duplicate option: $flag" } }
         i += 1
         if flag == "--clay" { continue }
+        if flag == "--color" && blend && !video { options.color = true; continue }
         if flag != "--camera" && flag != "--width" && flag != "--height" && flag != "--time" &&
            flag != "--output" && !(flag == "--end" && video) {
             fail StageError { reason: "unsupported native preview option: $flag" }
@@ -59,7 +61,8 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         if flag == "--output" { options.output = value.clone() }
         i += 1
     }
-    if !seen.contains("--clay") { fail StageError { reason: "native previews require explicit --clay" } }
+    if options.color && seen.contains("--clay") { fail StageError { reason: "--clay and --color are mutually exclusive" } }
+    if !options.color && !seen.contains("--clay") { fail StageError { reason: "native previews require explicit --clay (or --color for .blend snapshots)" } }
     if !blend && options.camera.is_empty() { fail StageError { reason: "specify --camera NAME" } }
     if options.output.is_empty() { fail StageError { reason: "specify -o or --output" } }
     let expected = if video { "mp4" } else { "png" }
@@ -142,7 +145,10 @@ priv fn render_preview(path: str, options: PreviewOptions, video: bool, blend: b
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if blend {
         let .Some(data) = blend_read_compatible(path, compatibility)? else { return false }
-        render_blend_mode(data, options, 0, BeautyTuning {})?
+        let handle = if options.color { BeautyCpu.create() } else { 0 }
+        if options.color && handle == 0 { fail StageError { reason: "unable to allocate color snapshot materials" } }
+        defer BeautyCpu.destroy(handle)
+        render_blend_mode(data, options, handle, BeautyTuning {})?
         return true
     }
     let output = options.output
@@ -171,7 +177,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Env, st
         let extension = if video { "mp4" } else { "png" }
         std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json --camera NAME [--time SECONDS]$end [--width W] [--height H] --clay -o OUTPUT.$extension")
         if !video {
-            std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend --clay [--camera NAME] [--width W] [--height H] -o OUTPUT.png")
+            std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend (--clay | --color) [--camera NAME] [--width W] [--height H] -o OUTPUT.png")
         }
         return 2
     }

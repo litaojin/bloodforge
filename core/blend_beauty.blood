@@ -5,6 +5,7 @@ extern service BeautyCpu {
     fn destroy(handle: u64) = "bf_beauty_free";
     fn texture(handle: u64, data: [u8]) -> u32 = "bf_beauty_texture";
     fn material(handle: u64, values: [f64], image: u32) -> u32 = "bf_beauty_material";
+    fn base_rgb(handle: u64, material: u32, u: f64, v: f64) -> u32 = "bf_preview_base_rgb";
     fn triangle(handle: u64, vertices_uv: [f64], material: u32) -> u32 = "bf_beauty_triangle";
     fn light(handle: u64, values: [f64], kind: u32, disk: u32, normalize: u32) -> u32 = "bf_beauty_light";
     fn render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, threads: u32, mut rgb: [u8]) -> u32 = "bf_beauty_render";
@@ -32,9 +33,10 @@ priv struct BeautyMaterial {
 
 priv struct BlendBeauty {
     handle: u64 = 0
+    material_output: BlendOutputPolicy = .Cycles
     materials: Map<u64, BeautyMaterial> = Map.new()
     images: Map<u64, u32> = Map.new()
-    drawn_images: Set<u32> = Set.new()
+    bound_images: Set<u32> = Set.new()
     // Track packed images by material variant for UV-coverage diagnostics.
     material_images: Map<u32, u32> = Map.new()
     principled: u64 = 0

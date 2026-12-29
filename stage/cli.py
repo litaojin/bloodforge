@@ -108,6 +108,7 @@ def main(argv=None):
     parser.add_argument('--version', action='version', version='BloodForge Stage 0.4.0')
     parser.add_argument('--core', type=Path, default=ROOT / 'bin' / 'bloodforge', help=argparse.SUPPRESS)
     modes = parser.add_subparsers(dest='verb', required=True)
+    color_compat = os.environ.get('BLOODFORGE_LEGACY_COLOR_SNAPSHOT') == '1'
     for name in ('inspect', 'export', 'snapshot', 'video', 'beauty'):
         cmd = modes.add_parser(name)
         cmd.add_argument('source', type=Path)
@@ -121,6 +122,9 @@ def main(argv=None):
             cmd.add_argument('--height', type=int, help='output height; preserves .blend aspect unless overridden')
             if name != 'beauty':
                 cmd.add_argument('--clay', action='store_true', help='replace all materials by a single clay shade')
+            if name == 'snapshot' and color_compat:
+                # The native launcher requests this only on a compatibility exit.
+                cmd.add_argument('--color', action='store_true', help=argparse.SUPPRESS)
         if name in ('inspect','beauty','video'):
             cmd.add_argument('--look', type=Path, help='JSON beauty-render overrides and assets')
         if name in ('beauty', 'video'):
@@ -191,6 +195,9 @@ def main(argv=None):
                 write_glb(scene, path)
             elif args.verb == 'snapshot':
                 from stage.render import render_frame
+                if getattr(args, 'color', False):
+                    print('bloodforge stage: native saved-frame color unavailable; using the independent lit preview',
+                          file=sys.stderr)
                 render_frame(scene, args.camera, args.time, args.width, args.height, clay=args.clay).save(path)
             elif args.verb == 'beauty':
                 beauty_frame(scene, args, args.time, world).save(path)

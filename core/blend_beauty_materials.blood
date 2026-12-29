@@ -136,7 +136,7 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                     return BeautyMaterial { plain: beauty_register(scene, base, emission, rough, metal, 0)? }
                 }
                 let tree = blend_record(ctx.dna, btree, "bNodeTree")?
-                let output = blend_graph_output(data, ctx, b, tree, "ShaderNodeOutputMaterial", .Cycles)?
+                let output = blend_graph_output(data, ctx, b, tree, "ShaderNodeOutputMaterial", scene.material_output)?
                 let graph = blend_graph(data, ctx, b, tree)?
                 let volume = blend_graph_source(data, ctx, graph, output, "Volume")?.is_some()
                 if volume { scene.volumes += 1 }

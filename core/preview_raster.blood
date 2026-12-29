@@ -80,32 +80,48 @@ priv fn preview_vertex(model_view: StageMatrix, v: [f64; 3]) -> [f64; 4] fails {
 // perspective divide. Each plane can add at most one polygon vertex.
 priv struct PreviewPolygon {
     points: [[f64; 4]; 9] = [[0.0; 4]; 9]
+    uv: [[f64; 2]; 9] = [[0.0; 2]; 9]
     size: u64 = 0
 }
 
-priv fn clip_preview(input: PreviewPolygon, plane: [f64; 4], axis: u64) -> PreviewPolygon {
+@derive(Copy)
+priv struct PreviewPaint {
+    rgb: u32
+    handle: u64 = 0
+    textured: u32 = 0
+}
+
+priv fn clip_preview(input: PreviewPolygon, plane: [f64; 4], axis: u64, textured: bool) -> PreviewPolygon {
     let result = PreviewPolygon {}
     if input.size == 0 { return result }
-    let a = input.points[input.size - 1]
+    let prev = input.size - 1
+    let a = input.points[prev]
     let da = preview_dot(a, plane) + plane[3]
     for i in 0..input.size {
         let b = input.points[i]
         let db = preview_dot(b, plane) + plane[3]
         if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
             let sum = std.f64.abs(da) + std.f64.abs(db)
-            let p = mix(a, b, std.f64.abs(db)/sum, std.f64.abs(da)/sum)
+            let wa = std.f64.abs(db)/sum
+            let wb = std.f64.abs(da)/sum
+            let p = mix(a, b, wa, wb)
             // Place the intersection exactly on the plane, even when the
             // endpoints' depths greatly exceed the near distance.
             p[axis] = if axis == 2 { -plane[3] / plane[2] } else { -p[2] * plane[2] / plane[axis] }
             result.points[result.size] = p
+            if textured {
+                for j in 0..2 { result.uv[result.size][j] = wa*input.uv[prev][j] + wb*input.uv[i][j] }
+            }
             result.size += 1
         }
         if db >= 0.0 {
             result.points[result.size] = b
+            if textured { result.uv[result.size] = input.uv[i] }
             result.size += 1
         }
         a = b
         da = db
+        prev = i
     }
     result
 }
@@ -117,7 +133,8 @@ priv fn preview_screen(camera: PreviewCamera, width: u64, height: u64, point: [f
     [(x + 1.0) * width.to_f64() * 0.5, (1.0 - y) * height.to_f64() * 0.5, camera.near/z]
 }
 
-priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f64; 3], shade: u8) fails { StageError } {
+priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f64; 3], paint: PreviewPaint,
+                     uv: [[f64; 2]; 3]) needs { BeautyCpu } fails { StageError } {
     let abx = b[0] - a[0]
     let aby = b[1] - a[1]
     let acx = c[0] - a[0]
@@ -148,20 +165,38 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
             if depth > raster.depth[pixel] {
                 raster.depth[pixel] = depth
                 let p = 3*pixel
-                raster.frame.rgb[p] = shade
-                raster.frame.rgb[p+1] = shade
-                raster.frame.rgb[p+2] = shade
+                let rgb = paint.rgb
+                if paint.textured != 0 {
+                    // Divide weighted UV/z by the same weighted 1/z used by the depth test.
+                    let ua = wa*a[2]
+                    let ub = wb*b[2]
+                    let uc = wc*c[2]
+                    let u = (ua*uv[0][0] + ub*uv[1][0] + uc*uv[2][0])/depth
+                    let v = (ua*uv[0][1] + ub*uv[1][1] + uc*uv[2][1])/depth
+                    rgb = BeautyCpu.base_rgb(paint.handle, paint.textured, u, v)
+                }
+                raster.frame.rgb[p] = (rgb >> 16).to_u8()
+                raster.frame.rgb[p+1] = ((rgb >> 8) & 255).to_u8()
+                raster.frame.rgb[p+2] = (rgb & 255).to_u8()
             }
         }
     }
 }
 
 priv fn preview_face(mut raster: PreviewRaster, camera: PreviewCamera, a: [f64; 4], b: [f64; 4], c: [f64; 4])
-    fails { StageError } {
+    needs { BeautyCpu } fails { StageError } {
+    preview_face_paint(mut raster, camera, a, b, c, .None, [[0.0; 2]; 3])?
+}
+
+priv fn preview_face_paint(mut raster: PreviewRaster, camera: PreviewCamera, a: [f64; 4], b: [f64; 4], c: [f64; 4],
+                          color: Option<PreviewPaint>, uv: [[f64; 2]; 3]) needs { BeautyCpu } fails { StageError } {
     let clipped = PreviewPolygon {}
     clipped.points[0] = a
     clipped.points[1] = b
     clipped.points[2] = c
+    let paint = color ?? PreviewPaint { rgb: 0 }
+    let textured = paint.textured != 0
+    if textured { for i in 0..3 { clipped.uv[i] = uv[i] } }
     clipped.size = 3
     let planes: [[f64; 4]; 6] = [
         [0.0, 0.0, 1.0, -camera.near], [0.0, 0.0, -1.0, camera.far],
@@ -170,27 +205,29 @@ priv fn preview_face(mut raster: PreviewRaster, camera: PreviewCamera, a: [f64; 
     ]
     let axes: [u64; 6] = [2, 2, 0, 0, 1, 1]
     for i in 0..6 {
-        clipped = clip_preview(clipped, planes[i], axes[i])
+        clipped = clip_preview(clipped, planes[i], axes[i], textured)
         if clipped.size < 3 { return }
     }
     // Flat neutral clay under a camera-relative key, with ambient fill.
     // Convert the cross product back from the positive-depth handedness.
     let n = normalize(cross(preview_sub(b, a), preview_sub(c, a))) catch { StageError { .. } => return }
     let light = 0.334*n[0] - 0.459*n[1] + 0.835*n[2]
-    let shade = (105.0 + 125.0*std.num.clamp(light, 0.0, 1.0)).to_u8()
+    let shade = (105.0 + 125.0*std.num.clamp(light, 0.0, 1.0)).to_u8().to_u32()
+    if color.is_none() { paint.rgb = shade * 65793 }
     let w = raster.frame.width
     let h = raster.frame.height
     let first = preview_screen(camera, w, h, clipped.points[0])
     let prev = preview_screen(camera, w, h, clipped.points[1])
     for i in 2..clipped.size {
         let next = preview_screen(camera, w, h, clipped.points[i])
-        preview_fill(mut raster, first, prev, next, shade)?
+        let corners = [clipped.uv[0], clipped.uv[i-1], clipped.uv[i]]
+        preview_fill(mut raster, first, prev, next, paint, corners)?
         prev = next
     }
 }
 
 priv fn preview_frame(doc: std.json.DocNode, project: StageProject, camera: PreviewCamera, width: u64, height: u64, time: f64)
-    -> PreviewFrame fails { StageError } {
+    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
     let indices = project.indices
     let nodes = project.nodes.clone()
     let _ = animate(doc, indices, mut nodes, project.duration, time)?

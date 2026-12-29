@@ -202,7 +202,8 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     if camera_obj.kind != 11 { fail StageError { reason: "saved Blender active camera is not a Camera object" } }
     let r = blend_embedded(ctx.dna, scene, "r", "RenderData")?
     let (width, height) = blend_snapshot_size(data, ctx.dna, r, options)?
-    if handle != 0 && width*height*tuning.spp*tuning.depth > 1000000000 {
+    let trace = handle != 0 && !options.color
+    if trace && width*height*tuning.spp*tuning.depth > 1000000000 {
         fail StageError { reason: "beauty exceeds the pixel-samples-depth work limit; lower --width, --height, --spp or --depth" }
     }
     let xasp = blend_float(data, ctx.dna, r, "xasp")?
@@ -219,8 +220,9 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         for i in 0..3 { world.rows[i][axis] = column[i] }
     }
     let view = preview_view(world)?
-    let raster = if handle == 0 { preview_raster(width, height) } else { preview_raster(0, 0) }
-    let beauty = BlendBeauty { handle }
+    let raster = if trace { preview_raster(0, 0) } else { preview_raster(width, height) }
+    let material_output = if options.color { blend_color_output(data, ctx.dna, r) } else { BlendOutputPolicy.Cycles }
+    let beauty = BlendBeauty { handle, material_output }
     let stats = BlendPreviewStats {}
     let visited: Set<u64> = Set.new()
     let materials: Map<u64, bool> = Map.new()
@@ -232,7 +234,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         let object = blend_record(ctx.dna, b, "Object")?
         if (blend_integer(data, ctx.dna, object, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 { continue }
         let kind = blend_integer(data, ctx.dna, object, "type")?
-        if handle != 0 {
+        if trace {
             beauty_notes(data, ctx, object, mut beauty)
             if kind == 10 {
                 let lamp = blend_id(data, ctx, blend_pointer(data, ctx.dna, object, "data")?, BLEND_LA, "light")?
@@ -250,24 +252,35 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         let mesh = blend_id(data, ctx, addr, BLEND_ME, "mesh")?
         if mesh.code == BLEND_LINK_PLACEHOLDER { skipped_linked += 1; continue }
         let .Some(matrix) = blend_world_matrix(data, ctx, b, mut matrices)? else { skipped_linked += 1; continue }
-        let model_view = if handle == 0 { compose(view, matrix) } else { matrix.clone() }
-        blend_draw_mesh(data, ctx, b, mesh, camera, model_view, mut raster, mut materials, mut stats, mut beauty)?
+        let model_view = if trace { matrix.clone() } else { compose(view, matrix) }
+        blend_draw_mesh(data, ctx, b, mesh, camera, model_view, options.color, mut raster, mut materials, mut stats, mut beauty)?
     }
     let name = camera_obj.name
-    if handle != 0 {
+    if trace {
         let frame = blend_integer(data, ctx.dna, r, "cfra")?
         let sky = beauty_world(data, ctx, scene, mut beauty)?
         let image = beauty_render(handle, camera, world, width, height, tuning, sky)?
         publish_bytes(output, preview_png(image))?
         std.sys.Stdio.eprintln("bloodforge stage: Blender native CPU BVH path trace ($name; saved frame $frame; $width x $height; ${tuning.spp} spp, depth ${tuning.depth}): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${beauty.degenerate_triangles} degenerate triangles, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
         std.sys.Stdio.eprintln("bloodforge stage: ${beauty.point} point, ${beauty.sun} sun, ${beauty.area} area lights; ${beauty.unsupported_lights} skipped lights and ${beauty.partial_lights} approximated lights")
-        std.sys.Stdio.eprintln("bloodforge stage: ${beauty.principled} direct Principled materials; ${beauty.fallback_shaders} surface graph/linked material fallbacks, ${beauty.fallback_colors} base-color graph fallbacks, ${beauty.partial_shaders} Principled materials with unsupported inputs; ${beauty.drawn_images.len()} packed textures used, ${beauty.failed_textures} failed/unsupported image bindings, ${beauty.missing_uv_faces} textured faces without UVs, ${beauty.invalid_uv_triangles} triangles with invalid UVs")
+        std.sys.Stdio.eprintln("bloodforge stage: ${beauty.principled} direct Principled materials; ${beauty.fallback_shaders} surface graph/linked material fallbacks, ${beauty.fallback_colors} base-color graph fallbacks, ${beauty.partial_shaders} Principled materials with unsupported inputs; ${beauty.bound_images.len()} distinct packed textures bound to submitted triangles, ${beauty.failed_textures} failed/unsupported image bindings, ${beauty.missing_uv_faces} textured faces without UVs, ${beauty.invalid_uv_triangles} triangles with invalid UVs")
         std.sys.Stdio.eprintln("bloodforge stage: ${stats.omitted_faces} volume/glass/disconnected surface faces omitted; ${beauty.volumes} materials with unsupported volumes; ${beauty.modified_objects} objects with modifiers, ${beauty.constrained_objects} with constraints, ${beauty.animated_objects} with animation data (not evaluated)")
         if beauty.unsupported_world { std.sys.Stdio.eprintln("bloodforge stage: unsupported World branches/volume omitted; unsupported sky lighting or visible background is black, not substituted") }
         if !ctx.index.linked.is_empty() {
             std.sys.Stdio.eprintln("bloodforge stage: ${ctx.index.linked.len()} unresolved linked Blender IDs; $skipped_linked object candidates skipped; external libraries and images not opened")
         }
         std.sys.Stdio.eprintln("bloodforge stage: base meshes with flat geometric normals; no evaluated depsgraph, special parenting, instances, render borders, Blender view transform, or camera depth of field; area emitters are sampled but not visible surfaces")
+        return
+    }
+    if options.color {
+        let frame = blend_integer(data, ctx.dna, r, "cfra")?
+        publish_bytes(output, preview_png(raster.frame))?
+        std.sys.Stdio.eprintln("bloodforge stage: Blender native color ($name; saved frame $frame; $width x $height): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${stats.omitted_faces} volume/glass/disconnected surface faces omitted, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
+        std.sys.Stdio.eprintln("bloodforge stage: ${beauty.principled} direct Principled materials; ${beauty.fallback_shaders} surface graph/linked material fallbacks to saved diffuse or neutral gray, ${beauty.fallback_colors} base-color graph fallbacks to socket defaults, ${beauty.partial_shaders} Principled materials with unsupported inputs; ${beauty.bound_images.len()} distinct packed textures bound to submitted triangles, ${beauty.failed_textures} failed/unsupported image bindings, ${beauty.missing_uv_faces} textured faces without UVs, ${beauty.invalid_uv_triangles} triangles with invalid UVs (unusable textures use the base-color default)")
+        if !ctx.index.linked.is_empty() {
+            std.sys.Stdio.eprintln("bloodforge stage: ${ctx.index.linked.len()} unresolved linked Blender IDs; $skipped_linked object candidates skipped; external libraries and images not opened")
+        }
+        std.sys.Stdio.eprintln("bloodforge stage: unlit opaque base color in sRGB; lights, World, alpha, other shader inputs and Blender view transforms are not applied. Saved authored base meshes and transforms only; modifiers, constraints, animation/drivers, special parenting, instances, view-layer effects and render borders are not evaluated")
         return
     }
     publish_bytes(output, preview_png(raster.frame))?

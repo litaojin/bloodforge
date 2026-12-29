@@ -96,6 +96,7 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/tests/test_glb_write.py`](../core/tests/test_glb_write.py) | 测试原生 GLB 导出的内容、可移植性和输出安全性。 |
 | [`core/tests/test_preview.py`](../core/tests/test_preview.py) | 测试原生预览的裁剪、遮挡、编码和报错行为。 |
 | [`core/tests/test_blend_inspect.py`](../core/tests/test_blend_inspect.py) | 验证原生 Blender 对象清单、压缩与未压缩结果一致性及错误输入。 |
+| [`core/tests/test_blend_color.py`](../core/tests/test_blend_color.py) | 验证保存帧底色、内嵌贴图、裁剪和遮挡。 |
 | [`core/tests/test_blend_preview.py`](../core/tests/test_blend_preview.py) | 验证 Blender 保存帧白模图、摄影机选项和几何处理。 |
 | [`core/tests/test_blend_beauty.py`](../core/tests/test_blend_beauty.py) | 测试原生离线渲染、场景灯光、贴图和间接光。 |
 | [`core/tests/test_blend_beauty_targets.py`](../core/tests/test_blend_beauty_targets.py) | 验证材质和世界着色器的 Cycles 输出选择。 |
@@ -105,6 +106,12 @@ tests/            命令、文件格式和渲染回归测试
 | [`core/tests/fixtures/author_beauty.py`](../core/tests/fixtures/author_beauty.py) | 仅供测试使用：用 Blender 重新生成测试场景。 |
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | 仅供测试使用：用 Blender 重新生成着色器目标场景。 |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | 仅供测试使用：用 Blender 重新生成 World 节点场景。 |
+| [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | 离线重新生成带内嵌贴图的彩色预览测试场景。 |
+| [`core/tests/fixtures/color.blend`](../core/tests/fixtures/color.blend) | 含内嵌贴图与重叠几何的彩色预览测试场景。 |
+| [`core/tests/fixtures/color-reversed.blend`](../core/tests/fixtures/color-reversed.blend) | 绘制顺序反转的同一彩色预览测试场景。 |
+| [`core/tests/fixtures/color-target-cycles.blend`](../core/tests/fixtures/color-target-cycles.blend) | 保存为 Cycles 渲染引擎的彩色预览测试场景。 |
+| [`core/tests/fixtures/color-target-eevee.blend`](../core/tests/fixtures/color-target-eevee.blend) | 保存为 Eevee 渲染引擎的彩色预览测试场景。 |
+| [`core/tests/fixtures/color-target-workbench.blend`](../core/tests/fixtures/color-target-workbench.blend) | 验证通用材质输出选择的彩色预览测试场景。 |
 | [`core/tests/fixtures/beauty-world-camera.blend`](../core/tests/fixtures/beauty-world-camera.blend) | 仅在镜头中可见的方向渐变测试场景。 |
 | [`core/tests/fixtures/beauty-world-direct.blend`](../core/tests/fixtures/beauty-world-direct.blend) | 方向背景直连 World Output 的测试场景。 |
 | [`core/tests/fixtures/beauty-world-lighting.blend`](../core/tests/fixtures/beauty-world-lighting.blend) | 由 World 方向分支照亮、没有灯具的测试场景。 |

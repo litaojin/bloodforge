@@ -1,11 +1,12 @@
 namespace bloodforge
 
 priv const BLEND_OUTPUT_ALL: i64 = 0
+priv const BLEND_OUTPUT_EEVEE: i64 = 1
 priv const BLEND_OUTPUT_CYCLES: i64 = 2
 priv const BLEND_NODE_DO_OUTPUT: i64 = 64
 
 @derive(Copy)
-priv enum BlendOutputPolicy { Clay, Cycles }
+priv enum BlendOutputPolicy { Clay, Cycles, Eevee, All }
 
 // Direct DATA belongs to the preceding serialized ID, even when another
 // ID uses the same saved temporary address. Never fall back to global IDs.
@@ -80,24 +81,37 @@ priv fn blend_graph(data: [u8], ctx: BlendContext, owner: BlendBlock, tree: Blen
     BlendGraph { material: owner, links: blend_links(data, ctx, list, owner.index, "bNodeLink", "", false)? }
 }
 
+priv fn blend_color_output(data: [u8], dna: BlendDna, render: BlendRecord) -> BlendOutputPolicy {
+    if blend_chars(data, dna, render, "engine", "CYCLES") ?? false { return .Cycles }
+    if (blend_chars(data, dna, render, "engine", "BLENDER_EEVEE") ?? false) ||
+       (blend_chars(data, dna, render, "engine", "BLENDER_EEVEE_NEXT") ?? false) { return .Eevee }
+    // Do not guess a renderer-specific graph for Workbench or another engine.
+    .All
+}
+
 priv fn blend_graph_output(data: [u8], ctx: BlendContext, b: BlendBlock, row: BlendRecord, kind: str,
                            policy: BlendOutputPolicy) -> u64 fails { StageError } {
     let nodes = blend_list(data, ctx.dna, row, "nodes")?
     let output: u64 = 0
     let priority: i64 = -1
+    let clay = policy is .Clay
+    let exact_target = if policy is .Eevee { BLEND_OUTPUT_EEVEE }
+                       else if policy is .Cycles { BLEND_OUTPUT_CYCLES } else { BLEND_OUTPUT_ALL }
     for link in blend_links(data, ctx, nodes, b.index, "bNode", "", false)? {
         let node = blend_owned_required(ctx, b, link.address, "shader node")?
         let n = blend_record(ctx.dna, node, "bNode")?
         if !blend_chars(data, ctx.dna, n, "idname", kind)? { continue }
         let target = blend_integer(data, ctx.dna, n, "custom1")?
-        let cycles = target == BLEND_OUTPUT_CYCLES
         let all = target == BLEND_OUTPUT_ALL
-        if policy is .Cycles && !cycles && !all { continue }
-        let rank: i64 = if cycles { 3 } else if all { 2 } else { 1 }
+        let exact = target == exact_target
+        if !clay && !exact && !all { continue }
         let active: i64 = if (blend_integer(data, ctx.dna, n, "flag")? & BLEND_NODE_DO_OUTPUT) != 0 { 1 } else { 0 }
-        // Blender's Cycles lookup compares target before activity. The clay
+        // Blender's shader lookup compares target before activity. The clay
         // coverage heuristic remains renderer-agnostic and activity-first.
-        let score = if policy is .Cycles { 2*rank + active } else { rank + 4*active }
+        let score = if clay {
+            let rank: i64 = if target == BLEND_OUTPUT_CYCLES { 3 } else if all { 2 } else { 1 }
+            rank + 4*active
+        } else if exact { 2 + active } else { active }
         if score > priority {
             output = node.address
             priority = score

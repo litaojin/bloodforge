@@ -2,25 +2,35 @@
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
-native_clay_preview() {
+native_preview() {
+    allow_color=$1
+    shift
     mode=$2
     shift 3
     clay=no
+    preview_color=no
+    preview_options_ok=yes
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --clay) clay=yes; shift ;;
+            --clay) clay=yes ;;
+            --color|--color=*)
+                if [ "$allow_color" = yes ]; then preview_color=yes; else preview_options_ok=no; fi
+                ;;
             --camera|--width|--height|--time|-o|--output)
-                [ "$#" -ge 2 ] || return 1
-                shift 2
+                if [ "$#" -lt 2 ]; then preview_options_ok=no; break; fi
+                shift  # Consume the separate value, even if it looks like an option.
                 ;;
             --end)
-                [ "$mode" = video ] && [ "$#" -ge 2 ] || return 1
-                shift 2
+                if [ "$mode" = video ] && [ "$#" -ge 2 ]; then shift; else preview_options_ok=no; fi
                 ;;
-            *) return 1 ;;
+            --) preview_options_ok=no; break ;;
+            *) preview_options_ok=no ;;
         esac
+        shift
     done
-    [ "$clay" = yes ]
+    # Explicit color requests must reach the core even with unsupported options.
+    # Attached values on other flags never consume the next option slot.
+    [ "$preview_color" = yes ] || { [ "$clay" = yes ] && [ "$preview_options_ok" = yes ]; }
 }
 
 native_beauty_options() {
@@ -78,6 +88,7 @@ sys.exit(not (math.isfinite(time) and time > 0))
 if [ "${1:-}" = stage ]; then
     native_stage=no
     blend_compat=no
+    color_compat=no
     case "${2:-}:${3:-}" in
         inspect:*.[bB][fF][sS].[jJ][sS][oO][nN]|inspect:*.[gG][lL][bB])
             if [ "$#" -eq 3 ] || { [ "$#" -eq 5 ] && [ "$4" = --time ]; }; then
@@ -90,10 +101,13 @@ if [ "${1:-}" = stage ]; then
             fi
             ;;
         snapshot:*.[bB][fF][sS].[jJ][sS][oO][nN]|video:*.[bB][fF][sS].[jJ][sS][oO][nN])
-            if native_clay_preview "$@"; then native_stage=yes; fi
+            if native_preview no "$@"; then native_stage=yes; fi
             ;;
         snapshot:*.[bB][lL][eE][nN][dD])
-            if native_clay_preview "$@"; then native_stage=yes; blend_compat=yes; fi
+            if native_preview yes "$@"; then
+                native_stage=yes
+                blend_compat=yes
+            fi
             ;;
         beauty:*.[bB][lL][eE][nN][dD])
             if native_beauty_options "$@"; then
@@ -120,6 +134,7 @@ if [ "${1:-}" = stage ]; then
             status=0
             BLOODFORGE_LAUNCHER_BLEND_COMPAT=1 "$root/bin/bloodforge" "$@" || status=$?
             [ "$status" -eq 78 ] || exit "$status"
+            if [ "$2" = snapshot ]; then color_compat=$preview_color; fi
         fi
     fi
     for arg do
@@ -128,6 +143,9 @@ if [ "${1:-}" = stage ]; then
                 if [ ! -x "$root/.native-venv/bin/python" ]; then
                     printf '%s\n' 'bloodforge stage needs the independent .blend reader; run make native-setup' >&2
                     exit 1
+                fi
+                if [ "$color_compat" = yes ]; then
+                    BLOODFORGE_LEGACY_COLOR_SNAPSHOT=1 exec "$root/.native-venv/bin/python" -E "$root/bloodforge.py" "$@"
                 fi
                 exec "$root/.native-venv/bin/python" -E "$root/bloodforge.py" "$@"
                 ;;

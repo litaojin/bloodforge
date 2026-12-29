@@ -174,7 +174,7 @@ priv fn blend_tessellate(points: Vec<[f64; 4]>, refs: [u64], mut triangles: Vec<
 }
 
 priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock, camera: PreviewCamera,
-                       model_view: StageMatrix, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
+                       model_view: StageMatrix, color: bool, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
                        mut stats: BlendPreviewStats, mut beauty: BlendBeauty) needs { BeautyCpu } fails { StageError } {
     let row = blend_record(ctx.dna, mesh, "Mesh")?
     let face_count = blend_integer(data, ctx.dna, row, "totpoly")?
@@ -260,6 +260,7 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
         }
         if native {
             if mat.textured != 0 && uv.is_none() { beauty.missing_uv_faces += 1 }
+            let rgb = if color { BeautyCpu.base_rgb(beauty.handle, mat.plain, 0.0, 0.0) } else { 0 }
             for tri in tris {
                 let args: [f64; 15] = [0.0; 15]
                 let material = mat.plain
@@ -283,11 +284,17 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
                     beauty.invalid_uv_triangles += 1
                     for j in 9..15 { args[j] = 0.0 }
                 }
-                match BeautyCpu.triangle(beauty.handle, args, material) {
+                let added: u32 = if color {
+                    let paint = PreviewPaint { rgb, handle: beauty.handle, textured: if valid_uv { material } else { 0 } }
+                    let tri_uv = [[args[9], args[10]], [args[11], args[12]], [args[13], args[14]]]
+                    preview_face_paint(mut raster, camera, projected[refs[tri[0]]], projected[refs[tri[1]]], projected[refs[tri[2]]], .Some(paint), tri_uv)?
+                    1
+                } else { BeautyCpu.triangle(beauty.handle, args, material) }
+                match added {
                     1 => {
                         stats.triangles += 1
                         if valid_uv {
-                            if beauty.material_images.lookup(material) is .Some(image) { let _ = beauty.drawn_images.insert(image) }
+                            if beauty.material_images.lookup(material) is .Some(image) { let _ = beauty.bound_images.insert(image) }
                         }
                     },
                     2 => { beauty.degenerate_triangles += 1 },
