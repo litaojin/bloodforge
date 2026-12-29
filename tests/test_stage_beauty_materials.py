@@ -74,7 +74,8 @@ class BeautyMaterialTests(unittest.TestCase):
         def sample(v):
             hit = scene.ray_intersect(mi.Ray3f([0.1, v, 1], [0, 0, -1]))
             self.assertTrue(hit.is_valid())
-            self.assertAlmostEqual(hit.uv.y, v)
+            # Mitsuba's float32 UV interpolation can be off by one ULP at 0.75 (~6e-8).
+            self.assertAlmostEqual(hit.uv.y, v, delta=1e-7)
             return bsdf.eval_diffuse_reflectance(hit)
 
         top = sample(0.25)
