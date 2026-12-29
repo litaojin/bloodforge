@@ -17,9 +17,9 @@ tests/            CLI, format, and renderer regression tests
 
 ## How the pieces fit together
 
-1. The [`bloodforge` launcher](../bloodforge) selects a Python environment. [`bloodforge.py`](../bloodforge.py) handles legacy mesh commands or dispatches `stage` to [`stage/cli.py`](../stage/cli.py).
-2. Stage loads a `.bfs.json` project using the Blood-built mesh generator, reads `.blend` scene data directly, or loads GLB. All three routes feed the same internal scene representation.
-3. Stage evaluates transforms at the requested time and sends the scene to the CPU preview renderer or the optional Mitsuba path tracer. Optional OIDN filters the linear image before tone mapping; FFmpeg encodes MP4.
+1. The release executable starts in [`core/main.blood`](../core/main.blood). It runs `.bf` scripts and dispatches native Stage commands without Python.
+2. Native Stage inspects `.blend`, `.bfs.json` and GLB, exports projects to GLB, and renders supported `.blend` files directly. The native CPU preview and still beauty routes run in-process; FFmpeg encodes MP4.
+3. The source-tree [`bloodforge` launcher](../bloodforge) also exposes legacy routes via [`bloodforge.py`](../bloodforge.py) and [`stage/cli.py`](../stage/cli.py), including the optional Mitsuba and OIDN workflows. These are not part of the standalone package.
 
 Supported scene and rendering workflows do not require `bpy`. The Autumn EGL comparison is an example script, not the standard Stage renderer.
 
@@ -32,7 +32,7 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`README.zh-CN.md`](../README.zh-CN.md) | Simplified Chinese version of the landing page. |
 | [`CHANGELOG.md`](../CHANGELOG.md) | Release milestones and known limits. |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow, test commands, and guidance on what not to commit. |
-| [`PLAN.md`](../PLAN.md) | Bilingual release scope and roadmap for native multi-shot previews. |
+| [`PLAN.md`](../PLAN.md) | Bilingual release scope, verification status, and package gates. |
 | [`Makefile`](../Makefile) | Builds the Blood geometry executable and defines environment setup and test targets. |
 | [`bloodforge`](../bloodforge) | Shell launcher; selects the independent Stage/native environment or system Python for mesh commands. |
 | [`bloodforge.py`](../bloodforge.py) | Python entry point. Runs the Blood executable, inspects `.bf` meshes and exports OBJ, STL or JSON, or dispatches to Stage. |
@@ -94,8 +94,9 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/blend_preview_mesh.blood`](../core/blend_preview_mesh.blood) | Decodes saved mesh attributes and triangulates polygons. |
 | [`core/blend_preview_materials.blood`](../core/blend_preview_materials.blood) | Identifies saved volume and glass surfaces to omit from clay rendering. |
 | [`core/blend_beauty.blood`](../core/blend_beauty.blood) | Native beauty CLI and Blender scene assembly. |
-| [`core/blend_camera_animation.blood`](../core/blend_camera_animation.blood), [`core/blend_camera_animation_tests.blood`](../core/blend_camera_animation_tests.blood) | Read and sample supported Blender camera keyframes, with native interpolation tests. |
-| [`core/blend_video.blood`](../core/blend_video.blood) | Native Blender camera-preview video command and frame rendering. |
+| [`core/blend_camera_animation.blood`](../core/blend_camera_animation.blood) | Reads and samples supported Blender camera keys, including saved Bézier handles. |
+| [`core/blend_camera_animation_tests.blood`](../core/blend_camera_animation_tests.blood) | Native unit tests for camera interpolation. |
+| [`core/blend_video.blood`](../core/blend_video.blood) | Native Blender video command, camera marker selection, and frame rendering. |
 | [`core/blend_beauty_materials.blood`](../core/blend_beauty_materials.blood) | Reads supported materials, packed textures, lights and World settings. |
 | [`core/blend_beauty_world.blood`](../core/blend_beauty_world.blood) | Reads supported World backgrounds, directional gradients, and camera-ray branches. |
 | [`core/native/beauty.c`](../core/native/beauty.c) | In-process CPU BVH path tracer. |
@@ -125,9 +126,29 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | Regenerates the shader target fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | Regenerates the World graph fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | Regenerates the packed-texture color fixtures offline. |
-| [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py), `camera-video-*.blend`, [`camera-video-oracle.json`](../core/tests/fixtures/camera-video-oracle.json) | Offline Blender authoring, camera motion and rejection fixtures, and evaluated camera reference data. |
-| `core/tests/fixtures/camera-video-fractional.blend`, `camera-video-material.blend`, `camera-video-node-color.blend`, `camera-video-backdrop.blend`, `camera-video-packed.blend` | Fractional Constant key, animated Material ID and Base Color input, clip-wide raster budget, and packed texture across frames. |
-| [`core/tests/test_blend_video.py`](../core/tests/test_blend_video.py) | Exercises native Blender camera video and checks it against Blender reference data. |
+| [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py) | Generates the original camera-video fixtures and reference data with Blender. |
+| [`core/tests/fixtures/author_camera_cuts.py`](../core/tests/fixtures/author_camera_cuts.py) | Generates the camera-cut fixtures and evaluated reference data with Blender. |
+| [`core/tests/fixtures/author_camera_bezier.py`](../core/tests/fixtures/author_camera_bezier.py) | Generates the Bézier camera fixture and evaluated reference data with Blender. |
+| [`core/tests/fixtures/camera-cuts-three-shot.blend`](../core/tests/fixtures/camera-cuts-three-shot.blend) | Fixed → moving → fixed perspective shots with camera-bound timeline markers. |
+| [`core/tests/fixtures/camera-cuts-orthographic.blend`](../core/tests/fixtures/camera-cuts-orthographic.blend) | Variant with an unsupported orthographic camera at a later cut. |
+| [`core/tests/fixtures/camera-cuts-oracle.json`](../core/tests/fixtures/camera-cuts-oracle.json) | Blender-evaluated reference samples for the camera cuts. |
+| [`core/tests/fixtures/camera-bezier-shot.blend`](../core/tests/fixtures/camera-bezier-shot.blend) | Perspective camera shot with authored Bézier handles. |
+| [`core/tests/fixtures/camera-bezier-oracle.json`](../core/tests/fixtures/camera-bezier-oracle.json) | Blender-evaluated reference samples for the Bézier shot. |
+| [`core/tests/fixtures/camera-video-direct.blend`](../core/tests/fixtures/camera-video-direct.blend) | Baseline single-camera direct animation. |
+| [`core/tests/fixtures/camera-video-oracle.json`](../core/tests/fixtures/camera-video-oracle.json) | Blender-evaluated reference data for the baseline camera. |
+| [`core/tests/fixtures/camera-video-bezier.blend`](../core/tests/fixtures/camera-video-bezier.blend) | Single-camera fixture with a Bézier segment. |
+| [`core/tests/fixtures/camera-video-cut.blend`](../core/tests/fixtures/camera-video-cut.blend) | Single camera bound to a saved timeline marker. |
+| [`core/tests/fixtures/camera-video-fractional.blend`](../core/tests/fixtures/camera-video-fractional.blend) | Unsupported fractional-frame Constant key. |
+| [`core/tests/fixtures/camera-video-lens.blend`](../core/tests/fixtures/camera-video-lens.blend) | Unsupported animated lens property. |
+| [`core/tests/fixtures/camera-video-parent.blend`](../core/tests/fixtures/camera-video-parent.blend) | Unsupported parented camera. |
+| [`core/tests/fixtures/camera-video-nla.blend`](../core/tests/fixtures/camera-video-nla.blend) | Unsupported camera NLA strip. |
+| [`core/tests/fixtures/camera-video-mesh.blend`](../core/tests/fixtures/camera-video-mesh.blend) | Unsupported mesh-object animation. |
+| [`core/tests/fixtures/camera-video-material.blend`](../core/tests/fixtures/camera-video-material.blend) | Unsupported animation on a material ID. |
+| [`core/tests/fixtures/camera-video-node-color.blend`](../core/tests/fixtures/camera-video-node-color.blend) | Unsupported animated Base Color input. |
+| [`core/tests/fixtures/camera-video-backdrop.blend`](../core/tests/fixtures/camera-video-backdrop.blend) | Large backdrop geometry for the clip-wide raster work limit. |
+| [`core/tests/fixtures/camera-video-packed.blend`](../core/tests/fixtures/camera-video-packed.blend) | Packed texture sampling across video frames. |
+| [`core/tests/test_blend_camera_cuts_basic.py`](../core/tests/test_blend_camera_cuts_basic.py) | Smoke-tests acceptance of a saved camera bound to a timeline marker. |
+| [`core/tests/test_blend_video.py`](../core/tests/test_blend_video.py) | Tests native MP4, including cut and Bézier frames against Blender references in both modes. |
 | [`core/tests/fixtures/color.blend`](../core/tests/fixtures/color.blend) | Saved color preview scene with packed textures and overlapping geometry. |
 | [`core/tests/fixtures/color-reversed.blend`](../core/tests/fixtures/color-reversed.blend) | Same color preview fixture with reversed draw order. |
 | [`core/tests/fixtures/color-target-cycles.blend`](../core/tests/fixtures/color-target-cycles.blend) | Color preview fixture saved with Cycles as the render engine. |

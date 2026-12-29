@@ -1,24 +1,17 @@
 # BloodForge roadmap / 后续规划
 
-## v0.5.0 — Native Linux preview / 原生 Linux 预览版
+## v0.6.0 — Public preview / 公开预览版
+
+- **Locally verified:** native clay/color MP4 hard cuts on camera-bound markers and direct whole-frame camera Bézier interpolation. Tests compare a fixed → moving → fixed three-shot scene and a Bézier shot with Blender-evaluated reference data in both modes. Keep the read-only, static-scene and perspective-camera limits; object animation, modifiers and beauty video are out of scope.
+- **已在本地验证：**原生白模和彩色 MP4 在相机绑定标记帧硬切，并支持直接设置的整帧相机关键帧做贝塞尔插值。两种模式均对照 Blender 求值数据，验证固定 → 移动 → 固定三镜头场景和贝塞尔运镜。保留只读、静态场景及透视相机限制；不纳入物体动画、修改器或 beauty 视频。
+- **Pending package gate:** build Linux x86-64 and ARM64 from the same `v0.6.0` tagged source. Each archive contains only `bloodforge`; one `SHA256SUMS` covers both. On Ubuntu 24.04 on each native architecture, verify the archive, then run the unpacked executable without Python, Blender or Blood: inspect `.blend`, render clay/color and beauty PNG, and verify clay/color camera MP4 with FFmpeg + `libx264`. Check that input is unchanged and that a missing encoder leaves no MP4. Only publish the public preview after both gates pass. No Windows or macOS build.
+- **发布包待验收：**从同一份 `v0.6.0` 标签源码构建 Linux x86-64 和 ARM64 版本。每包仅含 `bloodforge`，一份 `SHA256SUMS` 覆盖两包。在两种对应架构的 Ubuntu 24.04 上分别校验压缩包，然后在没有 Python、Blender 或 Blood 的环境中运行解包程序：检查 `.blend`，渲染白模、彩色及 beauty PNG，并使用带 `libx264` 的 FFmpeg 验证白模和彩色相机 MP4。确认输入未修改，缺少编码器时不留下 MP4。两种架构均通过后才发布公开预览版。不构建 Windows 或 macOS 版本。
+- No further milestone is agreed. / 后续里程碑尚未确定。
+
+## v0.5.0 — Initial native Linux preview (historical) / 首个原生 Linux 预览版（历史）
 
 Freeze the current native features: read-only Blender 5.2 scene inspection, clay/color PNG, still beauty, and single-camera clay/color MP4. Ship one Linux x86-64 executable plus a checksum; only MP4 needs an external FFmpeg with `libx264`. Verify the archived binary on Ubuntu 24.04, with Python, Blender, and Blood absent. Use the development machine's current `blood` without a project pin or automatic upgrade.
 
 冻结当前原生功能：只读检查 Blender 5.2 场景、白模和彩色 PNG、单帧 beauty，以及单相机白模和彩色 MP4。交付一个 Linux x86-64 可执行文件和校验值；只有 MP4 依赖带 `libx264` 的 FFmpeg。验收使用 Ubuntu 24.04 上从压缩包解出的程序，不安装 Python、Blender 或 Blood。本地开发继续用环境当前的 `blood`，不锁版、不自动升级。
 
-## Next release gate — Linux x86-64 and arm64 / 下一版发布门槛
-
-- Keep the verified Linux x86-64 build and add Linux arm64. Build from the same tagged source and verify the checksum and unpacked executable on the native architecture before publishing. Defer Windows and macOS.
-- 保留已验收的 Linux x86-64，补齐 Linux ARM64。在相同标签源码基础上构建，校验压缩包，并在对应架构上实际运行解包后的程序，通过后才发布。Windows 和 macOS 暂缓。
-
-## Next feature — Native camera cuts / 下一项功能：原生多镜头切换
-
-- Read Blender timeline markers that bind cameras. Switch on the marker frame without blending. Retain the current static-scene and perspective-camera constraints; accept fixed cameras and supported whole-frame Constant/Linear location and XYZ Euler keys.
-- Compare a fixed → moving → fixed three-shot Blender fixture at the frame before, on, and after each cut. Verify both MP4 modes, unchanged input, and unchanged single-camera output. Reject unsupported camera targets explicitly.
-- 读取 Blender 时间线上绑定相机的标记，在标记帧直接切换，不混合。沿用静态场景和透视相机范围；支持固定相机及现有整帧线性／常量位置与 XYZ 欧拉旋转关键帧。
-- 用 Blender 制作固定 → 移动 → 固定三镜头夹具，对照每个切点前一帧、切点帧、后一帧，验收两种 MP4、原件不变及单镜头无回归；不支持的相机明确报错。
-
-## Later / 后续
-
-- Add Bézier camera interpolation with Blender-evaluated reference samples before broadening animation support. Object animation, modifiers, and beauty video remain out of scope for the camera-cut milestone.
-- 下一轮用 Blender 求值结果做逐帧对照，再加入贝塞尔相机插值。物体动画、修改器和 beauty 视频不纳入多镜头阶段。
+The original preview shipped x86-64 first; an ARM64 archive was added later under the same tag. / 首次发布先提供 x86-64，之后在同一标签下补充了 ARM64 压缩包。

@@ -6,15 +6,15 @@ BloodForge is a scriptable 3D scene-building and previsualization tool for video
 
 ## Install with an agent
 
-Copy this prompt into a terminal-capable agent. The [v0.5.0 preview](https://github.com/litaojin/bloodforge/releases/tag/v0.5.0) is distributed as a single executable for Linux x86-64 and ARM64, verified on Ubuntu 24.04.4. The repository and release require authorized GitHub access.
+Copy this prompt into a terminal-capable agent after the [v0.6.0 public preview](https://github.com/litaojin/bloodforge/releases/tag/v0.6.0) is published. The target is Ubuntu 24.04 on Linux x86-64 and ARM64: two archives, each containing one standalone executable, with a shared `SHA256SUMS`. There are no Windows or macOS builds. No GitHub sign-in is needed to download the preview once published.
 
 ```text
 Set up BloodForge from https://github.com/litaojin/bloodforge and load its product skill at skills/bloodforge/SKILL.md. Carry out the installation, not just a list of commands.
 
-1. Detect my OS and CPU architecture. From the official Releases page, download the matching binary archive and its published SHA-256 checksum. If access or a compatible build is unavailable, stop and tell me what is missing. Use existing authorized GitHub access; do not ask me to paste credentials into chat.
-2. Verify the archive before extraction. It should contain only bloodforge. Install it in a user-owned location without sudo and without replacing an existing binary unless I approve. Use the released executable, not the source-tree launcher. Python, Blender, and the Blood compiler are not needed for native commands; FFmpeg with libx264 is only needed for MP4.
+1. Detect my OS, Linux distribution and CPU architecture. Download the matching binary archive and shared SHA256SUMS from the official v0.6.0 release without signing in. If the release or a compatible build is unavailable, or a download fails, stop and report the blocker. Do not request credentials or silently substitute another version.
+2. Verify the archive against the exact filename's entry in SHA256SUMS before extraction. It should contain only bloodforge. Install it in a user-owned location without sudo and without replacing an existing binary unless I approve. Use the released executable, not the source-tree launcher. Python, Blender, and the Blood compiler are not needed for native commands; only MP4 needs FFmpeg with libx264 on PATH.
 3. Read the product skill from the repository revision that contains this README; older binary tags might not contain it. Register and load it using your agent's supported skill mechanism and active profile. If persistent skills are unavailable, read and apply it in this session and tell me it was not installed persistently.
-4. Run the installed binary with `stage inspect` on the repository's `core/tests/fixtures/color.blend` and check that it returns scene JSON. Report the installed version, binary path, skill status, and actual test result. Then use the skill for my requested scene task, or show me one next command if I haven't supplied a scene.
+4. Run the installed binary with `stage inspect` on the repository's `core/tests/fixtures/color.blend` and check that it returns scene JSON. Report the installed release tag, binary path, skill status, and actual test result. Then use the skill for my requested scene task, or show me one next command if I haven't supplied a scene.
 ```
 
 ## Features
@@ -49,7 +49,7 @@ These commands use the installed binary (or `bin/bloodforge` after `make`) and t
 
 ## Compatibility and limits
 
-- **Native `.blend` support is read-only.** Stage reads supported saved meshes, lights, perspective cameras, and basic materials. Native clay/color video follows camera-bound timeline markers and samples supported camera keys; it does not evaluate general Blender animation, modifiers, constraints, or arbitrary shader graphs. Inspection reports unsupported features and approximations; renders are not guaranteed to match Cycles.
+- **Native `.blend` support is read-only.** Stage reads supported saved meshes, lights, perspective cameras, and basic materials. In static scenes, native clay/color video cuts on camera-bound timeline marker frames and supports direct whole-frame location and XYZ Euler keys with Constant, Linear, or Bézier interpolation. It does not evaluate general Blender animation, modifiers, constraints, or arbitrary shader graphs. Inspection reports unsupported features and approximations; renders are not guaranteed to match Cycles.
 - Stage scene exchange uses the documented [GLB subset](stage/README.md#exchange-limits). Use `stage inspect` for `.blend` and GLB files, and `stage export` for GLB export. The top-level `build` command exports `.bf` geometry to OBJ, STL, or JSON.
 
 The former `bpy` bridge and top-level `convert` command have been removed. Use `stage inspect` or `stage beauty` directly on a `.blend`; use `stage export` on a `.bfs.json` project to produce GLB. Writing `.blend` files is no longer offered.
