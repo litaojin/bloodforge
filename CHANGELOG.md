@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — native Linux preview
+
+- Added direct native Blender 5.2 scene inspection and clay, unlit color, and offline beauty stills. Supported `.blend` files are opened read-only without Python, Blender, a GLB conversion, or a sidecar.
+- Added clay and color H.264 preview video for a single perspective camera in a static scene, with supported whole-frame Constant/Linear location and XYZ Euler keys. MP4 requires FFmpeg with `libx264`. Camera cuts and Bézier curves remain unsupported.
+- Local development uses the Blood compiler already on `PATH`, without a project toolchain pin.
 
 - Removed the retired `bpy` bridge, the `convert` command, and old Autumn conversion and rendering prototypes. Use Stage for independent `.blend` reads and GLB exchanges. Top-level `.bf` mesh export to OBJ, STL and JSON remains available.
 

@@ -30,6 +30,7 @@ Supported scene and rendering workflows do not require `bpy`. The Autumn EGL com
 | [`README.zh-CN.md`](../README.zh-CN.md) | Simplified Chinese version of the landing page. |
 | [`CHANGELOG.md`](../CHANGELOG.md) | Release milestones and known limits. |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow, test commands, and guidance on what not to commit. |
+| [`PLAN.md`](../PLAN.md) | Bilingual release scope and roadmap for native multi-shot previews. |
 | [`Makefile`](../Makefile) | Builds the Blood geometry executable and defines environment setup and test targets. |
 | [`bloodforge`](../bloodforge) | Shell launcher; selects the independent Stage/native environment or system Python for mesh commands. |
 | [`bloodforge.py`](../bloodforge.py) | Python entry point. Runs the Blood executable, inspects `.bf` meshes and exports OBJ, STL or JSON, or dispatches to Stage. |

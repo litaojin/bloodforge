@@ -30,6 +30,7 @@ tests/            命令、文件格式和渲染回归测试
 | [`README.zh-CN.md`](../README.zh-CN.md) | 简体中文首页。 |
 | [`CHANGELOG.md`](../CHANGELOG.md) | 记录版本里程碑和已知限制。 |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | 说明贡献流程、测试命令和不应提交的内容。 |
+| [`PLAN.md`](../PLAN.md) | 双语版本范围及原生多镜头预演规划。 |
 | [`Makefile`](../Makefile) | 编译 Blood 几何程序，提供环境安装和测试命令。 |
 | [`bloodforge`](../bloodforge) | Shell 启动脚本，根据命令选择常规 Stage、原生读取环境或系统 Python。 |
 | [`bloodforge.py`](../bloodforge.py) | Python 命令入口：调用 Blood 程序、处理 `.bf` 网格检查与 OBJ、STL、JSON 导出，或转交 Stage。 |
