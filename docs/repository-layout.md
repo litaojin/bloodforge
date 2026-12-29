@@ -4,6 +4,15 @@
 
 This guide explains every version-controlled file in BloodForge. It covers source files, examples, tests, and project configuration, not machine-local build products or the original Autumn Blender scene.
 
+```text
+.github/          CI and contribution templates
+core/             Blood geometry executable and core tests
+docs/             Repository-wide documentation
+examples/         Sample scenes and reproducible experiments
+stage/            Independent scene I/O, timeline, and rendering
+tests/            CLI, format, and renderer regression tests
+```
+
 ## How the pieces fit together
 
 1. The [`bloodforge` launcher](../bloodforge) selects a Python environment. [`bloodforge.py`](../bloodforge.py) handles legacy mesh commands or dispatches `stage` to [`stage/cli.py`](../stage/cli.py).

@@ -4,6 +4,15 @@
 
 本文按目录说明 BloodForge 中所有受 Git 跟踪文件的用途，包括源代码、示例、测试和项目配置。本地构建产物和秋林书房的原始 Blender 工程不在此列。
 
+```text
+.github/          CI 和贡献模板
+core/             Blood 几何程序及核心测试
+docs/             仓库级文档
+examples/         示例场景及可复现实验
+stage/            独立场景读写、时间线和渲染
+tests/            命令、文件格式和渲染回归测试
+```
+
 ## 各部分如何协作
 
 1. [`bloodforge` 启动脚本](../bloodforge)选择 Python 环境。[`bloodforge.py`](../bloodforge.py)处理旧版网格命令，或将 `stage` 命令交给 [`stage/cli.py`](../stage/cli.py)。
