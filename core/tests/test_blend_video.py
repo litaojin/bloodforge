@@ -167,7 +167,6 @@ class BlendVideoTests(unittest.TestCase):
     def install_launcher(self):
         layout = self.cwd / 'install'
         (layout / 'bin').mkdir(parents=True)
-        (self.cwd / 'tools' / 'dirname').symlink_to(shutil.which('dirname'))
         shutil.copy2(ROOT / 'bloodforge', layout / 'bloodforge')
         shutil.copy2(BIN, layout / 'bin' / 'bloodforge')
         return layout / 'bloodforge'
@@ -194,13 +193,14 @@ class BlendVideoTests(unittest.TestCase):
         self.assertEqual(bezier.stdout, f'{self.output}\n')
         self.assertEqual(len(self.decode()), 5)
 
-    def test_blend_video_without_explicit_native_mode_stays_on_transition_route(self):
+    def test_blend_video_requires_a_supported_explicit_mode(self):
         launcher = self.install_launcher()
-        for args in [(), ('--beauty', '--spp', '8')]:
+        for args, error in [((), 'require explicit --clay'),
+                            (('--beauty', '--spp', '8'), 'unsupported native preview option: --beauty')]:
             with self.subTest(args=args):
                 result = self.run_video('direct', *args, mode=None, program=launcher)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn('run make native-setup', result.stderr)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(error, result.stderr)
                 self.assertEqual(result.stdout, '')
                 self.assertFalse(self.output.exists())
 

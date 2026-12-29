@@ -314,7 +314,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         return stage_blend_beauty(argv)
     }
     if argv.len() != 1 {
-        std.sys.Stdio.eprintln("usage: bloodforge-core INPUT.bf")
+        std.sys.Stdio.eprintln("usage: bloodforge INPUT.bf | bloodforge stage <inspect|export|snapshot|video|beauty> ...")
         return 2
     }
     let path = argv[0]
@@ -337,7 +337,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
     let output = encode(scene)
     std.sys.Stdio.write_out(output) catch {
         std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("bloodforge-core: unable to write stdout")
+            std.sys.Stdio.eprintln("bloodforge: unable to write stdout")
             return 1
         }
     }

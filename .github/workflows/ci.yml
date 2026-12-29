@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   linux:
-    name: Linux / Blood and Stage
+    name: Linux / native BloodForge
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -16,8 +16,6 @@ jobs:
         run: |
           set -euo pipefail
           clang --version
-          pipx install uv==0.13.12
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           v=0.0.25
           cd "$RUNNER_TEMP"
           archive="blood-$v-linux-x86_64.tar.gz"
@@ -29,10 +27,21 @@ jobs:
           printf '%s  %s\n' '274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3' blood-install.sh | sha256sum -c -
           sh blood-install.sh --version "$v" --archive "$archive" --checksums SHA256SUMS.txt
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Verify core and independent runtime
+      - name: Install and verify FFmpeg for MP4 tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          probe=$(mktemp "$RUNNER_TEMP/ffmpeg-check.XXXXXX")
+          trap 'rm -f "$probe"' EXIT
+          ffmpeg -nostdin -hide_banner -loglevel error -y -f lavfi -i color=size=16x16 \
+            -frames:v 1 -c:v libx264 -pix_fmt yuv420p -f mp4 "$probe"
+          codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
+            -of default=noprint_wrappers=1:nokey=1 "$probe")
+          test "$codec" = h264
+      - name: Verify native runtime
         shell: bash
         run: |
           set -euo pipefail
           make test
-          make denoise-setup
-          make native-test

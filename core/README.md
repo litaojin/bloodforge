@@ -1,16 +1,16 @@
 # BloodForge core
 
-Requires Blood on `PATH` and Clang 16+. The project uses the active local compiler and its bundled standard library without a package-level version pin. Python 3 is only used by the CLI tests. Run from this directory:
+Builds require Blood on `PATH` and Clang 16+. The project uses the active local compiler and its bundled standard library without a package-level version pin. Run `make test` from the repository root for the native tests and standard-library Python CLI harness. To work directly in `core/`:
 
 ```sh
-blood build -o bloodforge-core
-./bloodforge-core /path/to/scene.bf
+mkdir -p ../bin
+blood build -o ../bin/bloodforge
+../bin/bloodforge /path/to/scene.bf
 blood test
-python3 -B -m unittest discover -s tests -v
 blood check && blood lint
 ```
 
-The manifest entry is `bloodforge.main`. To build to another location, pass `-o PATH`; to test that binary, set `BLOODFORGE_CORE` to its path. Run the CLI directly (no `blood run`) when consuming JSON.
+The manifest entry is `bloodforge.main`. Run the CLI directly (no `blood run`) when consuming JSON.
 
 ## `.bf` script
 

@@ -1,8 +1,8 @@
 # BloodForge command-line manual
 
-**English** · [简体中文](index.md) · [Project home](../README.md) · [Release downloads](https://github.com/litaojin/bloodforge/releases/tag/v0.5.0)
+**English** · [简体中文](index.md) · [Project home](../README.md) · [v0.6.0 release page](https://github.com/litaojin/bloodforge/releases/tag/v0.6.0)
 
-This manual covers the **v0.5.0 native executable**. Linux x86-64 and ARM64 were verified on Ubuntu 24.04.4. Download the matching release archive and verify it against the corresponding SHA-256 file before extraction. `bloodforge` below means the unpacked executable (`./bloodforge` or its absolute path if needed), not the identically named source-tree script.
+This manual covers the **v0.6.0 native executable** for the public preview, targeting Ubuntu 24.04 on Linux x86-64 (`x86_64`) and ARM64 (`aarch64`). There are no Windows or macOS builds. Once the preview is published, download the matching archive and the shared `SHA256SUMS` without signing in to GitHub. Verify the manifest entry for your exact archive filename before extraction. `bloodforge` below means the unpacked executable (`./bloodforge` or its absolute path if needed), not the identically named source-tree script.
 
 Native commands need no Python, Blender, or Blood compiler. Only MP4 needs FFmpeg with `libx264` on `PATH`. Create output directories first and choose unused output paths.
 
@@ -29,8 +29,10 @@ bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
 
 - **Inspect** supports `.blend`, `.bfs.json`, and `.glb`. Blender inspection reports the saved scene, camera, frame range, and object inventory, not evaluated animation. Use `--time` to sample supported `.bfs.json` or GLB timelines.
 - **Stills** use the saved current frame. Set `--width W` or `--height H` to derive the other dimension from the saved aspect ratio, or provide both. Use `--camera NAME` to select another saved perspective camera. For a snapshot, choose exactly one of `--clay` (geometry and framing) or `--color` (supported unlit colors and packed textures).
-- **Beauty** accepts `--spp N` (samples per pixel), `--depth N` (path depth), `--threads N` (1–64, automatic by default), and `--exposure STOPS`. It approximates Blender materials and lighting; it is not Cycles. `--look`, `--denoise`, and beauty video are not part of this native package.
-- **Video** follows timeline markers bound to perspective cameras and cuts on the marker frame. With no camera markers, it uses the saved active camera. Omit `--camera`. The default span is the whole saved timeline at the saved integer FPS. `--time SECONDS` and `--end SECONDS` are relative to the starting frame. Start must align to a frame, the end is exclusive, and both dimensions must be even. In static scenes, cameras can be fixed or use direct whole-frame location and XYZ Euler keys with Constant, Linear, or Bézier interpolation. Drivers, NLA, and animated optics are unsupported.
+- **Beauty** accepts `--spp N` (samples per pixel), `--depth N` (path depth), `--threads N` (1–64, automatic by default), and `--exposure STOPS`. It approximates Blender materials and lighting; it is not Cycles. `--look`, `--denoise`, and beauty video are unsupported.
+- **Video** uses camera-bound timeline markers and cuts on the marker frame, without blending. The earliest eligible marker also supplies the opening shot before its frame. Unbound markers and statically render-hidden targets do not cut; on a tie, the first eligible marker in saved order wins. If switching is disabled or no marker is eligible, the saved active camera is used. Omit `--camera`: the cameras actually sampled must be local, unparented, unconstrained perspective cameras.
+- **Camera motion** in otherwise static scenes can use direct whole-frame `location` and XYZ Euler rotation keys with Constant, Linear, or Bézier interpolation. Bézier uses the saved handles; the earlier key sets the interpolation for each segment. Fractional keys, drivers, NLA, and animated optics are unsupported.
+- **Video range** defaults to the whole saved timeline at the saved integer FPS. `--time SECONDS` and `--end SECONDS` are relative to the starting frame. Start must align to a frame, the end is exclusive, and both dimensions must be even. MP4 output is silent.
 
 Native `.blend` input is read-only and supports little-endian 64-bit Blender 5.2 files, raw or Zstandard-compressed, with no GLB conversion or `look.json`. It does not evaluate Blender modifiers, arbitrary shader graphs, or general animation.
 
@@ -48,7 +50,7 @@ bloodforge stage export examples/room/room.bfs.json -o out/room.glb
 bloodforge stage inspect out/room.glb --time 1.5
 ```
 
-Native `.bfs.json` previews use `--clay` and require `--camera`. The package supports GLB inspection and `.bfs.json` → GLB export. For transitional workflows such as GLB previews, see the [Stage guide](../stage/README.md).
+`.bfs.json` previews require `--clay` and `--camera`. Stage supports GLB inspection and `.bfs.json` → GLB export, not GLB rendering or re-export. Run `.bf` scripts directly for mesh JSON; there are no top-level `build` or `inspect` subcommands or OBJ/STL output. See the [Stage guide](../stage/README.md) for format limits.
 
 ## Troubleshooting
 
