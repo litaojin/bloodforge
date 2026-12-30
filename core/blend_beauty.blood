@@ -55,6 +55,7 @@ priv struct BlendBeauty {
     bound_images: Set<u32> = Set.new()
     // Track packed images by material variant for UV-coverage diagnostics.
     material_images: Map<u32, u32> = Map.new()
+    legacy_uv_warnings: Set<u64> = Set.new()
     principled: u64 = 0
     fallback_shaders: u64 = 0
     partial_shaders: u64 = 0

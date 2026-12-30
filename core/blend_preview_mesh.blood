@@ -62,6 +62,29 @@ priv fn blend45_attribute(data: [u8], ctx: BlendContext, mesh: BlendBlock, row: 
     .None
 }
 
+// Blender 4.5: active_rnd on the first CD_PROP_FLOAT2 layer is an
+// index relative to that type's first layer, not the editor-active UV.
+priv fn blend45_render_uv(data: [u8], ctx: BlendContext, mesh: BlendBlock, row: BlendRecord,
+                         corners: u64) -> Option<MeshArray> fails { StageError } {
+    let custom = blend_embedded(ctx.dna, row, "ldata", "CustomData")?
+    let count = blend_integer(data, ctx.dna, custom, "totlayer")?
+    if count <= 0 || count > 65536 { return .None }
+    let .Some(layers) = blend_owned(ctx, mesh, blend_pointer(data, ctx.dna, custom, "layers")?) else { return .None }
+    for i in 0..count.to_u64() {
+        let first = blend_record_item(ctx.dna, layers, "CustomDataLayer", i)?
+        if blend_integer(data, ctx.dna, first, "type")? != 49 { continue }
+        let index = blend_integer(data, ctx.dna, first, "active_rnd")?
+        if index < 0 || index >= count - i.to_i64() { return .None }
+        let layer = blend_record_item(ctx.dna, layers, "CustomDataLayer", i + index.to_u64())?
+        if blend_integer(data, ctx.dna, layer, "type")? != 49 ||
+           (blend_integer(data, ctx.dna, layer, "flag")? & 8) != 0 { return .None }
+        let .Some(raw) = blend_owned(ctx, mesh, blend_pointer(data, ctx.dna, layer, "data")?) else { return .None }
+        if corners > raw.len / 8 { return .None }
+        return .Some(MeshArray { at: raw.at })
+    }
+    .None
+}
+
 priv fn blend_uv_name(data: [u8], ctx: BlendContext, mesh: BlendBlock, row: BlendRecord, field: str)
     -> str fails { StageError } {
     let .Some(raw) = blend_owned(ctx, mesh, blend_pointer(data, ctx.dna, row, field) ?? 0) else { return "" }

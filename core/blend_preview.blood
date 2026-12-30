@@ -283,9 +283,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let raster = if trace { preview_raster(0, 0) } else { preview_raster(width, height) }
     if legacy { raster.tessellation_left = .Some(BLEND_VIDEO_GEOMETRY_WORK) }
     let material_output = if options.color { blend_color_output(data, ctx.dna, r) } else { BlendOutputPolicy.Cycles }
-    // Keep the existing packed-image behavior on 5.2. Legacy Color
-    // deliberately uses the saved default for any linked Base Color.
-    let beauty = BlendBeauty { handle, material_output, material_textures: !legacy }
+    let beauty = BlendBeauty { handle, material_output, material_textures: !legacy || options.color }
     let color_draw = StaticColorDraw { handle }
     let stats = BlendPreviewStats {}
     let preview_kind = if options.color { "color" } else { "clay" }
