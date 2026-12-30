@@ -80,7 +80,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/glb_read.md`](../core/glb_read.md) | 原生 GLB 检查支持的子集及已知限制。 |
 | [`core/glb_write.blood`](../core/glb_write.blood) | 原生工程转 GLB，写入几何、层级和动画。 |
 | [`core/glb_write_materials.blood`](../core/glb_write_materials.blood) | 导出材质、贴图、相机和灯光的辅助函数。 |
-| [`core/blend_container.blood`](../core/blend_container.blood) | 读取并校验未压缩或 Zstandard 压缩的 Blender 5.2 容器及块头。 |
+| [`core/blend_container.blood`](../core/blend_container.blood) | 读取并校验未压缩或 Zstandard 压缩的 Blender 4.5 LTS（仅检查）和 5.2 容器及块头。 |
 | [`core/blend_dna.blood`](../core/blend_dna.blood) | 解析 SDNA 模式并读取带类型的数据块字段。 |
 | [`core/blend_inspect.blood`](../core/blend_inspect.blood) | 解析已保存的场景、视图层和对象清单。 |
 | [`core/blend_preview.blood`](../core/blend_preview.blood) | 解析保存的对象变换和透视摄影机，渲染 Blender 白模图。 |

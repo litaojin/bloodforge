@@ -34,7 +34,7 @@ bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
 - **相机运动**只支持静态场景中直接设置的 `location` 和 XYZ 欧拉旋转整帧关键帧，可用常量、线性或贝塞尔插值。贝塞尔插值使用保存的控制柄，每段的插值方式由较早的关键帧决定。不支持分数帧关键帧、驱动器、NLA 或镜头参数动画。
 - **视频范围**默认涵盖整个保存的时间线，按保存的整数帧率输出。`--time SECONDS` 和 `--end SECONDS` 均相对于起始帧；起点必须对齐整帧，结束时间不含该时刻，宽高必须为偶数。输出的 MP4 不含音频。
 
-`.blend` 支持范围是 Blender 5.2 小端 64 位的原始或 Zstandard 文件，只读打开，不需要转 GLB 或提供 `look.json`。不会执行修改器、任意节点图或通用 Blender 动画。
+`stage inspect` 只读检查 Blender 4.5 LTS 和 5.2 的小端 64 位 `.blend` 文件，支持未压缩和 Zstandard 压缩，无需转 GLB 或提供 `look.json`。渲染 `.blend` 仍要求 5.2。不会执行修改器、任意节点图或通用 Blender 动画。
 
 ## BloodForge 工程和 GLB
 

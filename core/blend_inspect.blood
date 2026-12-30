@@ -101,9 +101,10 @@ priv struct BlendContext {
     index: BlendIndex
 }
 
-priv fn blend_context(data: [u8]) -> BlendContext fails { StageError } {
-    let blocks = blend_blocks(data)?
-    let dna = blend_parse_dna(data, blocks.dna)?
+// Rendering callers keep the 5.2 gate; only stage inspect opts into 4.5.
+priv fn blend_context(data: [u8], inspect: bool = false) -> BlendContext fails { StageError } {
+    let blocks = blend_blocks(data, inspect)?
+    let dna = blend_parse_dna(data, blocks.dna, blocks.version)?
     let index = blend_index(blocks, dna)?
     BlendContext { blocks: move blocks, dna: move dna, index: move index }
 }
@@ -387,7 +388,7 @@ priv fn inspect_blend(path: str, time: f64) -> str needs { std.sys.Fs }
     fails { StageError, std.sys.IoError } {
     if time != 0.0 { fail StageError { reason: "native .blend inspection accepts only --time 0 (saved frame; no animation evaluation)" } }
     let data = blend_read(path)?
-    let ctx = blend_context(data)?
+    let ctx = blend_context(data, true)?
     let g = blend_record(ctx.dna, ctx.blocks.rows[ctx.blocks.globals], "FileGlobal")?
     let address = blend_pointer(data, ctx.dna, g, "curscene")?
     let b = blend_id(data, ctx, address, BLEND_SC, "active scene")?
@@ -421,7 +422,7 @@ priv fn inspect_blend(path: str, time: f64) -> str needs { std.sys.Fs }
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("format", "blend")
-    w.field_str("blender_version", "5.2")
+    w.field_str("blender_version", if ctx.blocks.version is .V45 { "4.5" } else { "5.2" })
     w.field_str("scope", "saved_scene_inventory")
     w.field_f64("time", time)
     w.field_str("scene", blend_id_name(data, ctx.dna, scene, "SC")?)

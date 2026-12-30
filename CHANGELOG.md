@@ -2,6 +2,7 @@
 
 ## Unreleased / 未发布
 
+- `stage inspect` now reads saved Blender 4.5 LTS scenes directly from raw or Zstandard-compressed 64-bit little-endian `.blend` files. Rendering still requires Blender 5.2 files. / `stage inspect` 现在可直接检查未压缩或 Zstandard 压缩的 Blender 4.5 LTS 小端 64 位 `.blend` 保存场景。渲染仍要求 Blender 5.2 文件。
 - `stage video --layout` adds an opt-in framing guide to the native CPU clay render for `.blend` and `.bfs.json`, without changing saved camera motion or clean modes. / `.blend` 和 `.bfs.json` 视频可显式用 `--layout` 在 CPU 白模上加构图安全框，不改已保存的运镜或干净输出。
 - Linux video has an experimental explicit EGL lit-color mode for `.blend` and `.bfs.json`. Projects reuse uploaded geometry and textures and support shadows from one authored directional light and one authored point light. `.blend` uses fixed directional lighting. A hardware request never falls back to software. / Linux 的 `.blend` 和 `.bfs.json` 视频支持实验性的显式 EGL 光照模式。工程复用已上传的几何和贴图，支持一个自定义方向光和一个点光投射阴影；`.blend` 使用固定方向光。硬件请求不回退到软件。
 - Native `.blend` video reuses screen projections for triangles wholly in view. Trusted local clips may explicitly opt into `--extended-work` for larger job-wide budgets without changing frame limits or render settings. / 原生 `.blend` 视频复用完全在视锥内的三角形的屏幕投影；可信的本地片段可显式使用 `--extended-work` 放宽作业累计预算，不改单帧上限或渲染设置。

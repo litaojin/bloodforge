@@ -10,6 +10,8 @@ __pycache__/
 .env
 .env.*
 *.blend
+!/core/tests/fixtures/blender45-inspect.blend
+!/core/tests/fixtures/blender45-inspect-zstd.blend
 !/core/tests/fixtures/camera-video-*.blend
 !/core/tests/fixtures/camera-cuts-three-shot.blend
 !/core/tests/fixtures/camera-cuts-orthographic.blend

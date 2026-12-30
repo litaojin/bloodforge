@@ -80,7 +80,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/glb_read.md`](../core/glb_read.md) | Supported native GLB inspection subset and known limits. |
 | [`core/glb_write.blood`](../core/glb_write.blood) | Native project-to-GLB export, geometry, hierarchy and animation. |
 | [`core/glb_write_materials.blood`](../core/glb_write_materials.blood) | Material, texture, camera and light export helpers. |
-| [`core/blend_container.blood`](../core/blend_container.blood) | Reads and validates raw or Zstandard-compressed Blender 5.2 containers and block headers. |
+| [`core/blend_container.blood`](../core/blend_container.blood) | Reads and validates raw or Zstandard-compressed Blender 4.5 LTS (inspect only) and 5.2 containers and block headers. |
 | [`core/blend_dna.blood`](../core/blend_dna.blood) | Parses SDNA schemas and reads typed datablock fields. |
 | [`core/blend_inspect.blood`](../core/blend_inspect.blood) | Resolves saved scenes, view layers and object inventories for native inspection. |
 | [`core/blend_preview.blood`](../core/blend_preview.blood) | Resolves saved transforms and perspective cameras and renders Blender clay snapshots. |

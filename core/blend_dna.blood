@@ -24,6 +24,7 @@ priv struct BlendStruct {
 }
 
 priv struct BlendDna {
+    version: BlendVersion
     names: Vec<BlendDeclarator>
     types: Vec<str>
     lengths: Vec<u64>
@@ -111,7 +112,7 @@ priv fn blend_declarator(raw: str) -> BlendDeclarator fails { StageError } {
     BlendDeclarator { name: name.clone(), pointers, elements, array }
 }
 
-priv fn blend_parse_dna(bytes: [u8], block: BlendBlock) -> BlendDna fails { StageError } {
+priv fn blend_parse_dna(bytes: [u8], block: BlendBlock, version: BlendVersion) -> BlendDna fails { StageError } {
     if block.len > BLEND_DNA_MAX { fail blend_dna_error("schema exceeds 4 MiB") }
     let data = bytes[block.at..block.at + block.len]
     let at: u64 = 0
@@ -161,6 +162,8 @@ priv fn blend_parse_dna(bytes: [u8], block: BlendBlock) -> BlendDna fails { Stag
             fields.push(BlendField { declaration, data_type: field_type, offset, len })
             offset += len
         }
+        // Blender 4.5 also declares raw_data at STRC[0] (makesdna.cc).
+        // Older legacy header versions are not accepted by this reader.
         if index == 0 && (types[data_type] != "raw_data" || struct_size != 0 || field_count != 0) {
             fail blend_dna_error("SDNA index 0 must be zero-sized raw_data")
         }
@@ -170,7 +173,7 @@ priv fn blend_parse_dna(bytes: [u8], block: BlendBlock) -> BlendDna fails { Stag
         structs.push(BlendStruct { data_type, fields: move fields })
     }
     if at != data.len() { fail blend_dna_error("trailing bytes after STRC") }
-    BlendDna { names: move names, types: move types, lengths: move lengths, structs: move structs,
+    BlendDna { version, names: move names, types: move types, lengths: move lengths, structs: move structs,
                type_to_struct: move type_to_struct }
 }
 
@@ -202,7 +205,7 @@ priv fn blend_typed_size(dna: BlendDna, b: BlendBlock) -> u64 fails { StageError
     }
     let size = dna.lengths[dna.structs[b.struct_index].data_type]
     if size == 0 || b.count > b.len / size || size * b.count != b.len {
-        fail blend_dna_error("BHead length does not match its typed record count at byte ${b.at - BLEND_BHEAD}")
+        fail blend_dna_error("BHead length does not match its typed record count at byte ${b.at - blend_bhead_size(dna.version)}")
     }
     size
 }
