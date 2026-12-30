@@ -20,7 +20,7 @@ BloodForge 是面向视频制作的脚本式 3D 搭景和预演工具。几何�
 ## 功能
 
 - 用 `.bf` 脚本生成参数化网格，用 `.bfs.json` 工程组织场景、灯光、摄影机和运动轨道。
-- 直接检查 Blender 4.5 LTS 和 5.2 的 `.blend` 文件，支持未压缩和 Zstandard 压缩。Stage 直接读取场景数据，无需转成 GLB 或另配外观文件；渲染 `.blend` 仍要求 5.2。
+- 直接检查 Blender 4.5 LTS 和 5.2 的 `.blend` 文件，也可用保存的相机渲染基础网格白模静帧；支持未压缩和 Zstandard 压缩。Stage 直接读取场景，无需转成 GLB 或另配外观文件。其他 `.blend` 渲染模式仍要求 5.2。
 - 将 `.bfs.json` 工程导出为 GLB，并检查约定范围内的 GLB 文件。
 - 为 `.bfs.json` 工程渲染白模预览，为受支持的 `.blend` 渲染白模或无光照彩色预览，也可用内置 CPU 路径追踪器渲染 Blender 单帧。[秋林书房示例](examples/autumn/README.md)说明如何直接使用私有 `.blend` 场景。
 

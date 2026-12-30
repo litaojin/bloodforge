@@ -1,0 +1,17 @@
+{
+  "camera": "Matinee Camera",
+  "frame": 23,
+  "height": 80,
+  "layer": "Matinee",
+  "names": [
+    "Rear notch",
+    "Near sail",
+    "Beyond far clip",
+    "Before near clip"
+  ],
+  "overlaps": 864,
+  "scene": "Paper Theatre",
+  "shades": "eJzt2EESAiEMRNG5/704QG5kWVMqIpA0kKBj/20vXoUlx8EGSmmPusNNZ3vUYDdl7VHj3FS2R41xKyzkyjIVg0VwuaGiLig3VQgWweSeOuAa5b6KwCJ2WVXHXEU2qAAsYpNt6rDbkK2qHf5wKzKgzrilDLFT7ruMuUa44eZwqJvJoGuD2+5TDncfsgfcd095h3uXUdcC664I3Xn4m10P+GKuCl/N1eDLuQpsch0O9nKVZ3ZxNdPBtZCrXbO5zoXIRe7YT8WUe46ObgV+bWFusYW4lc3bbW2ebi+6dOn+ijukMMYYY4z9Tzf3ZBbK",
+  "subframe": 0.25,
+  "width": 120
+}

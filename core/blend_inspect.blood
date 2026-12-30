@@ -101,12 +101,24 @@ priv struct BlendContext {
     index: BlendIndex
 }
 
-// Rendering callers keep the 5.2 gate; only stage inspect opts into 4.5.
-priv fn blend_context(data: [u8], inspect: bool = false) -> BlendContext fails { StageError } {
-    let blocks = blend_blocks(data, inspect)?
+// Only inspection and the base-mesh clay still opt into 4.5.
+priv fn blend_context(data: [u8], allow_45: bool = false) -> BlendContext fails { StageError } {
+    let blocks = blend_blocks(data, allow_45)?
     let dna = blend_parse_dna(data, blocks.dna, blocks.version)?
     let index = blend_index(blocks, dna)?
     BlendContext { blocks: move blocks, dna: move dna, index: move index }
+}
+
+priv fn blend_saved_scene(data: [u8], ctx: BlendContext) -> (BlendBlock, BlendRecord, Option<BlendRecord>) fails { StageError } {
+    let g = blend_record(ctx.dna, ctx.blocks.rows[ctx.blocks.globals], "FileGlobal")?
+    let scene_block = blend_id(data, ctx, blend_pointer(data, ctx.dna, g, "curscene")?, BLEND_SC, "active scene")?
+    let scene = blend_record(ctx.dna, scene_block, "Scene")?
+    let saved_layer = blend_pointer(data, ctx.dna, g, "cur_view_layer")?
+    let layer_addr = if saved_layer != 0 { saved_layer } else { blend_list(data, ctx.dna, scene, "view_layers")?.first }
+    let layer: Option<BlendRecord> = if layer_addr != 0 {
+        .Some(blend_record(ctx.dna, blend_local(ctx, layer_addr, scene_block.owner, "ViewLayer")?, "ViewLayer")?)
+    } else { .None }
+    (scene_block, scene, layer)
 }
 
 priv fn blend_local(ctx: BlendContext, address: u64, owner: u64, label: str) -> BlendBlock fails { StageError } {
@@ -389,17 +401,11 @@ priv fn inspect_blend(path: str, time: f64) -> str needs { std.sys.Fs }
     if time != 0.0 { fail StageError { reason: "native .blend inspection accepts only --time 0 (saved frame; no animation evaluation)" } }
     let data = blend_read(path)?
     let ctx = blend_context(data, true)?
-    let g = blend_record(ctx.dna, ctx.blocks.rows[ctx.blocks.globals], "FileGlobal")?
-    let address = blend_pointer(data, ctx.dna, g, "curscene")?
-    let b = blend_id(data, ctx, address, BLEND_SC, "active scene")?
-    let scene = blend_record(ctx.dna, b, "Scene")?
-    let saved_layer = blend_pointer(data, ctx.dna, g, "cur_view_layer")?
-    let layer_addr = if saved_layer != 0 { saved_layer } else { blend_list(data, ctx.dna, scene, "view_layers")?.first }
+    let (b, scene, layer) = blend_saved_scene(data, ctx)?
     let view_name: Option<str> = .None
     let bases = BlendList { first: 0, last: 0 }
     let layers = BlendList { first: 0, last: 0 }
-    if layer_addr != 0 {
-        let view = blend_record(ctx.dna, blend_local(ctx, layer_addr, b.owner, "ViewLayer")?, "ViewLayer")?
+    if layer is .Some(view) {
         view_name = .Some(blend_name(data, ctx.dna, view, "")?)
         bases = blend_list(data, ctx.dna, view, "object_bases")?
         if bases.first == 0 { layers = blend_list(data, ctx.dna, view, "layer_collections")? }

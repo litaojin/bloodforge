@@ -1,5 +1,9 @@
 namespace bloodforge
 
+// Blender 4.5 DNA_layer_types.h and DNA_object_types.h.
+priv const BLEND45_BASE_ENABLED_RENDER: i64 = 1 << 7
+priv const BLEND45_OB_DUPLI: i64 = (1 << 4) | (1 << 8) | (1 << 9) | (1 << 11)
+
 priv fn blend_f32(data: [u8], at: u64) -> f64 {
     std.f32.from_bits(std.bytes.load_u32_le(data, at)).to_f64()
 }
@@ -76,44 +80,65 @@ priv fn blend_local_matrix(data: [u8], dna: BlendDna, row: BlendRecord) -> Stage
     })?
 }
 
-priv fn blend_world_matrix(data: [u8], ctx: BlendContext, object: BlendBlock, mut cache: Map<u64, Option<StageMatrix>>)
-    -> Option<StageMatrix> fails { StageError } {
+priv enum BlendWorld {
+    Matrix(StageMatrix)
+    LinkedParent
+    SpecialParent
+}
+
+priv fn blend_world_matrix(data: [u8], ctx: BlendContext, object: BlendBlock, mut cache: Map<u64, BlendWorld>)
+    -> BlendWorld needs { std.sys.Stdio } fails { StageError } {
     let chain: Vec<BlendBlock> = []
     let seen: Set<u64> = Set.new()
     let b = object
     let world = StageMatrix { rows: [[1.0,0.0,0.0,0.0], [0.0,1.0,0.0,0.0], [0.0,0.0,1.0,0.0]] }
     loop {
         if cache.get_view(b.index) is .Some(saved) {
-            if saved is .Some(matrix) {
+            if saved is .Matrix(matrix) {
                 world = StageMatrix { rows: matrix.rows }
                 break
             }
-            for child in chain { cache.insert(child.index, .None) }
-            return .None
+            let issue: BlendWorld = if saved is .SpecialParent { .SpecialParent } else { .LinkedParent }
+            for child in chain { cache.insert(child.index, issue.clone()) }
+            return issue
         }
         if b.code == BLEND_LINK_PLACEHOLDER {
-            cache.insert(b.index, .None)
-            for child in chain { cache.insert(child.index, .None) }
-            return .None
+            cache.insert(b.index, .LinkedParent)
+            for child in chain { cache.insert(child.index, .LinkedParent) }
+            return .LinkedParent
         }
         if !seen.insert(b.index) { fail StageError { reason: "cyclic Blender parenting" } }
         chain.push(b)
         let row = blend_record(ctx.dna, b, "Object")?
         let parent = blend_pointer(data, ctx.dna, row, "parent")?
         if parent == 0 { break }
+        // PARTYPE masks the kind of parenting, not unrelated high bits.
+        if ctx.blocks.version is .V45 && (blend_integer(data, ctx.dna, row, "partype")? & 15) != 0 {
+            for child in chain { cache.insert(child.index, .SpecialParent) }
+            return .SpecialParent
+        }
         b = blend_id(data, ctx, parent, BLEND_OB, "parent object")?
     }
     for i in 0..chain.len() {
         let child = chain[chain.len() - 1 - i]
         let row = blend_record(ctx.dna, child, "Object")?
+        if ctx.blocks.version is .V45 {
+            let animated = blend_pointer(data, ctx.dna, row, "adt")? != 0
+            let constrained = blend_list(data, ctx.dna, row, "constraints")?.first != 0
+            if animated || constrained {
+                let name = blend_id_name(data, ctx.dna, row, "OB")?
+                if animated { std.sys.Stdio.eprintln("bloodforge stage: $name: saved animation/drivers not evaluated; using authored transform") }
+                if constrained { std.sys.Stdio.eprintln("bloodforge stage: $name: saved constraints not evaluated; using authored transform") }
+            }
+        }
         if blend_pointer(data, ctx.dna, row, "parent")? != 0 {
             let m = blend_float_array(data, ctx.dna, row, "parentinv", 16)?
             world = compose(world, StageMatrix { rows: [[m[0],m[4],m[8],m[12]], [m[1],m[5],m[9],m[13]], [m[2],m[6],m[10],m[14]]] })
         }
         world = compose(world, blend_local_matrix(data, ctx.dna, row)?)
-        cache.insert(child.index, .Some(world.clone()))
+        cache.insert(child.index, .Matrix(world.clone()))
     }
-    .Some(world)
+    .Matrix(world)
 }
 
 priv fn blend_snapshot_size(data: [u8], dna: BlendDna, r: BlendRecord, options: PreviewOptions)
@@ -168,25 +193,32 @@ priv fn blend_snapshot_camera(data: [u8], ctx: BlendContext, object: BlendObject
 }
 
 priv fn blend_preview_scene(data: [u8], ctx: BlendContext) -> (BlendBlock, BlendRecord, Vec<BlendLink>) fails { StageError } {
-    let g = blend_record(ctx.dna, ctx.blocks.rows[ctx.blocks.globals], "FileGlobal")?
-    let scene_block = blend_id(data, ctx, blend_pointer(data, ctx.dna, g, "curscene")?, BLEND_SC, "active scene")?
-    let scene = blend_record(ctx.dna, scene_block, "Scene")?
-    let saved_layer = blend_pointer(data, ctx.dna, g, "cur_view_layer")?
-    let layer_addr = if saved_layer != 0 { saved_layer } else { blend_list(data, ctx.dna, scene, "view_layers")?.first }
-    let layers = if layer_addr != 0 {
-        let layer = blend_record(ctx.dna, blend_local(ctx, layer_addr, scene_block.owner, "ViewLayer")?, "ViewLayer")?
-        blend_list(data, ctx.dna, layer, "layer_collections")?
-    } else { BlendList { first: 0, last: 0 } }
-    let links = blend_collection_links(data, ctx, scene_block.owner, scene, layers)?
+    let (scene_block, scene, layer) = blend_saved_scene(data, ctx)?
+    let links = blend_preview_links(data, ctx, scene_block, scene, layer)?
     (scene_block, scene, move links)
+}
+
+priv fn blend_preview_links(data: [u8], ctx: BlendContext, scene_block: BlendBlock, scene: BlendRecord,
+                            layer: Option<BlendRecord>) -> Vec<BlendLink> fails { StageError } {
+    if ctx.blocks.version is .V45 {
+        if layer is .Some(row) {
+            let bases = blend_list(data, ctx.dna, row, "object_bases")?
+            if bases.first != 0 { return blend_links(data, ctx, bases, scene_block.owner, "Base", "object", true)? }
+        }
+    }
+    let layers = if layer is .Some(row) { blend_list(data, ctx.dna, row, "layer_collections")? }
+                 else { BlendList { first: 0, last: 0 } }
+    blend_collection_links(data, ctx, scene_block.owner, scene, layers)?
 }
 
 priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuning: BeautyTuning)
     needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
-    let ctx = blend_context(data)?
-    let (_, scene, links) = blend_preview_scene(data, ctx)?
+    let ctx = blend_context(data, handle == 0 && !options.color)?
+    let legacy = ctx.blocks.version is .V45
+    let (scene_block, scene, layer) = blend_saved_scene(data, ctx)?
+    let links = blend_preview_links(data, ctx, scene_block, scene, layer)?
     let camera_addr = blend_pointer(data, ctx.dna, scene, "camera")?
     let requested = options.camera
     if !requested.is_empty() {
@@ -219,9 +251,14 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let yasp = blend_float(data, ctx.dna, r, "yasp")?
     if xasp <= 0.0 || yasp <= 0.0 { fail StageError { reason: "invalid Blender pixel aspect" } }
     let camera = blend_snapshot_camera(data, ctx, camera_obj, width.to_f64()*xasp/(height.to_f64()*yasp))?
-    let matrices: Map<u64, Option<StageMatrix>> = Map.new()
-    let .Some(world) = blend_world_matrix(data, ctx, cb, mut matrices)? else {
-        fail StageError { reason: "unresolved linked parent for Blender camera; specify a local --camera NAME" }
+    let matrices: Map<u64, BlendWorld> = Map.new()
+    let world = match blend_world_matrix(data, ctx, cb, mut matrices)? {
+        .Matrix(world) => world,
+        .LinkedParent => fail StageError { reason: "unresolved linked parent for Blender camera; specify a local --camera NAME" },
+        .SpecialParent => fail StageError { reason: "unsupported non-object parenting for Blender camera; specify --camera NAME for a supported camera" },
+    }
+    if legacy && (blend_pointer(data, ctx.dna, blend_record(ctx.dna, ctx.blocks.rows[camera.index], "Camera")?, "adt")? != 0) {
+        std.sys.Stdio.eprintln("bloodforge stage: ${camera_obj.name}: saved camera optics animation/drivers not evaluated; using authored optics")
     }
     // Blender removes camera object scale before building its view matrix.
     for axis in 0..3 {
@@ -230,6 +267,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     }
     let view = preview_view(world)?
     let raster = if trace { preview_raster(0, 0) } else { preview_raster(width, height) }
+    if legacy { raster.tessellation_left = .Some(BLEND_VIDEO_GEOMETRY_WORK) }
     let material_output = if options.color { blend_color_output(data, ctx.dna, r) } else { BlendOutputPolicy.Cycles }
     let beauty = BlendBeauty { handle, material_output }
     let stats = BlendPreviewStats {}
@@ -239,8 +277,18 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let curve_work_left = BLEND_STILL_MAX_TRIANGLES
     for link in links {
         if !visited.insert(link.address) { continue }
+        // BASE_ENABLED_RENDER includes visibility inherited from the saved
+        // collection paths. Non-renderable parents can still supply transforms.
+        if legacy && ((link.flags ?? BLEND45_BASE_ENABLED_RENDER) & BLEND45_BASE_ENABLED_RENDER) == 0 { continue }
         let b = blend_id(data, ctx, link.address, BLEND_OB, "object")?
-        if b.code == BLEND_LINK_PLACEHOLDER { skipped_linked += 1; continue }
+        if b.code == BLEND_LINK_PLACEHOLDER {
+            skipped_linked += 1
+            if legacy {
+                let object_name = blend_linked_name(data, ctx.dna, b, "OB")?
+                std.sys.Stdio.eprintln("bloodforge stage: $object_name: linked Blender object skipped; external libraries are not opened")
+            }
+            continue
+        }
         let object = blend_record(ctx.dna, b, "Object")?
         if (blend_integer(data, ctx.dna, object, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 { continue }
         let kind = blend_integer(data, ctx.dna, object, "type")?
@@ -249,12 +297,12 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
             if kind == 10 {
                 let lamp = blend_id(data, ctx, blend_pointer(data, ctx.dna, object, "data")?, BLEND_LA, "light")?
                 if lamp.code == BLEND_LINK_PLACEHOLDER { skipped_linked += 1; continue }
-                let .Some(matrix) = blend_world_matrix(data, ctx, b, mut matrices)? else { skipped_linked += 1; continue }
+                let .Matrix(matrix) = blend_world_matrix(data, ctx, b, mut matrices)? else { skipped_linked += 1; continue }
                 beauty_light(data, ctx, lamp, matrix, mut beauty)?
                 continue
             }
         }
-        if kind == 2 && !trace && !options.color {
+        if kind == 2 && !trace && !options.color && !legacy {
             let issue = blend_curve_object_issue(data, ctx.dna, object)?
             let reason = if !issue.is_empty() { issue.clone() } else {
                 let addr = blend_pointer(data, ctx.dna, object, "data")?
@@ -275,14 +323,59 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
             }
             continue
         }
+        if legacy && (blend_integer(data, ctx.dna, object, "transflag")? & BLEND45_OB_DUPLI) != 0 {
+            let object_name = blend_id_name(data, ctx.dna, object, "OB")?
+            std.sys.Stdio.eprintln("bloodforge stage: $object_name: generated instances not evaluated; only saved base meshes are considered")
+        }
         if kind != 1 {
-            if kind != 0 && kind != 10 && kind != 11 { stats.unsupported += 1 }
+            if kind != 0 && kind != 10 && kind != 11 {
+                stats.unsupported += 1
+                if legacy {
+                    let object_name = blend_id_name(data, ctx.dna, object, "OB")?
+                    std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported Blender object type $kind; skipped in base-mesh clay snapshot")
+                }
+            }
             continue
         }
         let addr = blend_pointer(data, ctx.dna, object, "data")?
         let mesh = blend_id(data, ctx, addr, BLEND_ME, "mesh")?
-        if mesh.code == BLEND_LINK_PLACEHOLDER { skipped_linked += 1; continue }
-        let .Some(matrix) = blend_world_matrix(data, ctx, b, mut matrices)? else { skipped_linked += 1; continue }
+        if mesh.code == BLEND_LINK_PLACEHOLDER {
+            skipped_linked += 1
+            if legacy {
+                let object_name = blend_id_name(data, ctx.dna, object, "OB")?
+                std.sys.Stdio.eprintln("bloodforge stage: $object_name: linked Blender mesh skipped; external libraries are not opened")
+            }
+            continue
+        }
+        if legacy {
+            let mesh_row = blend_record(ctx.dna, mesh, "Mesh")?
+            if blend_integer(data, ctx.dna, mesh_row, "totpoly")? == 0 {
+                let object_name = blend_id_name(data, ctx.dna, object, "OB")?
+                std.sys.Stdio.eprintln("bloodforge stage: $object_name: no base mesh faces; skipped in clay snapshot")
+                continue
+            }
+            if blend_list(data, ctx.dna, object, "modifiers")?.first != 0 || blend_pointer(data, ctx.dna, mesh_row, "key")? != 0 {
+                let object_name = blend_id_name(data, ctx.dna, object, "OB")?
+                std.sys.Stdio.eprintln("bloodforge stage: $object_name: modifiers/shape keys not evaluated; using base mesh")
+            }
+        }
+        let matrix = match blend_world_matrix(data, ctx, b, mut matrices)? {
+            .Matrix(matrix) => matrix,
+            .LinkedParent => {
+                skipped_linked += 1
+                if legacy {
+                    let object_name = blend_id_name(data, ctx.dna, object, "OB")?
+                    std.sys.Stdio.eprintln("bloodforge stage: $object_name: linked Blender parent; skipped in clay snapshot")
+                }
+                continue
+            },
+            .SpecialParent => {
+                stats.unsupported += 1
+                let object_name = blend_id_name(data, ctx.dna, object, "OB")?
+                std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported non-object parenting in transform chain; skipped in clay snapshot")
+                continue
+            },
+        }
         let model_view = if trace { matrix.clone() } else { compose(view, matrix) }
         blend_draw_mesh(data, ctx, b, mesh, camera, model_view, options.color, mut raster, mut materials, mut stats, mut beauty)?
     }
@@ -313,6 +406,13 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         }
         std.sys.Stdio.eprintln("bloodforge stage: unlit opaque base color in sRGB; lights, World, alpha, other shader inputs and Blender view transforms are not applied. Saved authored base meshes and transforms only; modifiers, constraints, animation/drivers, special parenting, instances, view-layer effects and render borders are not evaluated")
         return
+    }
+    if legacy {
+        let scene_name = blend_id_name(data, ctx.dna, scene, "SC")?
+        let layer_name = if layer is .Some(row) { blend_name(data, ctx.dna, row, "")? } else { "no saved view layer" }
+        let frame = blend_integer(data, ctx.dna, r, "cfra")?
+        let subframe = blend_float(data, ctx.dna, r, "subframe")?
+        std.sys.Stdio.eprintln("bloodforge stage: Blender 4.5 scene $scene_name, view layer $layer_name, saved frame $frame, subframe $subframe (identity only; animation and drivers not evaluated)")
     }
     publish_bytes(output, preview_png(raster.frame))?
     std.sys.Stdio.eprintln("bloodforge stage: Blender clay ($name; $width x $height): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${stats.omitted_faces} volume/glass faces omitted, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")

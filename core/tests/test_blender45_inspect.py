@@ -126,7 +126,7 @@ class Blender45InspectTests(unittest.TestCase):
     def test_render_commands_still_refuse_blender45_without_output(self):
         raw = RAW.read_bytes()
         for command, args in (
-            ('snapshot', ('--clay', '-o', 'still.png')),
+            ('snapshot', ('--color', '-o', 'color.png')),
             ('beauty', ('-o', 'beauty.png')),
             ('video', ('--clay', '-o', 'video.mp4')),
             ('finals', ('-o', 'finals')),
