@@ -117,6 +117,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/tests/test_blend_color.py`](../core/tests/test_blend_color.py) | 验证保存帧底色、内嵌贴图、裁剪和遮挡。 |
 | [`core/tests/test_static_color.py`](../core/tests/test_static_color.py) | 使用独立的相机射线参考，比较不同版本保存文件的材质区域。 |
 | [`core/tests/test_blend_preview.py`](../core/tests/test_blend_preview.py) | 验证 Blender 保存帧白模图、摄影机选项和几何处理。 |
+| [`core/tests/test_fixed_clay.py`](../core/tests/test_fixed_clay.py) | 验证白模固定构图、已有相机拒绝、裁剪与保存相机图像的逐字节一致性。 |
 | [`core/tests/test_blend_beauty.py`](../core/tests/test_blend_beauty.py) | 测试原生离线渲染、场景灯光、贴图和间接光。 |
 | [`core/tests/test_blend_beauty_targets.py`](../core/tests/test_blend_beauty_targets.py) | 验证材质和世界着色器的 Cycles 输出选择。 |
 | [`core/tests/test_blend_beauty_world.py`](../core/tests/test_blend_beauty_world.py) | 验证 World 照明、镜头背景和不受支持的分支。 |
@@ -126,6 +127,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | 仅供测试使用：用 Blender 重新生成着色器目标场景。 |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | 仅供测试使用：用 Blender 重新生成 World 节点场景。 |
 | [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | 离线重新生成带内嵌贴图的彩色预览测试场景。 |
+| [`author_fixed_clay.py`](../core/tests/fixtures/author_fixed_clay.py)、[`fixed-clay.blend`](../core/tests/fixtures/fixed-clay.blend)、[`fixed-clay-oracle.json`](../core/tests/fixtures/fixed-clay-oracle.json) | 无相机折叠网格夹具，以及 Blender 投影和射线相交参考。 |
 | [`author_static_color.py`](../core/tests/fixtures/author_static_color.py)、[`static-color-oracle.json`](../core/tests/fixtures/static-color-oracle.json) | 创建、审计并重读等价的彩色静帧测试场景，记录独立的保存场景和材质区域参考值。 |
 | [`static-color-45.blend`](../core/tests/fixtures/static-color-45.blend)、[`static-color-45-zstd.blend`](../core/tests/fixtures/static-color-45-zstd.blend)、[`static-color-52.blend`](../core/tests/fixtures/static-color-52.blend) | 合成的 Blender 4.5 未压缩／Zstandard 与 5.2 未压缩彩色测试文件，包含网格材质槽和对象材质槽。 |
 | [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py) | 用 Blender 生成最初的相机视频测试场景和参考数据。 |

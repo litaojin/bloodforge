@@ -21,7 +21,7 @@ priv fn finals_prepare(move source: BlendVideoInput, handle: u64)
     // World-space triangle submission never consumes the raster camera.
     let unused_camera = PreviewCamera { index: 0, near: 0.0, far: 0.0, half_x: 0.0, half_y: 0.0 }
     for item in source.meshes {
-        blend_draw_mesh(data, ctx, item.object, item.mesh, unused_camera, item.matrix, .None,
+        blend_draw_mesh(data, ctx, item.object, item.mesh, unused_camera, item.matrix, .None, BLEND_FACE_CORNERS,
                         mut raster, mut masks, mut stats, mut beauty)?
     }
     if stats.triangles == 0 { fail finals_error("no renderable surface triangles") }

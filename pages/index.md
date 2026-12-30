@@ -36,6 +36,19 @@ bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
 
 `stage inspect`、`stage snapshot --clay` / `--color` 和 `stage beauty` 只读打开 Blender 4.5 LTS 和 5.2 的小端 64 位 `.blend` 文件，支持未压缩和 Zstandard 压缩，无需转 GLB 或提供 `look.json`。彩色静帧支持使用保存的渲染 UV 图层对直接连接的内嵌 sRGB PNG/JPEG 基础颜色贴图采样。4.5 遇到不支持的绑定时会报告材质名并使用保存的颜色，不打开外部图片。其他 `.blend` 渲染模式要求 5.2。静帧支持单个带重叠限制、3 或 5 段的静态网格角度／偏移倒角；不求值其他修改器、任意节点图或通用 Blender 动画。
 
+### 无相机网格的固定构图（未发布）
+
+从当前源码执行 `make core` 构建后，在仓库根目录运行：
+
+```sh
+./bloodforge stage snapshot core/tests/fixtures/fixed-clay.blend --clay \
+  --fixed-camera 2,-8,3,0,0,1.5,43 --width 144 --height 96 -o fixed-clay.png
+```
+
+`--fixed-camera` 接收一个逗号分隔的参数：`EYE_X,EYE_Y,EYE_Z,TARGET_X,TARGET_Y,TARGET_Z,VFOV_DEGREES`。相机位置和目标点是 Blender 世界单位下的有限坐标。相机从指定位置看向目标，以世界 +Z 为上；不接受两点重合或视线与 Z 轴平行。镜头为无偏移透视投影，**垂直**视场角须大于 0°、小于 180°（还须满足数值限制）。水平画幅由输出尺寸和保存的像素宽高比决定。近、远裁剪面分别位于视线深度 0.01 和 10000 Blender 单位处。
+
+此选项仅适用于原生 `.blend` 的静态网格白模静帧（`stage snapshot --clay`），沿用已保存的场景和建模数据。不求值动画、不自动适配模型，也不会修改源文件。不能与 `--camera NAME` 同用；场景已有活动相机、绑定相机的时间线标记或本地相机对象时会拒绝固定构图。如果场景成员包含必须打开外部库才能确认内容的链接对象或集合，也会拒绝。固定构图的三角剖分支持最多 1024 个角点的网格面，并受整张静帧的计算量上限约束。省略选项时，正常使用保存相机，无相机时仍照常报错。彩色静帧、Beauty、视频和终稿均不接受此选项。
+
 ## BloodForge 工程和 GLB
 
 从仓库根目录运行以下例子；`out/` 中请使用未占用的文件名。`.bfs.json` 并非单文件场景，需保留工程引用的资产。
