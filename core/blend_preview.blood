@@ -236,6 +236,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let visited: Set<u64> = Set.new()
     let materials: Map<u64, bool> = Map.new()
     let skipped_linked: u64 = 0
+    let curve_work_left = BLEND_STILL_MAX_TRIANGLES
     for link in links {
         if !visited.insert(link.address) { continue }
         let b = blend_id(data, ctx, link.address, BLEND_OB, "object")?
@@ -252,6 +253,27 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
                 beauty_light(data, ctx, lamp, matrix, mut beauty)?
                 continue
             }
+        }
+        if kind == 2 && !trace && !options.color {
+            let issue = blend_curve_object_issue(data, ctx.dna, object)?
+            let reason = if !issue.is_empty() { issue.clone() } else {
+                let addr = blend_pointer(data, ctx.dna, object, "data")?
+                let curve = blend_id(data, ctx, addr, BLEND_CU, "curve")?
+                if curve.code == BLEND_LINK_PLACEHOLDER {
+                    skipped_linked += 1
+                    "linked curve data; external libraries are not opened"
+                } else {
+                    let matrix = blend_local_matrix(data, ctx.dna, object)?
+                    blend_draw_curve(data, ctx, b, curve, compose(view, matrix), camera, mut raster,
+                                     mut materials, mut stats, mut curve_work_left)?
+                }
+            }
+            if !reason.is_empty() {
+                let object_name = blend_id_name(data, ctx.dna, object, "OB")?
+                std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported Blender curve ($reason); skipped in clay snapshot")
+                stats.unsupported += 1
+            }
+            continue
         }
         if kind != 1 {
             if kind != 0 && kind != 10 && kind != 11 { stats.unsupported += 1 }
@@ -294,8 +316,10 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     }
     publish_bytes(output, preview_png(raster.frame))?
     std.sys.Stdio.eprintln("bloodforge stage: Blender clay ($name; $width x $height): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${stats.omitted_faces} volume/glass faces omitted, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
+    if stats.curves > 0 { std.sys.Stdio.eprintln("bloodforge stage: ${stats.curves} round POLY curve objects rendered") }
     if !ctx.index.linked.is_empty() {
         std.sys.Stdio.eprintln("bloodforge stage: ${ctx.index.linked.len()} unresolved linked Blender IDs; external libraries not opened, $skipped_linked object candidates skipped, unresolved materials rendered as clay")
     }
-    std.sys.Stdio.eprintln("bloodforge stage: saved authored transforms and base meshes only; modifiers, constraints, animation/drivers, special parenting, instances, view-layer effects, render borders, lights, and shader evaluation are not applied")
+    let geometry = if stats.curves > 0 { "base meshes and supported round POLY curves" } else { "base meshes" }
+    std.sys.Stdio.eprintln("bloodforge stage: saved authored transforms and $geometry only; modifiers, constraints, animation/drivers, special parenting, instances, view-layer effects, render borders, lights, and shader evaluation are not applied")
 }

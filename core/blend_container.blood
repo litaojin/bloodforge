@@ -12,6 +12,7 @@ priv const BLEND_GLOB: u32 = 0x424f4c47
 priv const BLEND_SC: u32 = 0x4353
 priv const BLEND_OB: u32 = 0x424f
 priv const BLEND_ME: u32 = 0x454d
+priv const BLEND_CU: u32 = 0x5543
 priv const BLEND_CA: u32 = 0x4143
 priv const BLEND_LA: u32 = 0x414c
 priv const BLEND_IM: u32 = 0x4d49

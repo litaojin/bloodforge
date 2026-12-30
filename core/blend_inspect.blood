@@ -59,7 +59,7 @@ priv fn blend_index(blocks: BlendBlocks, dna: BlendDna) -> BlendIndex fails { St
             let _ = blend_record(dna, b, "ID")?
             linked.push(b.index)
         }
-        if b.code == BLEND_SC || b.code == BLEND_OB || b.code == BLEND_ME || b.code == BLEND_CA ||
+        if b.code == BLEND_SC || b.code == BLEND_OB || b.code == BLEND_ME || b.code == BLEND_CU || b.code == BLEND_CA ||
            b.code == BLEND_LA || b.code == BLEND_GR || b.code == BLEND_MA || b.code == BLEND_IM ||
            b.code == BLEND_WO || b.code == BLEND_AC || b.code == BLEND_LINK_PLACEHOLDER {
             if b.address == 0 { fail StageError { reason: "invalid null Blender ID address" } }
