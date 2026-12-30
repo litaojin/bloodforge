@@ -126,7 +126,6 @@ class Blender45InspectTests(unittest.TestCase):
     def test_unmigrated_render_commands_refuse_blender45_without_output(self):
         raw = RAW.read_bytes()
         for command, args in (
-            ('beauty', ('-o', 'beauty.png')),
             ('video', ('--clay', '-o', 'video.mp4')),
             ('finals', ('-o', 'finals')),
         ):

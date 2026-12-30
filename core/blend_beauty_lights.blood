@@ -1,0 +1,93 @@
+namespace bloodforge
+
+@derive(Copy)
+priv enum BeautyEmitterKind { Point, Sun, Area }
+
+priv struct BeautyEmitter {
+    kind: BeautyEmitterKind
+    position: [f64; 3]
+    toward_light: [f64; 3]
+    span_x: [f64; 3]
+    span_y: [f64; 3]
+    strength: [f64; 3]
+    elliptical: bool
+    normalize_power: bool
+    approximate: bool
+}
+
+priv enum BlendEmitter { Disabled, Unsupported, Emitter(BeautyEmitter) }
+
+// Both serialized schemas use Lamp, with the authored RNA energy in
+// energy_new (energy is the compatibility field). Decode DNA here only.
+priv fn blend_emitter(data: [u8], ctx: BlendContext, lamp: BlendBlock, matrix: StageMatrix)
+    -> BlendEmitter fails { StageError } {
+    let row = blend_record(ctx.dna, lamp, "Lamp")?
+    let kind: BeautyEmitterKind = match blend_integer(data, ctx.dna, row, "type")? {
+        0 => .Point,
+        1 => .Sun,
+        4 => .Area,
+        _ => return .Unsupported,
+    }
+    let mode = blend_integer(data, ctx.dna, row, "mode")?
+    let exposure = std.num.clamp(blend_float(data, ctx.dna, row, "exposure")?, -32.0, 32.0)
+    let energy = std.num.clamp(blend_float(data, ctx.dna, row, "energy_new")? * std.f64.exp2(exposure), 0.0, 1e12)
+    if energy == 0.0 { return .Disabled }
+    let m = matrix.rows
+    let z: [f64; 4] = if kind is .Point { [0.0, 0.0, 0.0, 0.0] }
+                      else { normalize([m[0][2], m[1][2], m[2][2], 0.0])? }
+    let dims: [f64; 2] = [0.0, 0.0]
+    let elliptical = false
+    let approximate = (blend_pointer(data, ctx.dna, row, "nodetree") ?? 0) != 0 || (mode & (1 << 24)) != 0
+    // The current renderer always casts shadows. Diagnose the ignored 4.5
+    // setting without changing established 5.2 diagnostics or finals behavior.
+    if ctx.blocks.version is .V45 && (mode & 1) == 0 { approximate = true }
+    if kind is .Area {
+        let shape = blend_integer(data, ctx.dna, row, "area_shape")?
+        if shape != 0 && shape != 1 && shape != 4 && shape != 5 { return .Unsupported }
+        dims[0] = blend_float(data, ctx.dna, row, "area_size")?
+        dims[1] = if shape == 1 || shape == 5 { blend_float(data, ctx.dna, row, "area_sizey")? } else { dims[0] }
+        if dims[0] <= 0.0 || dims[1] <= 0.0 { return .Unsupported }
+        elliptical = shape == 4 || shape == 5
+        approximate = approximate || (blend_float(data, ctx.dna, row, "area_spread") ?? PI) < PI - 0.00001
+    } else if kind is .Point {
+        approximate = approximate || (blend_float(data, ctx.dna, row, "radius") ?? 0.0) > 0.0
+    } else {
+        approximate = approximate || (blend_float(data, ctx.dna, row, "sun_angle") ?? 0.0) > 0.0
+    }
+    let rgb = [blend_float(data, ctx.dna, row, "r")?, blend_float(data, ctx.dna, row, "g")?, blend_float(data, ctx.dna, row, "b")?]
+    .Emitter(BeautyEmitter {
+        kind, position: [m[0][3],m[1][3],m[2][3]], toward_light: [z[0],z[1],z[2]],
+        span_x: [m[0][0]*dims[0],m[1][0]*dims[0],m[2][0]*dims[0]],
+        span_y: [m[0][1]*dims[1],m[1][1]*dims[1],m[2][1]*dims[1]],
+        strength: [energy*std.num.clamp(rgb[0],0.0,1.0),energy*std.num.clamp(rgb[1],0.0,1.0),energy*std.num.clamp(rgb[2],0.0,1.0)],
+        elliptical, normalize_power: (mode & (1 << 25)) == 0, approximate,
+    })
+}
+
+priv fn beauty_submit_emitter(light: BeautyEmitter, mut notes: BlendBeauty) needs { BeautyCpu } {
+    let values: [f64; 15] = [0.0; 15]
+    for i in 0..3 {
+        values[i] = light.position[i]
+        values[3+i] = light.toward_light[i]
+        values[6+i] = light.span_x[i]
+        values[9+i] = light.span_y[i]
+        values[12+i] = light.strength[i]
+    }
+    let kind: u32 = match light.kind { .Point => 0, .Sun => 1, .Area => 4 }
+    if light.approximate { notes.partial_lights += 1 }
+    if BeautyCpu.light(notes.handle, values, kind, if light.elliptical { 1 } else { 0 },
+                       if light.normalize_power { 1 } else { 0 }) == 0 {
+        notes.unsupported_lights += 1
+    } else {
+        match light.kind { .Point => notes.point += 1, .Sun => notes.sun += 1, .Area => notes.area += 1 }
+    }
+}
+
+priv fn beauty_light(data: [u8], ctx: BlendContext, lamp: BlendBlock, matrix: StageMatrix, mut notes: BlendBeauty)
+    needs { BeautyCpu } fails { StageError } {
+    match blend_emitter(data, ctx, lamp, matrix)? {
+        .Disabled => {},
+        .Unsupported => notes.unsupported_lights += 1,
+        .Emitter(light) => beauty_submit_emitter(light, mut notes),
+    }
+}

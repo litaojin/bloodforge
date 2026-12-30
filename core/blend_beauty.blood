@@ -49,7 +49,6 @@ priv struct BeautyMaterial {
 priv struct BlendBeauty {
     handle: u64 = 0
     material_output: BlendOutputPolicy = .Cycles
-    material_textures: bool = true
     materials: Map<u64, BeautyMaterial> = Map.new()
     images: Map<u64, u32> = Map.new()
     bound_images: Set<u32> = Set.new()
@@ -235,42 +234,4 @@ priv fn beauty_notes(data: [u8], ctx: BlendContext, obj: BlendRecord, mut notes:
     if (blend_list(data, ctx.dna, obj, "modifiers") ?? BlendList { first: 0, last: 0 }).first != 0 { notes.modified_objects += 1 }
     if (blend_list(data, ctx.dna, obj, "constraints") ?? BlendList { first: 0, last: 0 }).first != 0 { notes.constrained_objects += 1 }
     if (blend_pointer(data, ctx.dna, obj, "adt") ?? 0) != 0 { notes.animated_objects += 1 }
-}
-
-priv fn beauty_light(data: [u8], ctx: BlendContext, lamp: BlendBlock, matrix: StageMatrix, mut notes: BlendBeauty)
-    needs { BeautyCpu } fails { StageError } {
-    let row = blend_record(ctx.dna, lamp, "Lamp")?
-    let kind = blend_integer(data, ctx.dna, row, "type")?
-    if kind != 0 && kind != 1 && kind != 4 { notes.unsupported_lights += 1; return }
-    let mode = blend_integer(data, ctx.dna, row, "mode")?
-    let exposure = std.num.clamp(blend_float(data, ctx.dna, row, "exposure")?, -32.0, 32.0)
-    let energy = std.num.clamp(blend_float(data, ctx.dna, row, "energy_new")? * std.f64.exp2(exposure), 0.0, 1e12)
-    if energy == 0.0 { return }
-    let local_plus_z = [matrix.rows[0][2], matrix.rows[1][2], matrix.rows[2][2], 0.0]
-    let z: [f64; 4] = if kind == 0 { [0.0, 0.0, 0.0, 0.0] } else { normalize(local_plus_z)? }
-    let m = matrix.rows
-    let dims: [f64; 2] = [0.0, 0.0]
-    let disk: u32 = 0
-    let approximated = (blend_pointer(data, ctx.dna, row, "nodetree") ?? 0) != 0 || (mode & (1 << 24)) != 0
-    if kind == 4 {
-        let shape = blend_integer(data, ctx.dna, row, "area_shape")?
-        if shape != 0 && shape != 1 && shape != 4 && shape != 5 { notes.unsupported_lights += 1; return }
-        dims[0] = blend_float(data, ctx.dna, row, "area_size")?
-        dims[1] = if shape == 1 || shape == 5 { blend_float(data, ctx.dna, row, "area_sizey")? } else { dims[0] }
-        if dims[0] <= 0.0 || dims[1] <= 0.0 { notes.unsupported_lights += 1; return }
-        if shape == 4 || shape == 5 { disk = 1 }
-        approximated = approximated || (blend_float(data, ctx.dna, row, "area_spread") ?? PI) < PI - 0.00001
-    } else if kind == 0 {
-        approximated = approximated || (blend_float(data, ctx.dna, row, "radius") ?? 0.0) > 0.0
-    } else {
-        approximated = approximated || (blend_float(data, ctx.dna, row, "sun_angle") ?? 0.0) > 0.0
-    }
-    if approximated { notes.partial_lights += 1 }
-    let rgb = [blend_float(data, ctx.dna, row, "r")?, blend_float(data, ctx.dna, row, "g")?, blend_float(data, ctx.dna, row, "b")?]
-    let a: [f64; 15] = [m[0][3],m[1][3],m[2][3], z[0],z[1],z[2],
-        m[0][0]*dims[0],m[1][0]*dims[0],m[2][0]*dims[0], m[0][1]*dims[1],m[1][1]*dims[1],m[2][1]*dims[1],
-        energy*std.num.clamp(rgb[0],0.0,1.0),energy*std.num.clamp(rgb[1],0.0,1.0),energy*std.num.clamp(rgb[2],0.0,1.0)]
-    if BeautyCpu.light(notes.handle, a, kind.to_u32(), disk, if (mode & (1 << 25)) == 0 { 1 } else { 0 }) == 0 {
-        notes.unsupported_lights += 1
-    } else if kind == 0 { notes.point += 1 } else if kind == 1 { notes.sun += 1 } else { notes.area += 1 }
 }

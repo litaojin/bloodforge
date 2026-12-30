@@ -183,7 +183,7 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                         let power = beauty_scalar(data, ctx, graph, ports, "Emission Strength", 0.0)?
                         for i in 0..3 { emission[i] = tint[i]*power }
                         if blend_graph_edge(data, ctx, graph, node.address, "Base Color")?.is_some() {
-                            if scene.material_textures { tex = beauty_texture(data, ctx, graph, node, mut scene)? }
+                            tex = beauty_texture(data, ctx, graph, node, mut scene)?
                             if tex == 0 { scene.fallback_colors += 1 }
                         }
                         let partial = volume || blend_graph_edge(data, ctx, graph, output, "Displacement")?.is_some() ||

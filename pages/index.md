@@ -34,7 +34,7 @@ bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
 - **相机运动**只支持静态场景中直接设置的 `location` 和 XYZ 欧拉旋转整帧关键帧，可用常量、线性或贝塞尔插值。贝塞尔插值使用保存的控制柄，每段的插值方式由较早的关键帧决定。不支持分数帧关键帧、驱动器、NLA 或镜头参数动画。
 - **视频范围**默认涵盖整个保存的时间线，按保存的整数帧率输出。`--time SECONDS` 和 `--end SECONDS` 均相对于起始帧；起点必须对齐整帧，结束时间不含该时刻，宽高必须为偶数。输出的 MP4 不含音频。
 
-`stage inspect` 和 `stage snapshot --clay` / `--color` 只读打开 Blender 4.5 LTS 和 5.2 的小端 64 位 `.blend` 文件，支持未压缩和 Zstandard 压缩，无需转 GLB 或提供 `look.json`。彩色静帧支持使用保存的渲染 UV 图层对直接连接的内嵌 sRGB PNG/JPEG 基础颜色贴图采样。4.5 遇到不支持的绑定时会报告材质名并使用保存的颜色，不打开外部图片。其他 `.blend` 渲染模式要求 5.2。不会执行修改器、任意节点图或通用 Blender 动画。
+`stage inspect`、`stage snapshot --clay` / `--color` 和 `stage beauty` 只读打开 Blender 4.5 LTS 和 5.2 的小端 64 位 `.blend` 文件，支持未压缩和 Zstandard 压缩，无需转 GLB 或提供 `look.json`。彩色静帧支持使用保存的渲染 UV 图层对直接连接的内嵌 sRGB PNG/JPEG 基础颜色贴图采样。4.5 遇到不支持的绑定时会报告材质名并使用保存的颜色，不打开外部图片。其他 `.blend` 渲染模式要求 5.2。不会执行修改器、任意节点图或通用 Blender 动画。
 
 ## BloodForge 工程和 GLB
 
