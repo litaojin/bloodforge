@@ -318,10 +318,11 @@ priv fn blend_mesh_render_uv(data: [u8], ctx: BlendContext, mesh: BlendBlock, a:
 }
 
 priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock, camera: PreviewCamera,
-                       model_view: StageMatrix, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
+                       model_view: StageMatrix, prepared: Option<BlendBeveledMesh>, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
                        mut stats: BlendPreviewStats, mut beauty: BlendBeauty) needs { BeautyCpu, PreviewTextureRead } fails { StageError } {
     let .Some(arrays) = blend_mesh_arrays(data, ctx, mesh)? else { return }
-    let topology = blend_mesh_topology(arrays)
+    let topology = if prepared is .Some(m) { m.topology } else { blend_mesh_topology(arrays) }
+    let geometry = if prepared is .Some(m) { m.bytes.view_of() } else { data }
     let native = beauty.handle != 0
     let slots = if native { [] } else { blend_surface_slots(data, ctx, object, mesh, mut materials)? }
     let beauty_slots: Vec<BeautyMaterial> = []
@@ -334,26 +335,27 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
             beauty_slots.push(mat)
         }
     }
-    let uv: Option<MeshArray> = if wants_uv { blend_mesh_render_uv(data, ctx, mesh, arrays)? } else { .None }
+    let uv: Option<MeshArray> = if !wants_uv { .None } else if prepared is .Some(m) { m.uv }
+                                else { blend_mesh_render_uv(data, ctx, mesh, arrays)? }
     let slot_indices: Option<MeshArray> = if (slots.contains(true) && slots.len() > 1) || beauty_slots.len() > 1 {
-        blend_face_slots(data, ctx, mesh, arrays)?
+        if prepared is .Some(m) { .Some(m.slots) } else { blend_face_slots(data, ctx, mesh, arrays)? }
     } else { .None }
-    let (local, projected) = mesh_project(data, topology, model_view)?
+    let (local, projected) = mesh_project(geometry, topology, model_view)?
     let refs: Vec<u64> = []
     let tris: Vec<[u64; 3]> = []
     let first: u64 = 0
     let before = stats.triangles
-    for i in 0..arrays.nf {
+    for i in 0..topology.nf {
         let start = first
-        first = mesh_face_end(data, topology, i, first)?
-        let slot = mesh_slot_index(data, slot_indices, i)
+        first = mesh_face_end(geometry, topology, i, first)?
+        let slot = mesh_slot_index(geometry, slot_indices, i)
         if slot >= 0 && slot.to_u64() < slots.len() && slots[slot.to_u64()] {
             stats.omitted_faces += 1
             continue
         }
         let mat = if slot >= 0 && slot.to_u64() < beauty_slots.len() { beauty_slots[slot.to_u64()] } else { fallback }
         if mat.omit { stats.omitted_faces += 1; continue }
-        if !mesh_face_triangles(data, topology, local, start, first, mut refs, mut tris, mut raster.tessellation_left)? {
+        if !mesh_face_triangles(geometry, topology, local, start, first, mut refs, mut tris, mut raster.tessellation_left)? {
             stats.bad_polys += 1
             continue
         }
@@ -370,7 +372,7 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
                         if uv is .Some(array) {
                             let at = mesh_array_at(array, start+tri[k], 8)
                             for j in 0..2 {
-                                let x = blend_f32(data, at+4*j)
+                                let x = blend_f32(geometry, at+4*j)
                                 if std.f64.is_finite(x) && std.f64.abs(x) <= 1e12 { args[9+2*k+j] = x }
                                 else { valid_uv = false }
                             }

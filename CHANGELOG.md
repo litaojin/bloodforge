@@ -2,6 +2,7 @@
 
 ## Unreleased / 未发布
 
+- Native `.blend` Clay, Color, and Beauty stills share a limited local static mesh Bevel path for clamped 3/5-segment Angle/Offset bevels. Other modifiers, including downstream Weighted Normal, remain unevaluated. / 原生 `.blend` 白模、彩色和 Beauty 静帧支持有限的本地静态网格倒角（角度限制、偏移量、重叠限制，3 或 5 段）；仍不求值加权法线等其他修改器。
 - `stage inspect` and `stage snapshot --clay` now read raw or Zstandard-compressed 64-bit little-endian Blender 4.5 LTS saves directly. Clay uses the saved scene, view layer and perspective camera with authored base meshes and object-parent transforms; it reports the saved frame without evaluating animation. / `stage inspect` 和 `stage snapshot --clay` 现可直接读取未压缩或 Zstandard 压缩的 Blender 4.5 LTS 小端 64 位保存文件。白模使用保存的场景、视图层和透视相机，读取基础网格与普通对象父级变换；报告保存帧但不求值动画。
 - `stage snapshot --color` now reads static face-material assignments and unlit base colors from Blender 4.5 LTS, including direct packed sRGB PNG/JPEG textures using the render UV layer. Unsupported Base Color bindings name the affected material and use its saved socket default. / `stage snapshot --color` 现可读取 Blender 4.5 LTS 中保存的逐面材质与无光照基础颜色，包括使用渲染 UV 图层且直接连接的内嵌 sRGB PNG/JPEG 贴图。不支持的基础颜色绑定会报告材质名并使用保存的插口默认值。
 - `stage beauty` reads saved Blender 4.5 LTS perspective stills with authored base meshes, supported materials, point/sun/area lights and World lighting/background. No fill lights are added. Video, aligned control passes and finals still require 5.2. / `stage beauty` 支持 Blender 4.5 LTS 保存的透视静帧，读取基础网格、受支持的材质、点光源／太阳光／面光源及世界光照与背景，不添加补光。视频、对齐辅助通道和终稿仍要求 5.2。

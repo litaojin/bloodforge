@@ -1,0 +1,143 @@
+namespace bloodforge
+
+@derive(Copy)
+priv struct BlendBevel {
+    width: f64
+    angle: f64
+    profile: f64
+    segments: u32
+    material: i32
+    harden: bool
+}
+
+priv struct BlendBeveledMesh {
+    bytes: Vec<u8>
+    topology: MeshTopology
+    slots: MeshArray
+    uv: Option<MeshArray>
+}
+
+// ModifierData.type/mode and the BevelModifierData flags are serialized
+// Blender DNA enums. Offsets come from the file's SDNA, not the host ABI.
+priv const MOD_BEVEL: i64 = 24
+priv const MOD_WEIGHTED_NORMAL: i64 = 54
+priv const MOD_RENDER: i64 = 2
+priv const BEVEL_WORK_LIMIT: u64 = 300000000
+
+priv fn blend_bevel_options(data: [u8], ctx: BlendContext, row: BlendRecord)
+    -> Option<BlendBevel> fails { StageError } {
+    let d = ctx.dna
+    let flags = blend_integer(data, d, row, "flags")?
+    let width = blend_float(data, d, row, "value")?
+    let angle = blend_float(data, d, row, "bevel_angle")?
+    let profile = blend_float(data, d, row, "profile")?
+    let n = blend_integer(data, d, row, "res")?
+    // Default loop slide, sharp miters and adjacent intersections only.
+    // Harden Normals, seam/edge marks and face strength are shading metadata.
+    if blend_integer(data, d, row, "affect_type")? != 1 || blend_integer(data, d, row, "val_flags")? != 0 ||
+       blend_integer(data, d, row, "lim_flags")? != 8 || blend_integer(data, d, row, "profile_type")? != 0 ||
+       (flags & 32767) != 0 || blend_integer(data, d, row, "miter_inner")? != 0 ||
+       blend_integer(data, d, row, "miter_outer")? != 0 || blend_integer(data, d, row, "vmesh_method")? != 0 ||
+       (n != 3 && n != 5) || width < 0.0 || angle < 0.0 || angle > 3.141593 || profile < 0.05 || profile > 0.95 { return .None }
+    .Some(BlendBevel { width, angle, profile, segments: n.to_u32(),
+                      material: blend_integer(data, d, row, "mat")?.to_i32(), harden: flags < 0 })
+}
+
+priv fn blend_static_bevel(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock,
+                           mut work: u64, triangles: u64)
+    -> Option<BlendBeveledMesh> needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    let d = ctx.dna
+    let ob = blend_record(d, object, "Object")?
+    let row = blend_record(d, mesh, "Mesh")?
+    // Older still-reader callers can supply a geometry-only 5.2 schema.
+    // No modifier inventory in that schema means authored geometry only.
+    let stack = if ctx.blocks.version is .V45 { blend_list(data, d, ob, "modifiers")? }
+                else { blend_list(data, d, ob, "modifiers") ?? BlendList { first: 0, last: 0 } }
+    let addr = stack.first
+    let keys = if ctx.blocks.version is .V45 { blend_pointer(data, d, row, "key")? != 0 }
+               else { (blend_pointer(data, d, row, "key") ?? 0) != 0 }
+    if addr == 0 && !keys { return .None }
+    let name = std.text.escape_term_hazards(blend_id_name(data, d, ob, "OB")?)
+    let settings: Option<BlendBevel> = .None
+    let reason = if keys { "shape keys" } else { "" }
+    let weighted = false
+    let seen = false
+    let linked: u64 = 0
+    while addr != 0 {
+        linked += 1
+        if linked > 1024 { fail StageError { reason: "$name: Blender modifier list exceeds work limit or has a cycle" } }
+        let b = blend_owned_required(ctx, object, addr, "modifier")?
+        let _ = blend_typed_size(d, b)?
+        let kind = d.types[d.structs[b.struct_index].data_type]
+        let outer = blend_record(d, b, kind)?
+        let base = if kind == "ModifierData" { outer } else { blend_embedded(d, outer, "modifier", "ModifierData")? }
+        addr = blend_pointer(data, d, base, "next")?
+        if (blend_integer(data, d, base, "mode")? & MOD_RENDER) == 0 { continue }
+        let t = blend_integer(data, d, base, "type")?
+        if t == MOD_BEVEL && kind == "BevelModifierData" && !seen {
+            seen = true
+            settings = blend_bevel_options(data, ctx, outer)?
+            if settings.is_none() && reason.is_empty() { reason = "unsupported Bevel configuration" }
+        } else if t == MOD_WEIGHTED_NORMAL && seen && kind == "WeightedNormalModifierData" {
+            weighted = true
+        } else if reason.is_empty() {
+            let modifier_name = std.text.escape_term_hazards(blend_name(data, d, base, "")?)
+            reason = "unsupported modifier stack ($modifier_name)"
+        }
+    }
+    if seen && reason.is_empty() && blend_pointer(data, d, ob, "adt")? != 0 {
+        reason = "object animation/drivers"
+    }
+    if !reason.is_empty() {
+        std.sys.Stdio.eprintln("bloodforge stage: $name: $reason not evaluated; using base mesh")
+        return .None
+    }
+    let .Some(bevel) = settings else { return .None }
+    if weighted { std.sys.Stdio.eprintln("bloodforge stage: $name: downstream Weighted Normal not evaluated") }
+    if bevel.harden { std.sys.Stdio.eprintln("bloodforge stage: $name: Bevel Harden Normals not evaluated") }
+    if bevel.width == 0.0 { return .None }
+    let .Some(a) = blend_mesh_arrays(data, ctx, mesh)? else { return .None }
+    let charge = a.nv + 24*a.nc
+    if work < charge { fail StageError { reason: "Blender still bevel preparation work limit exceeded" } }
+    work -= charge
+    let slots = blend_face_slots(data, ctx, mesh, a)?
+    let uv = blend_mesh_render_uv(data, ctx, mesh, a)?
+    let slot_offset = if slots is .Some(array) { array.at } else { std.u64.MAX }
+    let slot_stride = if slots is .Some(array) && array.single { 0 } else { 4 }
+    let uv_offset = if uv is .Some(array) { array.at } else { std.u64.MAX }
+    let uv_stride = if uv is .Some(array) && array.single { 0 } else { 8 }
+    let max_slots = blend_integer(data, d, row, "totcol")?
+    let material = if bevel.material >= 0 && max_slots > 0 { std.num.min(bevel.material.to_i64(), max_slots - 1).to_i32() } else { -1 }
+    let layout = [a.nv, a.nc, a.nf, a.positions.at, if a.positions.single { 0 } else { 12 },
+                  a.corners.at, if a.corners.single { 0 } else { 4 }, a.offsets.at, slot_offset, slot_stride,
+                  uv_offset, uv_stride, std.num.min(BLEND_STILL_MAX_VERTICES, BLEND_STILL_MAX_CORNERS), triangles]
+    let result = BeautyCpu.bevel_new(data, layout, [bevel.width, bevel.angle, bevel.profile], bevel.segments, material)
+    match result {
+        0 => return .None,
+        1 => {
+            std.sys.Stdio.eprintln("bloodforge stage: $name: Bevel with unsupported mesh topology not evaluated; using base mesh")
+            return .None
+        },
+        2 => fail StageError { reason: "$name: Blender still bevel exceeds geometry, work or memory limits" },
+        3 => fail StageError { reason: "$name: invalid geometry or parameters for Blender still bevel" },
+        _ => (),
+    }
+    defer BeautyCpu.bevel_free(result)
+    let counts = BeautyCpu.bevel_counts(result)
+    let n = counts & 4294967295
+    let f = counts >> 32
+    let offsets = n*16
+    let slots_at = offsets + 4*(f+1)
+    let uv_at = slots_at + 4*f
+    let size = uv_at + (if uv.is_some() { n*8 } else { 0 })
+    let bytes: Vec<u8> = Vec.filled(size, 0)
+    if BeautyCpu.bevel_copy(result, mut bytes.items.slice_mut(0, size)) == 0 {
+        fail StageError { reason: "could not read prepared Blender bevel geometry" }
+    }
+    .Some(BlendBeveledMesh {
+        bytes: move bytes,
+        topology: MeshTopology { nf: f, nv: n, nc: n, positions: MeshArray { at: 0 },
+                                 corners: MeshArray { at: n*12 }, offsets_at: offsets },
+        slots: MeshArray { at: slots_at }, uv: if uv.is_some() { .Some(MeshArray { at: uv_at }) } else { .None },
+    })
+}
