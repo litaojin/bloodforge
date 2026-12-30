@@ -136,6 +136,11 @@ static void profile(Work *m) {
         return;
     }
     double r=-1.3862943611198906188/log(m->profile), diag=sqrt(m->profile);
+    if (m->seg==2) {
+        /* There is just one interior sample, on the symmetry diagonal. */
+        m->a[1]=m->b[1]=1-diag;
+        return;
+    }
     double run[ARC_STEPS+1]={0}, ys[ARC_STEPS+1]={1};
     for (unsigned i=1;i<=ARC_STEPS;i++) {
         ys[i]=pow(fmax(0,1-pow(diag*i/ARC_STEPS,r)),1/r);
@@ -206,9 +211,9 @@ static int strips(Output *o,const Work *m,uint32_t nc) {
             V p[4]={arc(m,t,d,b,m->seg-s),arc(m,i,a,c,s),
                     arc(m,i,a,c,s+1),arc(m,t,d,b,m->seg-s-1)};
             uint32_t refs[4];
-            // The ring is odd. At its middle strip take the face whose
-            // boundary traverses the canonical edge from high to low index.
-            int use_first=s<m->seg/2 || (s==m->seg/2 && h->vertex>m->half[j].vertex);
+            // With two strips each belongs to the face on its side of the
+            // midpoint. Only odd profiles need a tie-break for a middle strip.
+            int use_first=s<m->seg/2 || ((m->seg&1) && s==m->seg/2 && h->vertex>m->half[j].vertex);
             refs[0]=refs[3]=use_first ? j : t;
             refs[1]=refs[2]=use_first ? i : k;
             int32_t mat=m->material>=0 ? m->material : m->faces[use_first ? h->face : m->half[t].face].slot;
@@ -219,8 +224,8 @@ static int strips(Output *o,const Work *m,uint32_t nc) {
 }
 
 /* A trihedral right-angle round has a spherical patch with its three
- * great-circle boundaries fixed by the strips. Divide it into three quad
- * grids with a central triangle for the odd segment counts. */
+ * great-circle boundaries fixed by the strips. Two segments meet at one
+ * common center; odd segment counts leave a central triangle. */
 static int spherical_cap(Output *o,const Work *m,const uint32_t *ids) {
     if (m->profile!=0.5) return -1;
     V a[3], e[3], p=point(m,ids[0]);
@@ -230,6 +235,11 @@ static int spherical_cap(Output *o,const Work *m,const uint32_t *ids) {
     }
     if (fabs(dot(e[0],e[1]))>1e-5 || fabs(dot(e[1],e[2]))>1e-5 || fabs(dot(e[2],e[0]))>1e-5) return -1;
     V center=add(p,mul(add(add(e[0],e[1]),e[2]),m->width));
+    V apex={0,0,0};
+    if (m->seg==2) {
+        V r=sub(p,center);
+        apex=add(center,mul(unit(r),m->width));
+    }
     V grid[3][3][3];
     unsigned n=m->seg/2;
     for (unsigned i=0;i<3;i++) {
@@ -237,6 +247,7 @@ static int spherical_cap(Output *o,const Work *m,const uint32_t *ids) {
         for (unsigned u=0;u<=n;u++) for (unsigned v=0;v<=n;v++) {
             if (v==0) grid[i][u][v]=arc(m,ids[prev],a[prev],a[i],m->seg-u);
             else if (u==0) grid[i][u][v]=arc(m,ids[i],a[i],a[next],v);
+            else if (m->seg==2) grid[i][u][v]=apex;
             else {
                 double x=(1-m->a[u])/(1-m->b[u]), y=(1-m->a[v])/(1-m->b[v]);
                 V r=add(add(sub(a[i],center),mul(sub(a[prev],center),x)),mul(sub(a[next],center),y));
@@ -248,6 +259,7 @@ static int spherical_cap(Output *o,const Work *m,const uint32_t *ids) {
             if (!cap_face(o,m,f,4,ids[i])) return 0;
         }
     }
+    if (m->seg==2) return 1;
     for (unsigned i=0;i<3;i++) {
         unsigned j=(i+1)%3;
         for (unsigned s=0;s<n;s++) {
@@ -343,7 +355,7 @@ void bf_bevel_free(uint64_t handle) {
  * UINT64_MAX denotes a missing material/UV span; stride zero is constant. */
 uint64_t bf_bevel_new(const uint8_t *data,size_t size,const uint64_t *l,size_t nl,
                       const double *p,size_t np,uint32_t seg,int32_t material) {
-    if (nl!=14 || np!=3 || (seg!=3 && seg!=5) || !(p[0]>0) || !(p[1]>=0 && p[1]<=3.141593) ||
+    if (nl!=14 || np!=3 || (seg!=2 && seg!=3 && seg!=5) || !(p[0]>0) || !(p[1]>=0 && p[1]<=3.141593) ||
         !(p[2]>=0.05 && p[2]<=0.95)) return 3;
     if (!l[0] || !l[1] || !l[2] || l[2]>l[1]/3 || l[0]>1000000 || l[1]>1000000 ||
         l[12]>8000000 || l[13]>20000000) return 2;

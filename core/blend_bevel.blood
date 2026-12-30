@@ -60,7 +60,7 @@ priv fn blend_bevel_options(data: [u8], ctx: BlendContext, row: BlendRecord)
        blend_integer(data, d, row, "lim_flags")? != 8 || blend_integer(data, d, row, "profile_type")? != 0 ||
        (flags & 32767) != 0 || blend_integer(data, d, row, "miter_inner")? != 0 ||
        blend_integer(data, d, row, "miter_outer")? != 0 || blend_integer(data, d, row, "vmesh_method")? != 0 ||
-       (n != 3 && n != 5) || width < 0.0 || angle < 0.0 || angle > 3.141593 || profile < 0.05 || profile > 0.95 { return .None }
+       (n != 2 && n != 3 && n != 5) || width < 0.0 || angle < 0.0 || angle > 3.141593 || profile < 0.05 || profile > 0.95 { return .None }
     .Some(BlendBevel { width, angle, profile, segments: n.to_u32(),
                       material: blend_integer(data, d, row, "mat")?.to_i32(), harden: flags < 0 })
 }
