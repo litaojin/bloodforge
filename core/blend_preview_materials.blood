@@ -138,8 +138,14 @@ priv fn blend_omit_surface(data: [u8], ctx: BlendContext, graph: BlendGraph, out
 
 priv fn blend_surface_slots(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock,
                             mut cache: Map<u64, bool>) -> Vec<bool> fails { StageError } {
+    let row = blend_record(ctx.dna, mesh, "Mesh")?
+    blend_geometry_surface_slots(data, ctx, object, mesh, row, mut cache)?
+}
+
+priv fn blend_geometry_surface_slots(data: [u8], ctx: BlendContext, object: BlendBlock, geometry: BlendBlock,
+                                     row: BlendRecord, mut cache: Map<u64, bool>) -> Vec<bool> fails { StageError } {
     let slots: Vec<bool> = []
-    for addr in blend_slot_addresses(data, ctx, object, mesh)? {
+    for addr in blend_geometry_slot_addresses(data, ctx, object, geometry, row)? {
         let omit = if cache.lookup(addr) is .Some(v) { v } else {
             let result = blend_omit_material(data, ctx, addr)?
             cache.insert(addr, result)
@@ -153,11 +159,16 @@ priv fn blend_surface_slots(data: [u8], ctx: BlendContext, object: BlendBlock, m
 priv fn blend_slot_addresses(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock)
     -> Vec<u64> fails { StageError } {
     let m = blend_record(ctx.dna, mesh, "Mesh")?
+    blend_geometry_slot_addresses(data, ctx, object, mesh, m)?
+}
+
+priv fn blend_geometry_slot_addresses(data: [u8], ctx: BlendContext, object: BlendBlock, geometry: BlendBlock,
+                                      m: BlendRecord) -> Vec<u64> fails { StageError } {
     let o = blend_record(ctx.dna, object, "Object")?
     let mn = blend_integer(data, ctx.dna, m, "totcol")?
     let on = blend_integer(data, ctx.dna, o, "totcol")?
     if mn < 0 || on < 0 || mn > 32767 || on > 32767 { fail StageError { reason: "invalid Blender material slot count" } }
-    let mesh_slots = blend_owned(ctx, mesh, blend_material_address(data, ctx.dna, m)?)
+    let mesh_slots = blend_owned(ctx, geometry, blend_material_address(data, ctx.dna, m)?)
     let object_slots = blend_owned(ctx, object, blend_material_address(data, ctx.dna, o)?)
     let overrides = blend_owned(ctx, object, blend_pointer(data, ctx.dna, o, "matbits")?)
     let n = std.num.max(mn, on).to_u64()

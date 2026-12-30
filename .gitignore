@@ -18,6 +18,16 @@ __pycache__/
 !/core/tests/fixtures/normals-winding.blend
 !/core/tests/fixtures/object-ids.blend
 !/core/tests/fixtures/first-opaque-glass.blend
+!/core/tests/fixtures/round-poly-clay.blend
+!/core/tests/fixtures/round-poly-reference.blend
+!/core/tests/fixtures/round-poly-unsupported.blend
+!/core/tests/fixtures/round-poly-hairpin-a.blend
+!/core/tests/fixtures/round-poly-hairpin-a-triangles.blend
+!/core/tests/fixtures/round-poly-hairpin-b.blend
+!/core/tests/fixtures/round-poly-hairpin-b-triangles.blend
+!/core/tests/fixtures/round-poly-hairpin-c.blend
+!/core/tests/fixtures/round-poly-hairpin-c-triangles.blend
+!/core/tests/fixtures/round-poly-linked.blend
 *.blend1
 *.bdepth
 *.bnormals

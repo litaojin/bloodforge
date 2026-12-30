@@ -1,8 +1,13 @@
 namespace bloodforge
 
+priv const BLEND_STILL_MAX_VERTICES: u64 = 8000000
+priv const BLEND_STILL_MAX_CORNERS: u64 = 24000000
+priv const BLEND_STILL_MAX_TRIANGLES: u64 = 20000000
+
 @derive(Copy)
 priv struct BlendPreviewStats {
     meshes: u64 = 0
+    curves: u64 = 0
     triangles: u64 = 0
     omitted_faces: u64 = 0
     bad_polys: u64 = 0
@@ -204,7 +209,7 @@ priv fn blend_mesh_arrays(data: [u8], ctx: BlendContext, mesh: BlendBlock) -> Op
     let nf = face_count.to_u64()
     let nv = vertex_count.to_u64()
     let nc = corner_count.to_u64()
-    if nv > 8000000 || nc > 24000000 { fail StageError { reason: "Blender preview mesh exceeds geometry limits" } }
+    if nv > BLEND_STILL_MAX_VERTICES || nc > BLEND_STILL_MAX_CORNERS { fail StageError { reason: "Blender preview mesh exceeds geometry limits" } }
     let a = blend_embedded(ctx.dna, row, "attribute_storage", "AttributeStorage")?
     let size = blend_integer(data, ctx.dna, a, "dna_attributes_num")?
     let attrs = blend_owned(ctx, mesh, blend_pointer(data, ctx.dna, a, "dna_attributes")?)
@@ -339,7 +344,7 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
             for tri in tris { preview_face(mut raster, camera, projected[refs[tri[0]]], projected[refs[tri[1]]], projected[refs[tri[2]]])? }
             stats.triangles += tris.len()
         }
-        if stats.triangles > 20000000 { fail StageError { reason: "Blender preview triangle work limit exceeded" } }
+        if stats.triangles > BLEND_STILL_MAX_TRIANGLES { fail StageError { reason: "Blender preview triangle work limit exceeded" } }
     }
     if stats.triangles > before { stats.meshes += 1 }
 }
