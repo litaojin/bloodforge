@@ -10,6 +10,12 @@ priv struct BlendBevel {
     harden: bool
 }
 
+priv struct BlendBevelPlan {
+    settings: Option<BlendBevel>
+    weighted: bool
+    reason: str
+}
+
 priv struct BlendBeveledMesh {
     bytes: Vec<u8>
     topology: MeshTopology
@@ -65,21 +71,10 @@ priv fn blend_bevel_options(data: [u8], ctx: BlendContext, row: BlendRecord)
                       material: blend_integer(data, d, row, "mat")?.to_i32(), harden: flags < 0 })
 }
 
-priv fn blend_static_bevel(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock,
-                           mut work: u64, triangles: u64)
-    -> Option<BlendBeveledMesh> needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+priv fn blend_bevel_plan(data: [u8], ctx: BlendContext, object: BlendBlock, ob: BlendRecord,
+                         stack: BlendList, keys: bool, name: str) -> BlendBevelPlan fails { StageError } {
     let d = ctx.dna
-    let ob = blend_record(d, object, "Object")?
-    let row = blend_record(d, mesh, "Mesh")?
-    // Older still-reader callers can supply a geometry-only 5.2 schema.
-    // No modifier inventory in that schema means authored geometry only.
-    let stack = if ctx.blocks.version is .V45 { blend_list(data, d, ob, "modifiers")? }
-                else { blend_list(data, d, ob, "modifiers") ?? BlendList { first: 0, last: 0 } }
     let addr = stack.first
-    let keys = if ctx.blocks.version is .V45 { blend_pointer(data, d, row, "key")? != 0 }
-               else { (blend_pointer(data, d, row, "key") ?? 0) != 0 }
-    if addr == 0 && !keys { return .None }
-    let name = blend_bevel_label(blend_id_name(data, d, ob, "OB")?)
     let settings: Option<BlendBevel> = .None
     let reason = if keys { "shape keys" } else { "" }
     let weighted = false
@@ -110,17 +105,43 @@ priv fn blend_static_bevel(data: [u8], ctx: BlendContext, object: BlendBlock, me
     if seen && reason.is_empty() && blend_pointer(data, d, ob, "adt")? != 0 {
         reason = "object animation/drivers"
     }
-    if !reason.is_empty() {
-        std.sys.Stdio.eprintln("bloodforge stage: $name: $reason not evaluated; using base mesh")
+    BlendBevelPlan { settings, weighted, reason: move reason }
+}
+
+priv fn blend_static_bevel(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock,
+                           mut work: u64, triangles: u64)
+    -> Option<BlendBeveledMesh> needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    let d = ctx.dna
+    let ob = blend_record(d, object, "Object")?
+    let row = blend_record(d, mesh, "Mesh")?
+    // Older still-reader callers can supply a geometry-only 5.2 schema.
+    let stack = if ctx.blocks.version is .V45 { blend_list(data, d, ob, "modifiers")? }
+                else { blend_list(data, d, ob, "modifiers") ?? BlendList { first: 0, last: 0 } }
+    let keys = if ctx.blocks.version is .V45 { blend_pointer(data, d, row, "key")? != 0 }
+               else { (blend_pointer(data, d, row, "key") ?? 0) != 0 }
+    if stack.first == 0 && !keys { return .None }
+    let name = blend_bevel_label(blend_id_name(data, d, ob, "OB")?)
+    let plan = blend_bevel_plan(data, ctx, object, ob, stack, keys, name)?
+    if !plan.reason.is_empty() {
+        std.sys.Stdio.eprintln("bloodforge stage: $name: ${plan.reason} not evaluated; using base mesh")
         return .None
     }
-    let .Some(bevel) = settings else { return .None }
-    if weighted { std.sys.Stdio.eprintln("bloodforge stage: $name: downstream Weighted Normal not evaluated") }
+    let .Some(bevel) = plan.settings else { return .None }
+    if plan.weighted { std.sys.Stdio.eprintln("bloodforge stage: $name: downstream Weighted Normal not evaluated") }
     if bevel.harden { std.sys.Stdio.eprintln("bloodforge stage: $name: Bevel Harden Normals not evaluated") }
     if bevel.width == 0.0 { return .None }
     let .Some(a) = blend_mesh_arrays(data, ctx, mesh)? else { return .None }
+    blend_bake_bevel(data, ctx, mesh, a, bevel, name, false, mut work,
+                     std.num.min(BLEND_STILL_MAX_VERTICES, BLEND_STILL_MAX_CORNERS), triangles)?
+}
+
+priv fn blend_bake_bevel(data: [u8], ctx: BlendContext, mesh: BlendBlock, a: BlendMeshArrays,
+                        bevel: BlendBevel, name: str, video: bool, mut work: u64, corners: u64, triangles: u64)
+    -> Option<BlendBeveledMesh> needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    if bevel.width == 0.0 { return .None }
+    let route = if video { "video" } else { "still" }
     let charge = a.nv + 24*a.nc
-    if work < charge { fail StageError { reason: "Blender still bevel preparation work limit exceeded" } }
+    if work < charge { fail StageError { reason: "Blender $route bevel preparation work limit exceeded" } }
     work -= charge
     let slots = blend_face_slots(data, ctx, mesh, a)?
     let uv = blend_mesh_render_uv(data, ctx, mesh, a)?
@@ -128,20 +149,21 @@ priv fn blend_static_bevel(data: [u8], ctx: BlendContext, object: BlendBlock, me
     let slot_stride = if slots is .Some(array) && array.single { 0 } else { 4 }
     let uv_offset = if uv is .Some(array) { array.at } else { std.u64.MAX }
     let uv_stride = if uv is .Some(array) && array.single { 0 } else { 8 }
-    let max_slots = blend_integer(data, d, row, "totcol")?
+    let max_slots = blend_integer(data, ctx.dna, a.row, "totcol")?
     let material = if bevel.material >= 0 && max_slots > 0 { std.num.min(bevel.material.to_i64(), max_slots - 1).to_i32() } else { -1 }
     let layout = [a.nv, a.nc, a.nf, a.positions.at, if a.positions.single { 0 } else { 12 },
                   a.corners.at, if a.corners.single { 0 } else { 4 }, a.offsets.at, slot_offset, slot_stride,
-                  uv_offset, uv_stride, std.num.min(BLEND_STILL_MAX_VERTICES, BLEND_STILL_MAX_CORNERS), triangles]
+                  uv_offset, uv_stride, corners, triangles]
     let result = BeautyCpu.bevel_new(data, layout, [bevel.width, bevel.angle, bevel.profile], bevel.segments, material)
     match result {
         0 => return .None,
         1 => {
+            if video { fail blend_video_error("$name: Bevel with unsupported mesh topology") }
             std.sys.Stdio.eprintln("bloodforge stage: $name: Bevel with unsupported mesh topology not evaluated; using base mesh")
             return .None
         },
-        2 => fail StageError { reason: "$name: Blender still bevel exceeds geometry, work or memory limits" },
-        3 => fail StageError { reason: "$name: invalid geometry or parameters for Blender still bevel" },
+        2 => fail StageError { reason: "$name: Blender $route bevel exceeds geometry, work or memory limits" },
+        3 => fail StageError { reason: "$name: invalid geometry or parameters for Blender $route bevel" },
         _ => (),
     }
     defer BeautyCpu.bevel_free(result)

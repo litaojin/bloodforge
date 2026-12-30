@@ -59,6 +59,18 @@ priv fn preview_safe_frame(mut frame: PreviewFrame) {
     }
 }
 
+priv fn preview_write_rgb(mut child: std.sys.PipeChild, rgb: [u8], timings: bool, frame: u64)
+    needs { std.sys.Process, std.sys.Stdio } fails { StageError } {
+    let started = preview_timing_start(timings)
+    std.sys.PipeChild.write_all(mut child, rgb) catch {
+        std.sys.IoError { kind, .. } => {
+            preview_timing("encoder_write", started, false, .Some(frame))
+            fail preview_encoder_error(kind)
+        }
+    }
+    preview_timing("encoder_write", started, true, .Some(frame))
+}
+
 priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<BlendVideoInput>,
                              options: PreviewOptions, fps: u64, frames: u64, staging_path: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } fails { StageError, std.sys.IoError } {
@@ -81,7 +93,18 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         state.projections_left = BLEND_VIDEO_EXTENDED_GEOMETRY
         state.triangles_left = BLEND_VIDEO_EXTENDED_GEOMETRY
     }
+    let reuse_fixed_rgb = false
     if move input is .Some(blend) {
+        // The admitted extended preview geometry is static, as are its
+        // materials and preview lighting. Only a single fixed sampled camera
+        // proves all RGB samples equal; leave mesh-only and Layout unchanged.
+        if frames > 1 && !options.layout && source is .Blend(timeline) {
+            if timeline.cameras.len() == 1 && timeline.cameras[0].view is .Fixed(_, _) {
+                for item in blend.objects {
+                    if item.curve.is_some() || item.bevel.is_some() { reuse_fixed_rgb = true; break }
+                }
+            }
+        }
         let start_cache = preview_timing_start(options.timings)
         // All prepared geometry and packed textures own their data. The
         // build consumes the raw file and index before upload or rendering.
@@ -94,7 +117,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         preview_timing("geometry_cache", start_cache, true, .None)
         if egl != 0 {
             let start_upload = preview_timing_start(options.timings)
-            blend_egl_stage(state, frames) catch {
+            blend_egl_stage(state, if reuse_fixed_rgb { 1 } else { frames }) catch {
                 err => {
                     preview_timing("egl_upload", start_upload, false, .None)
                     fail err
@@ -156,7 +179,14 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         let _ = std.sync.Mutex.into_inner(move second_scratch)
     }
     let announced = false
+    let repeated: Option<PreviewFrame> = .None
     for i in 0..frames {
+        if repeated is .Some(frame) {
+            preview_write_rgb(mut child, frame.rgb.view_of(), options.timings, i) catch {
+                err => { std.sys.PipeChild.abort(move child); fail err },
+            }
+            continue
+        }
         let start_raster = preview_timing_start(options.timings)
         let ready = std.mem.replace(mut pending, .None)
         let buffered = ready.is_some()
@@ -164,7 +194,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         let frame = (if ready is .Some(frame) { move frame } else {
             let first: Option<PreviewFrame> = .None
             // Reserve worst-case raster work and exact geometry work for both frames.
-            if options.cpu_frame_workers == 2 && i+1 < frames && triangles <= BLEND_VIDEO_FRAME_TRIANGLES &&
+            if !reuse_fixed_rgb && options.cpu_frame_workers == 2 && i+1 < frames && triangles <= BLEND_VIDEO_FRAME_TRIANGLES &&
                state.projections_left >= 2*projections && state.triangles_left >= 2*triangles &&
                state.candidates_left >= 2*PREVIEW_CANDIDATE_PIXELS {
                 if source is .Blend(blend) {
@@ -212,15 +242,14 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
             preview_timing(if paired { "raster_pair" } else { stage }, start_raster, true, .Some(i))
         }
         if options.layout { preview_safe_frame(mut frame) }
-        let start_write = preview_timing_start(options.timings)
-        std.sys.PipeChild.write_all(mut child, frame.rgb.view_of()) catch {
-            std.sys.IoError { kind, .. } => {
-                preview_timing("encoder_write", start_write, false, .Some(i))
-                std.sys.PipeChild.abort(move child)
-                fail preview_encoder_error(kind)
-            }
+        preview_write_rgb(mut child, frame.rgb.view_of(), options.timings, i) catch {
+            err => { std.sys.PipeChild.abort(move child); fail err },
         }
-        preview_timing("encoder_write", start_write, true, .Some(i))
+        if reuse_fixed_rgb {
+            repeated = .Some(move frame)
+            state.prepared.clear()
+            state.projection = BlendProjectionScratch {}
+        }
     }
     let start_drain = preview_timing_start(options.timings)
     let status = std.sys.PipeChild.close_exit(move child) catch {

@@ -1,0 +1,135 @@
+namespace bloodforge
+
+priv struct BlendVideoCurve {
+    sides: u64
+    radius: f32
+    splines: Vec<BlendPolySpline>
+    slots: Vec<u64>
+    vertices: u64
+    triangles: u64
+}
+
+priv fn blend_video_curve_error(reason: str) -> StageError {
+    blend_video_error("unsupported static Blender curve: $reason")
+}
+
+priv fn blend_video_curve_slots(data: [u8], ctx: BlendContext, ob: BlendBlock, object: BlendRecord,
+                               curve: BlendBlock, row: BlendRecord, mut metadata: u64) -> Vec<u64> fails { StageError } {
+    let mn = blend_integer(data, ctx.dna, row, "totcol")?
+    let on = blend_integer(data, ctx.dna, object, "totcol")?
+    if mn < 0 || on < 0 || mn > 32767 || on > 32767 { fail blend_video_curve_error("invalid material slot count") }
+    metadata += 1 + std.num.max(mn, on).to_u64()
+    if metadata > 2000000 { fail blend_video_curve_error("material slot metadata work limit exceeded") }
+    if mn > 0 {
+        let slots = blend_owned_required(ctx, curve, blend_material_address(data, ctx.dna, row)?, "curve material slots")?
+        if slots.len/8 < mn.to_u64() { fail blend_video_curve_error("truncated curve material slots") }
+    }
+    if on > 0 {
+        let bits = blend_owned_required(ctx, ob, blend_pointer(data, ctx.dna, object, "matbits")?, "curve material overrides")?
+        if bits.len < on.to_u64() { fail blend_video_curve_error("truncated curve material overrides") }
+        if blend_material_address(data, ctx.dna, object)? != 0 {
+            let slots = blend_owned_required(ctx, ob, blend_material_address(data, ctx.dna, object)?, "object material slots")?
+            if slots.len/8 < on.to_u64() { fail blend_video_curve_error("truncated object material slots") }
+        }
+    }
+    blend_geometry_slot_addresses(data, ctx, ob, curve, row)?
+}
+
+priv fn blend_admit_video_curve(data: [u8], ctx: BlendContext, ob: BlendBlock, object: BlendRecord, curve: BlendBlock,
+                                 mut geometry: u64, mut metadata: u64) -> BlendVideoCurve fails { StageError } {
+    let issue = blend_curve_object_issue(data, ctx.dna, object)?
+    if !issue.is_empty() { fail blend_video_curve_error(issue) }
+    if curve.code == BLEND_LINK_PLACEHOLDER { fail blend_video_curve_error("linked curve data") }
+    let row = blend_record(ctx.dna, curve, "Curve")?
+    let flags = blend_integer(data, ctx.dna, row, "flag")?
+    let profile = blend_curve_profile_issue(data, ctx.dna, row, flags)?
+    if !profile.is_empty() { fail blend_video_curve_error(profile) }
+    let resolution = blend_integer(data, ctx.dna, row, "bevresol")?
+    let .Some(sides) = blend_curve_ring_sides(resolution) else { fail blend_video_curve_error("bevel resolution outside 0–32") }
+    let radius = blend_float(data, ctx.dna, row, "ext2")?.to_f32()
+    let slots = blend_video_curve_slots(data, ctx, ob, object, curve, row, mut metadata)?
+    let splines: Vec<BlendPolySpline> = []
+    let work_left = BLEND_STILL_MAX_TRIANGLES
+    let geometry_left = BLEND_VIDEO_GEOMETRY_WORK-geometry
+    let reason = blend_prepare_poly(data, ctx, curve, row, sides, flags, mut splines, mut work_left, mut geometry_left)?
+    if !reason.is_empty() { fail blend_video_curve_error(reason) }
+    geometry = BLEND_VIDEO_GEOMETRY_WORK-geometry_left
+    let vertices: u64 = 0
+    for s in splines { vertices += s.n*sides }
+    BlendVideoCurve { sides, radius, splines: move splines, slots: move slots, vertices, triangles: BLEND_STILL_MAX_TRIANGLES-work_left }
+}
+
+priv fn blend_cache_curve_face(mut tris: Vec<BlendPreparedTriangle>, indices: [u64; 3], rgb: u32) {
+    tris.push(BlendPreparedTriangle { vertices: [indices[0].to_u32(), indices[1].to_u32(), indices[2].to_u32()],
+                                      corners: [0; 3], rgb, textured: 0 })
+}
+
+priv fn blend_cache_curve_sides(mut tris: Vec<BlendPreparedTriangle>, prev: [[f32; 3]; 68], ring: [[f32; 3]; 68],
+                                 a: u64, b: u64, sides: u64, rgb: u32) {
+    for j in 0..sides {
+        let l = (j+sides-1)%sides
+        let indices = [a+j, b+j, b+l, a+l]
+        for tri in blend_curve_quad(prev[j], ring[j], ring[l], prev[l]) {
+            blend_cache_curve_face(mut tris, [indices[tri[0]], indices[tri[1]], indices[tri[2]]], rgb)
+        }
+    }
+}
+
+priv fn blend_cache_curve_cap(mut tris: Vec<BlendPreparedTriangle>, base: u64, sides: u64, front: bool, rgb: u32) {
+    for j in 1..(sides-1) {
+        let tri = blend_curve_cap_face(j, front)
+        blend_cache_curve_face(mut tris, [base+tri[0], base+tri[1], base+tri[2]], rgb)
+    }
+}
+
+priv fn blend_prepare_video_curve(source: BlendVideoInput, item: BlendVideoObject, curve: BlendVideoCurve, color: bool,
+                                  mut masks: Map<u64, bool>, mut beauty: BlendBeauty,
+                                  mut bytes_left: u64, mut tessellation_left: Option<u64>)
+    -> BlendPreparedMesh needs { BeautyCpu } fails { StageError } {
+    blend_video_charge_cache(mut bytes_left, curve.vertices, curve.triangles, 0)?
+    if tessellation_left is .Some(left) {
+        if curve.triangles > left { fail blend_video_error("curve tessellation work limit exceeded") }
+        tessellation_left = .Some(left-curve.triangles)
+    }
+    let positions = Vec.with_capacity<[f64; 4]>(curve.vertices)
+    let triangles = Vec.with_capacity<BlendPreparedTriangle>(curve.triangles)
+    let sides = curve.sides
+    let profile = blend_curve_profile(curve.radius, sides)
+    let data = source.data.view_of()
+    for s in curve.splines {
+        let addr = curve.slots.get_cloned(s.slot) ?? 0
+        // The same mesh preview policies classify opacity and resolve paint;
+        // a procedural sweep does not yet provide Blender's source UVs.
+        let rgb: u32 = 0
+        if color {
+            let mat = beauty_material(data, source.ctx, addr, mut beauty)?
+            if mat.omit { continue }
+            if mat.textured != 0 { fail blend_video_curve_error("textured curve materials require generated UVs") }
+            rgb = BeautyCpu.base_rgb(beauty.handle, mat.plain, 0.0, 0.0)
+        } else if blend_surface_omitted(data, source.ctx, addr, mut masks)? { continue }
+        let sweep = blend_curve_sweep(data, s)?
+        let first = positions.len()
+        let first_ring: [[f32; 3]; 68] = [[0.0; 3]; 68]
+        let prev: [[f32; 3]; 68] = [[0.0; 3]; 68]
+        for k in 0..s.n {
+            let base = positions.len()
+            let ring = blend_curve_next_ring(data, s, profile, sides, k, mut sweep)?
+            for j in 0..sides {
+                let p = blend_curve_position(ring[j])
+                // Reject invalid generated or transformed positions before any
+                // encoder starts. Keep local vertices for the shared draw path.
+                let _ = preview_vertex(item.matrix, p)?
+                positions.push([p[0], p[1], p[2], 0.0])
+            }
+            if k != 0 {
+                blend_cache_curve_sides(mut triangles, prev, ring, base-sides, base, sides, rgb)
+            } else if s.cyclic { first_ring = ring }
+            else if s.capped { blend_cache_curve_cap(mut triangles, base, sides, false, rgb) }
+            prev = ring
+        }
+        let last = positions.len()-sides
+        if s.cyclic { blend_cache_curve_sides(mut triangles, prev, first_ring, last, first, sides, rgb) }
+        else if s.capped { blend_cache_curve_cap(mut triangles, last, sides, true, rgb) }
+    }
+    BlendPreparedMesh { object_id: 0, matrix: item.matrix.clone(), positions: move positions, triangles: move triangles, uv: [] }
+}

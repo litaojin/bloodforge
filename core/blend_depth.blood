@@ -48,7 +48,7 @@ priv fn blend_data_manifest(input: BlendVideoInput, timeline: BlendVideoTimeline
         w.key("objects")
         w.begin_array()
         let dna = input.ctx.dna
-        for item in input.meshes {
+        for item in input.objects {
             let row = blend_record(dna, item.object, "Object")?
             w.begin_object()
             w.field_u64("id", item.object_id.to_u64())

@@ -8,18 +8,22 @@ priv const BLEND_VIDEO_FRAME_TRIANGLES: u64 = 20000000
 priv const BLEND_VIDEO_EXTENDED_CANDIDATES: u64 = 6000000000
 priv const BLEND_VIDEO_EXTENDED_GEOMETRY: u64 = 300000000
 
-priv struct BlendVideoMesh {
+priv struct BlendVideoObject {
     object_id: u32
     object: BlendBlock
-    mesh: BlendBlock
+    geometry: BlendBlock
     matrix: StageMatrix
+    curve: Option<BlendVideoCurve> = .None
+    bevel: Option<BlendBevel> = .None
+    weighted_normal: bool = false
 }
 
 priv struct BlendVideoInput {
     data: Vec<u8>
     ctx: BlendContext
-    meshes: Vec<BlendVideoMesh>
+    objects: Vec<BlendVideoObject>
     material_output: BlendOutputPolicy
+    allow_folded_quad: bool = false
 }
 
 priv struct BlendVideoTimeline {
@@ -235,9 +239,9 @@ priv fn blend_video_material_static(data: [u8], ctx: BlendContext, addr: u64) fa
     }
 }
 
-priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions)
-    -> Vec<BlendVideoMesh> fails { StageError } {
-    let meshes: Vec<BlendVideoMesh> = []
+priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions, allow_preview_geometry: bool)
+    -> Vec<BlendVideoObject> fails { StageError } {
+    let objects: Vec<BlendVideoObject> = []
     let seen: Set<u64> = Set.new()
     let materials: Set<u64> = Set.new()
     let geometry: u64 = 0
@@ -250,6 +254,7 @@ priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
         let kind = blend_integer(data, ctx.dna, row, "type")?
         // A saved render-hidden object may be visible on other frames.
         if kind != 10 && kind != 11 && blend_pointer(data, ctx.dna, row, "adt")? != 0 {
+            if kind == 2 && allow_preview_geometry { fail blend_video_curve_error("object animation or drivers") }
             fail blend_video_error("static mesh scenes cannot have object animation outside the cameras")
         }
         if (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 { continue }
@@ -259,10 +264,28 @@ priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
             fail blend_video_error("object instances are not supported")
         }
         if kind == 0 || kind == 10 || kind == 11 { continue }
-        if kind != 1 { fail blend_video_error("only static mesh geometry is supported") }
+        if kind == 2 && allow_preview_geometry {
+            if objects.len() >= 4096 { fail blend_video_error("geometry preparation work limit exceeded; use fewer objects") }
+            let curve = blend_id(data, ctx, blend_pointer(data, ctx.dna, row, "data")?, BLEND_CU, "curve")?
+            let poly = blend_admit_video_curve(data, ctx, ob, row, curve, mut geometry, mut metadata)?
+            if options.color {
+                for s in poly.splines {
+                    let addr = poly.slots.get_cloned(s.slot) ?? 0
+                    if addr != 0 && materials.insert(addr) { blend_video_material_static(data, ctx, addr)? }
+                }
+            }
+            objects.push(BlendVideoObject { object_id: 0, object: ob, geometry: curve,
+                                           matrix: blend_local_matrix(data, ctx.dna, row)?, curve: .Some(move poly) })
+            continue
+        }
+        if kind != 1 {
+            if allow_preview_geometry { fail blend_video_error("unsupported geometry type; expected a static mesh or round 3D POLY curve") }
+            fail blend_video_error("only static mesh geometry is supported")
+        }
+        let stack = blend_list(data, ctx.dna, row, "modifiers")?
         if blend_pointer(data, ctx.dna, row, "parent")? != 0 ||
            blend_pointer(data, ctx.dna, row, "track")? != 0 || blend_pointer(data, ctx.dna, row, "rigidbody_object")? != 0 ||
-           blend_list(data, ctx.dna, row, "modifiers")?.first != 0 || blend_list(data, ctx.dna, row, "constraints")?.first != 0 ||
+           (!allow_preview_geometry && stack.first != 0) || blend_list(data, ctx.dna, row, "constraints")?.first != 0 ||
            blend_list(data, ctx.dna, row, "particlesystem")?.first != 0 {
             fail blend_video_error("static meshes must be unparented and have no modifiers, constraints or simulation")
         }
@@ -276,7 +299,7 @@ priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
         let corners = blend_integer(data, ctx.dna, m, "totloop")?
         if vertices < 0 || corners < 0 { fail blend_video_error("invalid mesh geometry counts") }
         geometry += (vertices + corners).to_u64()
-        if geometry > BLEND_VIDEO_GEOMETRY_WORK || meshes.len() >= 4096 {
+        if geometry > BLEND_VIDEO_GEOMETRY_WORK || objects.len() >= 4096 {
             fail blend_video_error("geometry preparation work limit exceeded; use fewer mesh objects/vertices")
         }
         // One-time preparation may scan attributes up to five times and visit
@@ -296,12 +319,26 @@ priv fn blend_video_meshes(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
                 if addr != 0 && materials.insert(addr) { blend_video_material_static(data, ctx, addr)? }
             }
         }
+        let bevel: Option<BlendBevel> = .None
+        let weighted_normal = false
+        if stack.first != 0 {
+            let name = blend_bevel_label(blend_id_name(data, ctx.dna, row, "OB")?)
+            let plan = blend_bevel_plan(data, ctx, ob, row, stack, false, name)?
+            if !plan.reason.is_empty() { fail blend_video_error("$name: ${plan.reason}") }
+            if plan.settings is .Some(settings) {
+                // The video slice admits the three-segment profile only.
+                if settings.segments != 3 { fail blend_video_error("$name: unsupported Bevel configuration for video") }
+                bevel = .Some(settings)
+            }
+            weighted_normal = plan.weighted
+        }
         // Assign once per distinct saved object, before any face/material filtering.
-        let object_id = if options.data_pass == .ObjectIds { (meshes.len() + 1).to_u32() } else { 0 }
-        meshes.push(BlendVideoMesh { object_id, object: ob, mesh, matrix: blend_local_matrix(data, ctx.dna, row)? })
+        let object_id = if options.data_pass == .ObjectIds { (objects.len() + 1).to_u32() } else { 0 }
+        objects.push(BlendVideoObject { object_id, object: ob, geometry: mesh, matrix: blend_local_matrix(data, ctx.dna, row)?,
+                                       bevel, weighted_normal })
     }
-    if meshes.is_empty() { fail blend_video_error("no visible local static mesh objects") }
-    meshes
+    if objects.is_empty() { fail blend_video_error("no visible local static mesh objects") }
+    objects
 }
 
 priv fn blend_video_charge_cache(mut left: u64, vertices: u64, triangles: u64, uv_rows: u64) fails { StageError } {
@@ -327,14 +364,57 @@ test "Blender video cache charges allocated arrays before accepting another mesh
     assert left == 0
 }
 
-priv fn blend_prepare_video_mesh(source: BlendVideoInput, item: BlendVideoMesh, color: bool, data_pass: bool,
+// A twisted saved quad may overlap in the dominant 2D projection even
+// though both of Blender's local 3D loop triangles have area. This fallback
+// is not a fan for coplanar self-intersections or malformed n-gons.
+priv fn blend_video_folded_quad(positions: Vec<[f64; 4]>, refs: Vec<u64>, mut tris: Vec<[u64; 3]>) -> bool {
+    if refs.len() != 4 { return false }
+    let a = positions[refs[0]]
+    let b = positions[refs[1]]
+    let c = positions[refs[2]]
+    let d = positions[refs[3]]
+    let ab = preview_sub(b, a)
+    let ac = preview_sub(c, a)
+    let ad = preview_sub(d, a)
+    let scale: f64 = 0.0
+    for p in [ab, ac, ad] {
+        for k in 0..3 { scale = std.num.max(scale, std.f64.abs(p[k])) }
+    }
+    let det = preview_dot(cross(ab, ac), ad)
+    if !std.f64.is_finite(det) || std.f64.abs(det) <= 1e-7*scale*scale*scale { return false }
+    // Use the same Blender binary32 diagonal test already used by the
+    // round POLY sweep; retain saved corner indices for material and UVs.
+    let pair = blend_curve_quad([a[0].to_f32(),a[1].to_f32(),a[2].to_f32()], [b[0].to_f32(),b[1].to_f32(),b[2].to_f32()],
+                                [c[0].to_f32(),c[1].to_f32(),c[2].to_f32()], [d[0].to_f32(),d[1].to_f32(),d[2].to_f32()])
+    tris.clear()
+    for tri in pair { tris.push(tri) }
+    true
+}
+
+priv fn blend_prepare_video_mesh(source: BlendVideoInput, item: BlendVideoObject, color: bool, data_pass: bool,
                                 mut masks: Map<u64, bool>, mut beauty: BlendBeauty,
-                                mut bytes_left: u64, mut tessellation_left: Option<u64>)
+                                mut bytes_left: u64, mut tessellation_left: Option<u64>, mut bevel_work: u64)
     -> Option<BlendPreparedMesh> needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let data = source.data.view_of()
     let ctx = source.ctx
-    let mesh = item.mesh
+    let mesh = item.geometry
     let .Some(a) = blend_mesh_arrays(data, ctx, mesh)? else { return .None }
+    let generated: Option<BlendBeveledMesh> = if item.bevel is .Some(bevel) {
+        let row = blend_record(ctx.dna, item.object, "Object")?
+        let name = blend_bevel_label(blend_id_name(data, ctx.dna, row, "OB")?)
+        let left = tessellation_left ?? BLEND_VIDEO_GEOMETRY_WORK
+        // Bound generated positions/corners before C allocation. A distinct
+        // budget charges source topology scanned by the native bevel kernel.
+        let corners = std.num.min(BLEND_STILL_MAX_VERTICES, std.num.min(bytes_left/32, left/2))
+        let finished = blend_bake_bevel(data, ctx, mesh, a, bevel, name, true, mut bevel_work, corners,
+                                       std.num.min(left, BLEND_STILL_MAX_TRIANGLES))?
+        if finished is .Some(m) { tessellation_left = .Some(left-m.topology.nv-m.topology.nc) }
+        if item.weighted_normal { std.sys.Stdio.eprintln("bloodforge stage: $name: downstream Weighted Normal not evaluated") }
+        if bevel.harden { std.sys.Stdio.eprintln("bloodforge stage: $name: Bevel Harden Normals not evaluated") }
+        move finished
+    } else { .None }
+    let topology = if generated is .Some(m) { m.topology } else { blend_mesh_topology(a) }
+    let geometry = if generated is .Some(m) { m.bytes.view_of() } else { data }
     let masks_for_mesh = if color || data_pass { [] } else { blend_surface_slots(data, ctx, item.object, mesh, mut masks)? }
     let data_slots = if data_pass { blend_slot_addresses(data, ctx, item.object, mesh)? } else { [] }
     let color_slots: Vec<BeautyMaterial> = []
@@ -347,40 +427,46 @@ priv fn blend_prepare_video_mesh(source: BlendVideoInput, item: BlendVideoMesh, 
             color_slots.push(mat)
         }
     }
-    let uv_array: Option<MeshArray> = if wants_uv { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? } else { .None }
+    let uv_array: Option<MeshArray> = if !wants_uv { .None }
+                                     else if generated is .Some(m) { m.uv }
+                                     else { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? }
     let slot_indices: Option<MeshArray> = if (masks_for_mesh.contains(true) && masks_for_mesh.len() > 1) ||
                                             color_slots.len() > 1 || data_slots.len() > 1 {
-        blend_attribute(data, ctx, mesh, a.attrs, a.attr_count, "material_index", 2, 3, a.nf, 4)?
+        if generated is .Some(m) { .Some(m.slots) }
+        else { blend_attribute(data, ctx, mesh, a.attrs, a.attr_count, "material_index", 2, 3, a.nf, 4)? }
     } else { .None }
     // At most (n - 2) triangles per face. Charge reserved capacity before
     // allocating, including faces that will be skipped and unused UV rows.
-    let max_triangles = a.nc - 2*a.nf
-    let uv_count = if uv_array.is_some() { a.nc } else { 0 }
-    blend_video_charge_cache(mut bytes_left, a.nv, max_triangles, uv_count)?
-    let positions = Vec.with_capacity<[f64; 4]>(a.nv)
-    for i in 0..a.nv { positions.push(mesh_point(data, a.positions, i)) }
+    let max_triangles = topology.nc - 2*topology.nf
+    let uv_count = if uv_array.is_some() { topology.nc } else { 0 }
+    blend_video_charge_cache(mut bytes_left, topology.nv, max_triangles, uv_count)?
+    let positions = Vec.with_capacity<[f64; 4]>(topology.nv)
+    for i in 0..topology.nv { positions.push(mesh_point(geometry, topology.positions, i)) }
     let uv = Vec.with_capacity<[f64; 2]>(uv_count)
     if uv_array is .Some(array) {
-        for i in 0..a.nc {
+        // Triangle corner indices refer to the selected (possibly beveled) topology.
+        for i in 0..uv_count {
             let at = mesh_array_at(array, i, 8)
-            uv.push([blend_f32(data, at), blend_f32(data, at+4)])
+            uv.push([blend_f32(geometry, at), blend_f32(geometry, at+4)])
         }
     }
     let triangles = Vec.with_capacity<BlendPreparedTriangle>(max_triangles)
     let refs: Vec<u64> = []
     let tess: Vec<[u64; 3]> = []
     let first: u64 = 0
-    let topology = blend_mesh_topology(a)
-    for i in 0..a.nf {
+    for i in 0..topology.nf {
         let start = first
-        first = mesh_face_end(data, topology, i, first)?
-        let slot = mesh_slot_index(data, slot_indices, i)
+        first = mesh_face_end(geometry, topology, i, first)?
+        let slot = mesh_slot_index(geometry, slot_indices, i)
         if slot >= 0 && slot.to_u64() < masks_for_mesh.len() && masks_for_mesh[slot.to_u64()] { continue }
         if slot >= 0 && slot.to_u64() < data_slots.len() &&
            blend_data_omit(data, ctx, data_slots[slot.to_u64()], source.material_output, mut masks)? { continue }
         let mat = if slot >= 0 && slot.to_u64() < color_slots.len() { color_slots[slot.to_u64()] } else { fallback }
         if mat.omit { continue }
-        if !mesh_face_triangles(data, topology, positions, start, first, mut refs, mut tess, mut tessellation_left)? { continue }
+        if !mesh_face_triangles(geometry, topology, positions, start, first, mut refs, mut tess, mut tessellation_left)? {
+            if generated.is_some() { fail blend_video_error("generated Bevel face exceeds video topology limits") }
+            if !source.allow_folded_quad || first-start != 4 || !blend_video_folded_quad(positions, refs, mut tess) { continue }
+        }
         let rgb = if color { BeautyCpu.base_rgb(beauty.handle, mat.plain, 0.0, 0.0) } else { 0 }
         for tri in tess {
             let vertices: [u32; 3] = [0; 3]
@@ -410,8 +496,13 @@ priv fn blend_prepare_video_geometry(move source: BlendVideoInput, color: bool, 
     let prepared: Vec<BlendPreparedMesh> = []
     let bytes_left = BLEND_VIDEO_CACHE_BYTES
     let tessellation_left: Option<u64> = .Some(BLEND_VIDEO_GEOMETRY_WORK)
-    for item in source.meshes {
-        if blend_prepare_video_mesh(source, item, color, data_pass, mut masks, mut beauty, mut bytes_left, mut tessellation_left)? is .Some(mesh) {
+    let bevel_work = BEVEL_WORK_LIMIT
+    for item in source.objects {
+        if item.curve is .Some(curve) {
+            prepared.push(blend_prepare_video_curve(source, item, curve, color, mut masks, mut beauty, mut bytes_left, mut tessellation_left)?)
+            continue
+        }
+        if blend_prepare_video_mesh(source, item, color, data_pass, mut masks, mut beauty, mut bytes_left, mut tessellation_left, mut bevel_work)? is .Some(mesh) {
             prepared.push(move mesh)
         }
     }
@@ -607,10 +698,11 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, fin
     // R_NO_CAMERA_SWITCH leaves Scene.camera in effect even if markers exist.
     let (cameras, cuts) = blend_video_cameras(data, ctx, scene_block.owner, scene,
         width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame)?
-    let meshes = blend_video_meshes(data, ctx, links, options)?
+    let extended_geometry = !finals && options.data_pass == .Off && !options.layout
+    let objects = blend_video_objects(data, ctx, links, options, extended_geometry)?
     let material_output = if options.color || options.data_pass != .Off { blend_color_output(data, dna, r) } else { BlendOutputPolicy.Clay }
     let meters_per_unit = if options.data_pass == .LinearDepth { blend_depth_unit_scale(data, dna, scene)? } else { 1.0 }
-    let input = BlendVideoInput { data: move data, ctx: move ctx, meshes: move meshes, material_output }
+    let input = BlendVideoInput { data: move data, ctx: move ctx, objects: move objects, material_output, allow_folded_quad: extended_geometry }
     let timeline = BlendVideoTimeline { cameras: move cameras, cuts: move cuts, first_frame, meters_per_unit, pixel_aspect: xasp/yasp }
     (move input, move timeline, fps.to_u64(), frames)
 }
@@ -635,10 +727,13 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
     let mode = if options.egl_backend != 0 { "lit-color" } else if options.color { "color" } else { "clay" }
     let width = options.width
     let height = options.height
-    let mesh_count = input.meshes.len()
+    let curves: u64 = 0
+    for item in input.objects { if item.curve.is_some() { curves += 1 } }
+    let mesh_count = input.objects.len()-curves
+    let geometry = if curves == 0 { "$mesh_count static mesh objects" } else { "$mesh_count static mesh objects, $curves static curve objects" }
     let source = PreviewVideoSource.Blend(move timeline)
     publish_preview_video(source, .Some(move input), options, fps, frames)?
-    std.sys.Stdio.eprintln("bloodforge stage: Blender native $mode camera preview ($camera_label; $frames frames at $fps fps; $width x $height; $mesh_count static mesh objects)")
+    std.sys.Stdio.eprintln("bloodforge stage: Blender native $mode camera preview ($camera_label; $frames frames at $fps fps; $width x $height; $geometry)")
     if options.egl_backend == 0 {
         std.sys.Stdio.eprintln("bloodforge stage: fixed cameras or direct camera location and XYZ Euler keys, native raster only; no Blender lighting, shader evaluation, compositing or depth of field")
     }
