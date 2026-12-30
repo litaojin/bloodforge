@@ -291,7 +291,72 @@ class PreviewTests(unittest.TestCase):
         moved = rgb(2, 70)
         self.assertGreater(moved[0], max(moved[1:]) + 50, moved)
         self.assertLess(abs(moved[0] - near[0]), 8, (moved, near))
-        self.assertIn('authored point light (unshadowed)', result.stderr)
+        self.assertIn('authored point light with shadows', result.stderr)
+
+    @unittest.skipUnless(os.environ.get('BLOODFORGE_TEST_EGL') == '1',
+                         'opt in with BLOODFORGE_TEST_EGL=1')
+    def test_project_point_shadow_tracks_caster_and_light_across_cube_faces(self):
+        ffmpeg = shutil.which('ffmpeg')
+        self.assertIsNotNone(ffmpeg, 'FFmpeg is required for the point-shadow oracle')
+        backend = os.environ.get('BLOODFORGE_TEST_POINT_SHADOW_BACKEND', 'egl-software')
+        self.assertIn(backend, ('egl', 'egl-software'))
+        w, h = 192, 128
+        geometry = ('box Wall 6 4 0.1\nmove Wall 0 0 -5\n'
+                    'box Blocker 0.28 0.6 0.12\nmove Blocker 0 0 -4.5\n')
+        blocker_x, light_x = (-.53, .53, .53), (0, 0, -.55)
+
+        def render(label, intensity, range_):
+            lamp = {'type': 'point', 'intensity': intensity, 'color': [1, 0, 0]}
+            if range_ is not None:
+                lamp['range'] = range_
+            scene = self.scene(geometry, {}, fps=3, duration=1,
+                               nodes=[{'name': 'Cam', 'camera': {'yfov_degrees': 60}},
+                                      {'name': 'Wall', 'material': 'Gray'}, {'name': 'Blocker'},
+                                      {'name': 'Sun', 'light': {'type': 'directional', 'intensity': .55}},
+                                      {'name': 'Rig'}, {'name': 'Lamp', 'parent': 'Rig',
+                                       'translation': [0, 0, -4], 'light': lamp}],
+                               materials={'Gray': {'base_color': [.35, .35, .35, 1]}},
+                               tracks=[{'node': node, 'path': 'translation', 'times': [0, 1/3, 2/3],
+                                        'values': [[x, 0, 0] for x in positions]}
+                                       for node, positions in [('Blocker', blocker_x), ('Rig', light_x)]])
+            output = self.base / f'{label}.mp4'
+            result = self.run_preview('video', scene, '--camera', 'Cam', '--lit-color',
+                                      '--backend', backend, '--width', str(w), '--height', str(h),
+                                      '-o', output, path=Path(ffmpeg).parent)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('EGL hardware' if backend == 'egl' else 'EGL software', result.stderr)
+            raw = subprocess.check_output([ffmpeg, '-v', 'error', '-threads', '1', '-i', output,
+                                           '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+            self.assertEqual(len(raw), 3*w*h*3)
+            return raw
+
+        def sample(raw, frame, x):
+            # Independently project x onto the front of the wall at z=-4.95.
+            px = int(w/2 + h/2*x/(4.95 * (3**-0.5)))
+            start = ((frame*h + h//2)*w + px)*3
+            return tuple(raw[start:start+3])
+
+        # Rays to .86 and 1.11 hit the same blocker, but lie on opposite
+        # sides of the cube seam at |x|=.95. Neither sample is camera-occluded.
+        # Between frames 0 and 1 only the blocker moves; between 1 and 2 only
+        # the point's parent moves, shifting the projected shadow right again.
+        samples = [((-1.11, -.86), (.86, 1.11)),
+                   ((.86, 1.11), (-.86, -1.11, 1.66)),
+                   ((1.66,), (.86,))]
+        off = render('point-off', 0, 4)
+        for label, range_ in [('finite', 4), ('unlimited', None)]:
+            with self.subTest(range=range_):
+                on = render(label, 8, range_)
+                for frame, (_, visible) in enumerate(samples):
+                    for x in visible:
+                        bright, reference = sample(on, frame, x), sample(off, frame, x)
+                        self.assertGreater(bright[0], reference[0] + 35, (frame, x, bright, reference))
+                for frame, (occluded, _) in enumerate(samples):
+                    for x in occluded:
+                        shadow, reference = sample(on, frame, x), sample(off, frame, x)
+                        self.assertLessEqual(max(abs(a-b) for a, b in zip(shadow, reference)), 8,
+                                             f'frame {frame} x={x}: point shadow should preserve ambient + sun; '
+                                             f'got {shadow}, point-off control {reference}')
 
     def test_layout_changes_only_safe_frame_pixels_in_animated_room(self):
         ffmpeg = shutil.which('ffmpeg')

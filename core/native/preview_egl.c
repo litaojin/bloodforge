@@ -47,6 +47,7 @@ typedef void (*Proc)(void);
     X(void, GetProgramInfoLog, (uint, int, int *, char *)) \
     X(void, UseProgram, (uint)) \
     X(int, GetUniformLocation, (uint, const char *)) \
+    X(void, Uniform1f, (int, float)) \
     X(void, Uniform1i, (int, int)) \
     X(void, Uniform3fv, (int, int, const float *)) \
     X(void, Uniform4fv, (int, int, const float *)) \
@@ -73,6 +74,8 @@ typedef void (*Proc)(void);
     X(void, Enable, (uint)) \
     X(void, Viewport, (int, int, int, int)) \
     X(void, ClearColor, (float, float, float, float)) \
+    X(void, ClearDepth, (double)) \
+    X(void, DepthFunc, (uint)) \
     X(void, Clear, (uint)) \
     X(void, DrawArrays, (uint, int, int)) \
     X(void, DrawElements, (uint, int, uint, const void *)) \
@@ -95,10 +98,13 @@ enum {
     GL_LINEAR=0x2601, GL_RGB=0x1907, GL_SRGB8=0x8c41, GL_DEPTH_TEST=0x0b71,
     GL_COLOR_BUFFER_BIT=0x4000, GL_DEPTH_BUFFER_BIT=0x0100, GL_TRIANGLES=4,
     GL_TEXTURE0=0x84c0, GL_TEXTURE1=0x84c1, GL_TEXTURE_WRAP_S=0x2802, GL_TEXTURE_WRAP_T=0x2803,
+    GL_TEXTURE2=0x84c2, GL_TEXTURE_WRAP_R=0x8072, GL_TEXTURE_COMPARE_FUNC=0x884d,
     GL_CLAMP_TO_EDGE=0x812f, GL_TEXTURE_COMPARE_MODE=0x884c, GL_COMPARE_REF_TO_TEXTURE=0x884e,
+    GL_TEXTURE_CUBE_MAP=0x8513, GL_TEXTURE_CUBE_MAP_POSITIVE_X=0x8515, GL_NEAREST=0x2600,
+    GL_DEPTH_COMPONENT32F=0x8cac, GL_LESS=0x0201, GL_GREATER=0x0204, GL_GEQUAL=0x0206,
     GL_DEPTH_COMPONENT24=0x81a6, GL_DEPTH_COMPONENT=0x1902, GL_UNSIGNED_INT=0x1405,
     GL_FRAMEBUFFER=0x8d40, GL_FRAMEBUFFER_COMPLETE=0x8cd5, GL_DEPTH_ATTACHMENT=0x8d00,
-    SHADOW_SIDE=2048,
+    SHADOW_SIDE=2048, POINT_SHADOW_SIDE=512, POINT_SHADOW_FACES=6,
     // 240 MiB static VBO and at most one run per triangle.
     MAX_VERTICES=10*1024*1024-1, MAX_MODELS=4096
 };
@@ -117,6 +123,8 @@ typedef struct {
     float radiance[3];
     int has_point, point_position, point_power;
     float point[4], point_radiance[3];
+    int point_shadow_dirty, point_near, point_depth_matrix, point_depth_model, point_depth_origin;
+    uint point_depth_program, point_map, point_fbo;
     uint shadow_fbo, model_count, model_capacity;
     Model *models;
     int shadow_dirty;
@@ -156,7 +164,9 @@ static const char lit_body[] =
     " if(textured && INSTANCED) base*=linearize(rgb);\n"
     " vec3 lit=base*(0.39+0.61*cosine*visibility);\n"
     " if(AUTHORED_LIGHT) lit=min(base*(0.39+lightPower*(cosine*visibility)),vec3(1.0));\n";
-static const char point_header[] = "uniform vec4 pointAndRange; uniform vec3 pointPower;\n";
+static const char point_header[] =
+    "uniform vec4 pointAndRange; uniform vec3 pointPower;\n"
+    "uniform samplerCubeShadow pointShadow; uniform float pointNear;\n";
 static const char point_body[] =
     " {\n"
     "  if(!AUTHORED_LIGHT) lit=base*0.39;\n"
@@ -167,7 +177,14 @@ static const char point_body[] =
     "   float cutoff=1.0-r2*r2;\n"
     "   float cosine=abs(dot(n,delta))/max(d,0.0001);\n"
     "   float weight=cosine*cutoff*cutoff/max(distance2,0.01);\n"
-    "   lit=min(lit+base*pointPower*weight,vec3(1.0));\n"
+    "   vec3 axes=abs(delta); float faceDistance=max(max(axes.x,axes.y),axes.z);\n"
+    "   float visibility=1.0;\n"
+    "   if(faceDistance>pointNear){\n"
+    "    float bias=0.003+0.02*(1.0-cosine);\n"
+    "    float reference=pointNear/max(faceDistance*(1.0-bias),pointNear);\n"
+    "    visibility=texture(pointShadow,vec4(-delta,reference));\n"
+    "   }\n"
+    "   lit=min(lit+base*pointPower*(weight*visibility),vec3(1.0));\n"
     "  }\n"
     " }\n";
 static const char lit_output[] =
@@ -176,6 +193,14 @@ static const char depth_vs[] =
     "layout(location=0) in vec3 position; uniform mat4 camera, model;\n"
     "void main(){ vec4 p=vec4(position,1.0); if(INSTANCED) p=model*p; gl_Position=camera*p; }\n";
 static const char depth_fs[] = "void main(){}\n";
+static const char point_depth_vs[] =
+    "layout(location=0) in vec3 position; uniform mat4 camera, model; uniform vec4 originNear;\n"
+    "void main(){ vec4 p=vec4(position,1.0); if(INSTANCED) p=model*p;\n"
+    " gl_Position=camera*vec4(p.xyz-originNear.xyz,1.0); }\n";
+// Reciprocal face depth, independent of the far plane. Float reversed depth
+// preserves relative precision even for large or omitted point ranges.
+static const char point_depth_fs[] =
+    "uniform vec4 originNear; void main(){ gl_FragDepth=originNear.w*gl_FragCoord.w; }\n";
 
 static int has_shadow(const Egl *e) { return e->authored_light || !e->has_point; }
 
@@ -237,6 +262,13 @@ static int setup_shader(Egl *e) {
         e->depth_matrix=e->glGetUniformLocation(e->depth_program,"camera");
         e->depth_model=e->glGetUniformLocation(e->depth_program,"model");
     }
+    if (e->has_point) {
+        e->point_depth_program=program(e,point_depth_vs,point_depth_fs);
+        if (!e->point_depth_program) return 0;
+        e->point_depth_matrix=e->glGetUniformLocation(e->point_depth_program,"camera");
+        e->point_depth_model=e->glGetUniformLocation(e->point_depth_program,"model");
+        e->point_depth_origin=e->glGetUniformLocation(e->point_depth_program,"originNear");
+    }
     e->glUseProgram(e->lit_program);
     e->matrix=e->glGetUniformLocation(e->lit_program,"camera");
     e->textured=e->glGetUniformLocation(e->lit_program,"textured");
@@ -247,6 +279,13 @@ static int setup_shader(Egl *e) {
     e->lit_model=e->glGetUniformLocation(e->lit_program,"model");
     e->glUniform1i(e->glGetUniformLocation(e->lit_program,"albedo"),0);
     e->glUniform1i(e->glGetUniformLocation(e->lit_program,"shadow"),1);
+    if (e->has_point) {
+        e->point_near=e->glGetUniformLocation(e->lit_program,"pointNear");
+        int sampler=e->glGetUniformLocation(e->lit_program,"pointShadow");
+        if (sampler<0 || e->point_near<0 || e->point_depth_matrix<0 || e->point_depth_origin<0 ||
+            (e->model_count && e->point_depth_model<0)) return 0;
+        e->glUniform1i(sampler,2);
+    }
     return e->matrix>=0 && e->textured>=0 &&
            (!has_shadow(e) || (e->light_matrix>=0 && e->depth_matrix>=0 && (!e->model_count || e->depth_model>=0))) &&
            (!e->authored_light || e->light_power>=0) &&
@@ -393,6 +432,7 @@ uint32_t bf_egl_model(uint64_t id,uint32_t index,const double *rows,size_t n) {
     if (memcmp(e->models[index].matrix,matrix,sizeof matrix)) {
         memcpy(e->models[index].matrix,matrix,sizeof matrix);
         e->shadow_dirty=1;
+        if (e->has_point) e->point_shadow_dirty=1;
     }
     return 1;
 }
@@ -475,12 +515,16 @@ uint32_t bf_egl_point(uint64_t id,const double *values,size_t n) {
         if (!isfinite(values[i]) || fabs(values[i])>1e13 ||
             !(values[3+i]>=0 && isfinite(values[3+i]))) return 0;
     }
+    // Zero denotes an omitted range. Keep a positive range positive in GLSL.
+    const float point[4]={(float)values[0],(float)values[1],(float)values[2],
+                         range==0 ? 0 : (float)fmin(fmax(range,FLT_MIN),FLT_MAX)};
+    if (!e->has_point || memcmp(e->point,point,sizeof point)) {
+        memcpy(e->point,point,sizeof point);
+        e->point_shadow_dirty=1;
+    }
     for (int i=0;i<3;++i) {
-        e->point[i]=(float)values[i];
         e->point_radiance[i]=(float)fmin(values[3+i],FLT_MAX/128);
     }
-    // Zero denotes an omitted range. Keep a positive range positive in GLSL.
-    e->point[3]=range==0 ? 0 : (float)fmin(fmax(range,FLT_MIN),FLT_MAX);
     e->has_point=1;
     return 1;
 }
@@ -553,6 +597,39 @@ static int setup_shadow(Egl *e) {
     return e->glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
 }
 
+static void attach_point_face(Egl *e,int face) {
+    e->glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_CUBE_MAP_POSITIVE_X+face,e->point_map,0);
+}
+
+static int setup_point_shadow(Egl *e) {
+    // At most one 6 MiB cubemap per project context; freed with that context.
+    e->glGenTextures(1,&e->point_map);
+    e->glGenFramebuffers(1,&e->point_fbo);
+    if (!e->point_map || !e->point_fbo) return 0;
+    e->glActiveTexture(GL_TEXTURE2);
+    e->glBindTexture(GL_TEXTURE_CUBE_MAP,e->point_map);
+    const uint target=GL_TEXTURE_CUBE_MAP;
+    e->glTexParameteri(target,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    e->glTexParameteri(target,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    e->glTexParameteri(target,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    e->glTexParameteri(target,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    e->glTexParameteri(target,GL_TEXTURE_WRAP_R,GL_CLAMP_TO_EDGE);
+    e->glTexParameteri(target,GL_TEXTURE_COMPARE_MODE,GL_COMPARE_REF_TO_TEXTURE);
+    e->glTexParameteri(target,GL_TEXTURE_COMPARE_FUNC,GL_GEQUAL);
+    // Define the complete cube before testing framebuffer attachments. Some
+    // drivers reject even a defined face while the other faces are missing.
+    for (int face=0;face<POINT_SHADOW_FACES;++face)
+        e->glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X+face,0,GL_DEPTH_COMPONENT32F,
+                        POINT_SHADOW_SIDE,POINT_SHADOW_SIDE,0,GL_DEPTH_COMPONENT,GL_FLOAT,NULL);
+    e->glBindFramebuffer(GL_FRAMEBUFFER,e->point_fbo);
+    e->glDrawBuffer(0); e->glReadBuffer(0);
+    for (int face=0;face<POINT_SHADOW_FACES;++face) {
+        attach_point_face(e,face);
+        if (e->glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE) return 0;
+    }
+    return !e->glGetError();
+}
+
 static uint vertex_hash(const Vertex *v) {
     uint64_t word[3];
     memcpy(word,v,sizeof word);
@@ -616,21 +693,25 @@ static void draw_triangles(const Egl *e,uint first,uint count) {
     else e->glDrawArrays(GL_TRIANGLES,(int)first,(int)count);
 }
 
+static void draw_depth_geometry(const Egl *e,int model_uniform) {
+    if (!e->model_count) draw_triangles(e,0,e->count);
+    else {
+        for (uint i=0;i<e->nruns;++i) {
+            const Run *r=&e->runs[i];
+            if (!i || r->model!=e->runs[i-1].model)
+                e->glUniformMatrix4fv(model_uniform,1,0,e->models[r->model-1].matrix);
+            e->glDrawArrays(GL_TRIANGLES,(int)r->first,(int)r->count);
+        }
+    }
+}
+
 static void draw_shadow(Egl *e,const float p[16]) {
     e->glBindFramebuffer(GL_FRAMEBUFFER,e->shadow_fbo);
     e->glViewport(0,0,SHADOW_SIDE,SHADOW_SIDE);
     e->glUseProgram(e->depth_program);
     e->glUniformMatrix4fv(e->depth_matrix,1,0,p);
     e->glClear(GL_DEPTH_BUFFER_BIT);
-    if (!e->model_count) draw_triangles(e,0,e->count);
-    else {
-        for (uint i=0;i<e->nruns;++i) {
-            const Run *r=&e->runs[i];
-            if (!i || r->model!=e->runs[i-1].model)
-                e->glUniformMatrix4fv(e->depth_model,1,0,e->models[r->model-1].matrix);
-            e->glDrawArrays(GL_TRIANGLES,(int)r->first,(int)r->count);
-        }
-    }
+    draw_depth_geometry(e,e->depth_model);
     e->glBindFramebuffer(GL_FRAMEBUFFER,0);
     e->glViewport(0,0,e->w,e->h);
     e->glActiveTexture(GL_TEXTURE0);
@@ -639,12 +720,56 @@ static void draw_shadow(Egl *e,const float p[16]) {
     if (e->authored_light) e->glUniform3fv(e->light_power,1,e->radiance);
 }
 
+static void draw_point_shadow(Egl *e) {
+    // Right, up and forward axes in OpenGL cube sampling order. A 90 degree
+    // projection needs no xy scaling.
+    static const int axes[POINT_SHADOW_FACES][3][3]={
+        {{0,0,-1},{0,-1,0},{1,0,0}}, {{0,0,1},{0,-1,0},{-1,0,0}},
+        {{1,0,0},{0,0,1},{0,1,0}}, {{1,0,0},{0,0,-1},{0,-1,0}},
+        {{1,0,0},{0,-1,0},{0,0,1}}, {{-1,0,0},{0,-1,0},{0,0,-1}}
+    };
+    const double range=e->point[3];
+    const double near=range>0 ? fmax(1e-6,fmin(1e-3,range*.01)) : 1e-3;
+    // Infinite far plane when omitted; a finite range bounds caster clipping.
+    const double extra=range>near ? 2*near/(range-near) : 0;
+    const float origin[4]={e->point[0],e->point[1],e->point[2],(float)near};
+    e->glBindFramebuffer(GL_FRAMEBUFFER,e->point_fbo);
+    e->glViewport(0,0,POINT_SHADOW_SIDE,POINT_SHADOW_SIDE);
+    e->glUseProgram(e->point_depth_program);
+    e->glUniform4fv(e->point_depth_origin,1,origin);
+    e->glClearDepth(0);
+    e->glDepthFunc(GL_GREATER);
+    for (int face=0;face<POINT_SHADOW_FACES;++face) {
+        attach_point_face(e,face);
+        e->glClear(GL_DEPTH_BUFFER_BIT);
+        if (range>0 && range<=near) continue;
+        float p[16]={0};
+        for (int k=0;k<3;++k) {
+            p[4*k]=(float)axes[face][0][k];
+            p[4*k+1]=(float)axes[face][1][k];
+            p[4*k+2]=(float)((1+extra)*axes[face][2][k]);
+            p[4*k+3]=(float)axes[face][2][k];
+        }
+        p[14]=(float)(-near*(2+extra));
+        e->glUniformMatrix4fv(e->point_depth_matrix,1,0,p);
+        draw_depth_geometry(e,e->point_depth_model);
+    }
+    e->glDepthFunc(GL_LESS);
+    e->glClearDepth(1);
+    e->glBindFramebuffer(GL_FRAMEBUFFER,0);
+    e->glViewport(0,0,e->w,e->h);
+    e->glActiveTexture(GL_TEXTURE0);
+    e->glUseProgram(e->lit_program);
+    e->glUniform1f(e->point_near,origin[3]);
+    e->point_shadow_dirty=0;
+}
+
 uint32_t bf_egl_upload(uint64_t id) {
     Egl *e=(Egl *)(uintptr_t)id;
     if (e->uploaded || !setup_shader(e)) return 0;
     if (e->has_point) {
-        fputs(e->authored_light ? "bloodforge stage: lit preview uses one authored directional light and one authored point light (unshadowed); no transparency shading\n"
-                               : "bloodforge stage: lit preview uses one authored point light (unshadowed); no transparency shading\n",stderr);
+        fputs(e->authored_light ? "bloodforge stage: lit preview uses one authored directional light and one authored point light with shadows; no transparency shading\n"
+                               : "bloodforge stage: lit preview uses one authored point light with shadows; no transparency shading\n",stderr);
     } else {
         fputs(e->authored_light ? "bloodforge stage: lit preview uses one authored directional light; no transparency shading\n"
                                : "bloodforge stage: lit preview uses a fixed world-space light; no authored lighting or transparency shading\n",stderr);
@@ -677,6 +802,10 @@ uint32_t bf_egl_upload(uint64_t id) {
         draw_shadow(e,light);
     }
     e->shadow_dirty=0;
+    if (e->has_point) {
+        if (!setup_point_shadow(e)) return 0;
+        draw_point_shadow(e);
+    }
     // Complete preparation before starting the encoder or measuring frame zero.
     e->glFinish();
     e->uploaded=!e->glGetError();
@@ -705,6 +834,7 @@ uint32_t bf_egl_render(uint64_t id,const double *camera,size_t n,byte *rgb,size_
         e->shadow_dirty=0;
     }
     if (e->has_point) {
+        if (e->point_shadow_dirty) draw_point_shadow(e);
         e->glUniform4fv(e->point_position,1,e->point);
         e->glUniform3fv(e->point_power,1,e->point_radiance);
     }
