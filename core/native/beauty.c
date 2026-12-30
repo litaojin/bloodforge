@@ -522,12 +522,18 @@ static uint8_t channel(float x) {
     x=fmaxf(0,x);
     return srgb_channel(x/(1+x));
 }
+static uint32_t preview_pack_rgb(V base) {
+    return ((uint32_t)srgb_channel(base.x)<<16) | ((uint32_t)srgb_channel(base.y)<<8) | srgb_channel(base.z);
+}
+uint32_t bf_preview_linear_rgb(const double *base,size_t n) {
+    return n==3?preview_pack_rgb(v((float)base[0],(float)base[1],(float)base[2])):0;
+}
 uint32_t bf_preview_base_rgb(uint64_t id,uint32_t material,double u,double y) {
     const Scene *s=(const Scene *)(uintptr_t)id;
     const Mat *m=&s->mat[material-1];
     // The supported direct graph replaces Base Color; it does not tint the image.
     V base=m->tex?sample_uv(s,&s->tex[m->tex-1],(float)(u-floor(u)),(float)(y-floor(y))):m->base;
-    return ((uint32_t)srgb_channel(base.x)<<16) | ((uint32_t)srgb_channel(base.y)<<8) | srgb_channel(base.z);
+    return preview_pack_rgb(base);
 }
 uint32_t bf_preview_texture_view(uint64_t id, uint32_t material, const uint8_t **rgb, int *w, int *h) {
     const Scene *s = (const Scene *)(uintptr_t)id;

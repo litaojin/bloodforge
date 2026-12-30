@@ -43,11 +43,13 @@ priv struct BeautyMaterial {
     plain: u32 = 0
     textured: u32 = 0
     omit: bool = false
+    base_linear: [f64; 3] = [0.8, 0.8, 0.8]
 }
 
 priv struct BlendBeauty {
     handle: u64 = 0
     material_output: BlendOutputPolicy = .Cycles
+    material_textures: bool = true
     materials: Map<u64, BeautyMaterial> = Map.new()
     images: Map<u64, u32> = Map.new()
     bound_images: Set<u32> = Set.new()

@@ -1,0 +1,278 @@
+{
+  "camera": "Saved Camera",
+  "camera_matrix": [
+    [
+      0.998001,
+      0.059338,
+      -0.021752,
+      0.16
+    ],
+    [
+      -0.059952,
+      0.997787,
+      -0.028743,
+      -0.12
+    ],
+    [
+      0.019999,
+      0.02999,
+      0.99935,
+      6.9
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "clip": [
+    0.5,
+    12.0
+  ],
+  "frame": 23,
+  "height": 96,
+  "layer": "Saved Plates",
+  "objects": [
+    {
+      "faces": [
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "indices": [
+        0
+      ],
+      "local": [
+        [
+          -2.15,
+          -1.25,
+          0.0
+        ],
+        [
+          2.0,
+          -1.25,
+          0.0
+        ],
+        [
+          2.0,
+          1.25,
+          0.0
+        ],
+        [
+          -2.15,
+          1.25,
+          0.0
+        ]
+      ],
+      "matrix": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "name": "Rear plate",
+      "slots": [
+        {
+          "base": [
+            0.035,
+            0.12,
+            0.82
+          ],
+          "link": "DATA",
+          "name": "Ceramic blue",
+          "surface": "BSDF_PRINCIPLED"
+        }
+      ]
+    },
+    {
+      "faces": [
+        [
+          0,
+          1,
+          5,
+          4
+        ],
+        [
+          1,
+          2,
+          6,
+          5
+        ],
+        [
+          2,
+          3,
+          7,
+          6
+        ]
+      ],
+      "indices": [
+        0,
+        1,
+        2
+      ],
+      "local": [
+        [
+          -1.55,
+          -0.8,
+          0.0
+        ],
+        [
+          -0.48,
+          -0.8,
+          0.0
+        ],
+        [
+          0.55,
+          -0.8,
+          0.0
+        ],
+        [
+          1.55,
+          -0.8,
+          0.0
+        ],
+        [
+          -1.55,
+          0.8,
+          0.0
+        ],
+        [
+          -0.48,
+          0.8,
+          0.0
+        ],
+        [
+          0.55,
+          0.8,
+          0.0
+        ],
+        [
+          1.55,
+          0.8,
+          0.0
+        ]
+      ],
+      "matrix": [
+        [
+          0.994558,
+          -0.126142,
+          -0.264627,
+          0.265113
+        ],
+        [
+          0.1096,
+          0.874628,
+          -0.153587,
+          -0.014062
+        ],
+        [
+          0.279474,
+          0.1059,
+          0.953268,
+          0.950827
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "name": "Tri-color plate",
+      "slots": [
+        {
+          "base": [
+            0.64,
+            0.021,
+            0.05
+          ],
+          "link": "DATA",
+          "name": "Ceramic red",
+          "surface": "BSDF_PRINCIPLED"
+        },
+        {
+          "base": [
+            0.025,
+            0.52,
+            0.08
+          ],
+          "link": "OBJECT",
+          "name": "Ceramic green override",
+          "surface": "BSDF_PRINCIPLED"
+        },
+        {
+          "base": [
+            0.75,
+            0.38,
+            0.018
+          ],
+          "link": "DATA",
+          "name": "Unsupported enamel emission",
+          "surface": "EMISSION"
+        }
+      ]
+    }
+  ],
+  "overlaps": 2754,
+  "palette": [
+    [
+      28,
+      31,
+      38
+    ],
+    [
+      53,
+      97,
+      234
+    ],
+    [
+      209,
+      40,
+      63
+    ],
+    [
+      44,
+      191,
+      80
+    ],
+    [
+      225,
+      166,
+      36
+    ]
+  ],
+  "scene": "Color Plates",
+  "slopes": [
+    -0.399512,
+    0.478537,
+    -0.321286,
+    0.277384
+  ],
+  "subframe": 0.25,
+  "width": 128,
+  "winners": "eJzt2FsOgzAMRFHy2P+aK4HUCpIIB9tjKHM3cCwy/emyMMYYY+xvSimBuSa05+lLvMavFertqmswrqUnfB8b7tc2lN+hJw7Q2WWIu/tlLcYv3/B+2Yf0SyeU37MtHkBA55xHuruft0L8/Avt50NjXzvAc/v6B5j3u7brA0T7y9P9Ow/g7f4TfgD38vEDoH8rf3iA1wCl/viAaF/3APQ9Bxjtnx8g9p0+AH3PAZzybgMU/wVq8AAHeQvol72M99sRKfypAfRkjD+WvfwslN18GezhT8laPyllG/8yrPdNersvPSDKtfMnQQNfJ17xLUWR7weOfJjIGGOMMRbUB+UWLGo="
+}

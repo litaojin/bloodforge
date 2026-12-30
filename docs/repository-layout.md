@@ -80,11 +80,14 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/glb_read.md`](../core/glb_read.md) | Supported native GLB inspection subset and known limits. |
 | [`core/glb_write.blood`](../core/glb_write.blood) | Native project-to-GLB export, geometry, hierarchy and animation. |
 | [`core/glb_write_materials.blood`](../core/glb_write_materials.blood) | Material, texture, camera and light export helpers. |
-| [`core/blend_container.blood`](../core/blend_container.blood) | Reads and validates raw or Zstandard-compressed Blender 4.5 LTS (inspect only) and 5.2 containers and block headers. |
+| [`core/blend_container.blood`](../core/blend_container.blood) | Reads and validates raw or Zstandard-compressed Blender 4.5 LTS and 5.2 containers and block headers. |
 | [`core/blend_dna.blood`](../core/blend_dna.blood) | Parses SDNA schemas and reads typed datablock fields. |
 | [`core/blend_inspect.blood`](../core/blend_inspect.blood) | Resolves saved scenes, view layers and object inventories for native inspection. |
-| [`core/blend_preview.blood`](../core/blend_preview.blood) | Resolves saved transforms and perspective cameras and renders Blender clay snapshots. |
+| [`core/blend_preview.blood`](../core/blend_preview.blood) | Resolves saved scene, view layer, transforms and perspective cameras for Blender snapshots. |
 | [`core/blend_preview_mesh.blood`](../core/blend_preview_mesh.blood) | Decodes saved mesh attributes and triangulates polygons. |
+| [`core/blend_static_color.blood`](../core/blend_static_color.blood) | Adapts saved geometry and per-face materials to the shared static Color model. |
+| [`core/static_color.blood`](../core/static_color.blood) | Rasterizes normalized saved topology, transforms, camera and colors without consulting Blender metadata. |
+| [`core/blend_static_color_tests.blood`](../core/blend_static_color_tests.blood) | Checks normalized slot, topology and transform values across Blender versions. |
 | [`core/blend_preview_materials.blood`](../core/blend_preview_materials.blood) | Identifies saved volume and glass surfaces to omit from clay rendering. |
 | [`core/blend_beauty.blood`](../core/blend_beauty.blood) | Native beauty CLI and Blender scene assembly. |
 | [`core/blend_camera_animation.blood`](../core/blend_camera_animation.blood) | Reads and samples supported Blender camera keys, including saved Bézier handles. |
@@ -112,6 +115,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_preview.py`](../core/tests/test_preview.py) | Native preview tests for clipping, occlusion, encoding and failure handling. |
 | [`core/tests/test_blend_inspect.py`](../core/tests/test_blend_inspect.py) | Verifies native Blender inventory, compressed/raw parity, and invalid-input handling. |
 | [`core/tests/test_blend_color.py`](../core/tests/test_blend_color.py) | Checks saved-frame base colors, packed textures, clipping, and occlusion. |
+| [`core/tests/test_static_color.py`](../core/tests/test_static_color.py) | Compares cross-version saved material regions with an independent projected ray oracle. |
 | [`core/tests/test_blend_preview.py`](../core/tests/test_blend_preview.py) | Tests saved-frame Blender clay snapshots, camera options, and geometry handling. |
 | [`core/tests/test_blend_beauty.py`](../core/tests/test_blend_beauty.py) | Tests native beauty rendering, authored lights, textures and indirect light. |
 | [`core/tests/test_blend_beauty_targets.py`](../core/tests/test_blend_beauty_targets.py) | Checks Cycles output selection for materials and World. |
@@ -122,6 +126,8 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | Regenerates the shader target fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | Regenerates the World graph fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | Regenerates the packed-texture color fixtures offline. |
+| [`author_static_color.py`](../core/tests/fixtures/author_static_color.py), [`static-color-oracle.json`](../core/tests/fixtures/static-color-oracle.json) | Authors, audits and reopens the equivalent Color fixtures and records independent saved scene and material-region values. |
+| [`static-color-45.blend`](../core/tests/fixtures/static-color-45.blend), [`static-color-45-zstd.blend`](../core/tests/fixtures/static-color-45-zstd.blend), [`static-color-52.blend`](../core/tests/fixtures/static-color-52.blend) | Synthetic Blender 4.5 raw/Zstandard and 5.2 raw Color fixtures with mesh and object material slots. |
 | [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py) | Generates the original camera-video fixtures and reference data with Blender. |
 | [`core/tests/fixtures/author_camera_cuts.py`](../core/tests/fixtures/author_camera_cuts.py) | Generates the camera-cut fixtures and evaluated reference data with Blender. |
 | [`core/tests/fixtures/author_camera_bezier.py`](../core/tests/fixtures/author_camera_bezier.py) | Generates the Bézier camera fixture and evaluated reference data with Blender. |

@@ -123,10 +123,9 @@ class Blender45InspectTests(unittest.TestCase):
         struct.pack_into('<Q', raw, at + 8, 1)
         self.rejected(bytes(raw), 'unresolved Blender ViewLayer in its owning block')
 
-    def test_render_commands_still_refuse_blender45_without_output(self):
+    def test_unmigrated_render_commands_refuse_blender45_without_output(self):
         raw = RAW.read_bytes()
         for command, args in (
-            ('snapshot', ('--color', '-o', 'color.png')),
             ('beauty', ('-o', 'beauty.png')),
             ('video', ('--clay', '-o', 'video.mp4')),
             ('finals', ('-o', 'finals')),

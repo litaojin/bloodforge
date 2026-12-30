@@ -137,7 +137,7 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
             if blend_integer(data, ctx.dna, m, "use_nodes")? != 0 {
                 let .Some(btree) = blend_owned(ctx, b, blend_pointer(data, ctx.dna, m, "nodetree")?) else {
                     scene.fallback_shaders += 1
-                    return BeautyMaterial { plain: beauty_register(scene, base, emission, rough, metal, 0)? }
+                    return BeautyMaterial { plain: beauty_register(scene, base, emission, rough, metal, 0)?, base_linear: base }
                 }
                 let tree = blend_record(ctx.dna, btree, "bNodeTree")?
                 let output = blend_graph_output(data, ctx, b, tree, "ShaderNodeOutputMaterial", scene.material_output)?
@@ -156,7 +156,7 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                         let power = beauty_scalar(data, ctx, graph, ports, "Emission Strength", 0.0)?
                         for i in 0..3 { emission[i] = tint[i]*power }
                         if blend_graph_edge(data, ctx, graph, node.address, "Base Color")?.is_some() {
-                            tex = beauty_texture(data, ctx, graph, node, mut scene)?
+                            if scene.material_textures { tex = beauty_texture(data, ctx, graph, node, mut scene)? }
                             if tex == 0 { scene.fallback_colors += 1 }
                         }
                         let partial = volume || blend_graph_edge(data, ctx, graph, output, "Displacement")?.is_some() ||
@@ -184,5 +184,5 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
     let plain = beauty_register(scene, base, emission, rough, metal, 0)?
     let textured = if tex != 0 { beauty_register(scene, base, emission, rough, metal, tex)? } else { 0 }
     if textured != 0 { scene.material_images.insert(textured, tex) }
-    BeautyMaterial { plain, textured }
+    BeautyMaterial { plain, textured, base_linear: base }
 }
