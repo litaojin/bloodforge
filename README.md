@@ -49,6 +49,8 @@ bloodforge stage beauty /path/to/scene.blend --width 800 --spp 24 -o native.png
 
 Use the installed binary (or `bin/bloodforge` after `make`). Stills use the saved active camera and aspect ratio by default. See the [Stage guide](stage/README.md) for preview modes and supported inputs.
 
+Source builds also export [aligned linear depth](stage/README.md#aligned-linear-depth-source-build), [camera-space normals](stage/README.md#aligned-camera-space-normals-source-build), and [object IDs](stage/README.md#aligned-object-ids-source-build) from supported `.blend` video timelines without FFmpeg. These passes [see through supported static, directly connected Glass BSDF faces](stage/README.md#data-pass-surface-policy) and otherwise retain the saved base geometry.
+
 ## Compatibility and limits
 
 - **Native `.blend` support is read-only.** Stage reads supported saved meshes, lights, perspective cameras, and basic materials. In static scenes, native clay/color video cuts on camera-bound timeline marker frames and supports direct whole-frame location and XYZ Euler keys with Constant, Linear, or Bézier interpolation. It does not evaluate general Blender animation, modifiers, constraints, or arbitrary shader graphs. Inspection reports unsupported features and approximations; renders are not guaranteed to match Cycles.

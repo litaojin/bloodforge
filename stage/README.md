@@ -42,12 +42,79 @@ bloodforge stage video /path/to/animated.blend --lit-color --backend egl --width
 - **Snapshot** renders saved base meshes at the saved frame. Select `--clay` for geometry and framing, or `--color` for opaque unlit base colors and supported packed sRGB PNG/JPEG textures. Color prefers the saved Eevee or Cycles material output over `All`; for other engines it checks `All` only.
 - **Beauty** path-traces a saved `.blend` frame in-process on the CPU. It supports basic Principled materials, packed base-color textures, and saved point, sun, and area lights. It reports approximations, not Cycles parity. `--spp`, `--depth`, `--threads`, and `--exposure` control still rendering. There is no `--look`, `--denoise`, or beauty video.
 - **Stills** use the saved active perspective camera and dimensions by default. `--camera NAME` selects a different saved perspective camera. If only `--width` or `--height` is set, the other dimension follows the saved aspect ratio. They do not evaluate modifiers, arbitrary shaders, constraints, or general animation.
-- **Video** requires `--clay`, `--color`, `--layout`, or `--lit-color` with an explicit backend. All modes use saved camera-bound timeline markers for hard cuts. The earliest eligible marker supplies the opening shot; if none is eligible or camera switching is disabled, the saved active camera is used. Do not pass `--camera`. In an otherwise static scene, local, unparented, unconstrained perspective cameras may be fixed or use direct whole-frame location and XYZ Euler keys with Constant, Linear, or Bézier interpolation. The default range is the full saved timeline at the saved integer FPS. `--time` (frame-aligned) and `--end` (exclusive) are seconds relative to the saved start; dimensions must be even. See [native renderer limits](../docs/native-migration.md#native-blender-camera-video--原生-blender-摄影机视频) for details.
+- **Video** requires `--clay`, `--color`, `--layout`, `--lit-color` with an explicit backend, `--linear-depth`, `--camera-normals`, or `--object-ids` (see below). All modes use saved camera-bound timeline markers for hard cuts. The earliest eligible marker supplies the opening shot; if none is eligible or camera switching is disabled, the saved active camera is used. Do not pass `--camera`. In an otherwise static scene, local, unparented, unconstrained perspective cameras may be fixed or use direct whole-frame location and XYZ Euler keys with Constant, Linear, or Bézier interpolation. The default range is the full saved timeline at the saved integer FPS. `--time` (frame-aligned) and `--end` (exclusive) are seconds relative to the saved start; dimensions must be even. See [native renderer limits](../docs/native-migration.md#native-blender-camera-video--原生-blender-摄影机视频) for details.
 - **Experimental lit-color video** on Linux reuses the supported `.blend` geometry, opaque base colors and packed textures with a fixed directional light and a static world-space shadow map. It does not evaluate saved lights, transparent shading, PBR, or arbitrary Blender shaders. The hardware `egl` backend requires an accessible DRM render node and a working EGL OpenGL 3.3 core pbuffer; `egl-software` explicitly selects a Mesa EGL software device for correctness checks. There is no automatic fallback in either direction. The renderer, API versions and render node (if any) are printed to stderr. `--timings` separates EGL initialization, static upload/shadow preparation, per-frame draw/readback, and encoder stages. CPU modes do not load EGL. Lit previews are video-only.
 
 Strict hardware EGL passed the [fixed Autumn performance benchmark](../PLAN.md#m1c--pass-the-autumn-gate--完成秋林验收) on NVIDIA GB10 and RTX 4090: 1280×720 at 24 fps, all 120 frames independently decoded on each host. This used a derived scene with baked geometry and an authored camera move; it does not establish video compatibility with the unmodified `.blend`, support on other hardware, or a ranking of the two GPUs.
 
 For CPU `.blend` video (`--clay`, `--color`, or `--layout`), `--cpu-frame-workers 2` allows up to two in-flight frames; the default is `1`. The default job budget cannot reserve two full per-frame raster budgets, so pairing is useful with `--extended-work` on trusted local clips. The worker option itself does not change any work limit or render setting. A final unpaired frame or a frame without enough remaining budget to reserve a pair runs serially. Frames are encoded in timeline order. With `--timings`, `raster_pair` measures both frames together at the first frame's index; `raster` measures one serial frame. These stages exclude the `--layout` overlay. The worker option does not apply to EGL.
+
+## Aligned linear depth (source build)
+
+```sh
+mkdir -p out
+bin/bloodforge stage video core/tests/fixtures/camera-cuts-three-shot.blend \
+  --linear-depth --time .5 --end 2.25 -o out/cuts.bdepth
+bin/bloodforge stage video core/tests/fixtures/camera-cuts-three-shot.blend \
+  --clay --time .5 --end 2.25 -o out/cuts-clay.mp4
+```
+
+`--linear-depth` writes a single `.bdepth` file without FFmpeg. It uses the same serial CPU camera sampling, cuts, clipping, raster pixel centres and resolution defaults/overrides as the clay MP4 at the same settings, but uses the [data-pass surface policy](#data-pass-surface-policy) below. Project input, stills, EGL, simultaneous preview modes, `--cpu-frame-workers`, `--extended-work`, and `--timings` are not supported for this pass.
+
+Depth is **positive forward distance along camera local −Z, in metres**, not radial distance or normalized device depth. It is computed from the winning raster sample (`near/Z`) before any interpretation of RGB. `None` scene units use the convention 1 Blender unit = 1 m; Metric and Imperial use the saved Blender `scale_length` in metres per Blender unit. A pixel with no surviving surface is exactly positive `0.0` (all-zero bits). Positive samples are rounded to IEEE-754 binary32 and stored losslessly; a positive sample that would round to zero or infinity is an error.
+
+### `.bdepth` v1 file format
+
+1. Eight ASCII bytes `BFDEPTH\n`, then a four-byte unsigned little-endian JSON byte count.
+2. Exactly that many bytes of UTF-8 JSON. The manifest contains `format: "bloodforge-linear-depth-v1"`, `width`, `height`, integer `fps`, `units: "m"`, `axis: "camera_-Z"`, `background: 0`, `meters_per_blender_unit`, and `frame_bytes` (complete byte length of each PFM). Its `frames` array is in file order. Each row contains the zero-based clip `index`, signed saved Blender `source_frame`, `camera` object name, and `near_m` and `far_m` clip distances. Clip-relative playback time is `index / fps`.
+3. One standard single-channel PFM per manifest frame, back-to-back with no separators or trailer. Each starts with ASCII `Pf\nWIDTH HEIGHT\n-1.0\n`, then exactly `width × height` little-endian binary32 samples. Rows are bottom to top and columns left to right; the cell for top-left-origin raster pixel `(x,y)` samples `(x+0.5,y+0.5)` and lives at PFM row `height-1-y`. An independent reader can extract PFM `i` by copying `frame_bytes` bytes from offset `12 + json_byte_count + i * frame_bytes`.
+
+The usual native `.blend` video caps still apply (including at most 1,800 frames and 16 Mi pixels per frame); `.bdepth` additionally caps the complete file at 512 MiB. The renderer writes one frame at a time into a sibling staging file, then publishes the completed file atomically without replacing an existing destination. Reported render or write errors do not publish partial data. There is no resume or crash-durability guarantee; an abrupt termination may leave a temporary sibling file.
+
+### Data-pass surface policy
+
+Linear depth, camera normals and object IDs all record the **first opaque hit at the same raster sample**. For these three serial CPU `.blend` passes only, a face is skipped when its effective saved material slot (including any object-slot override) uses a static, unmuted Glass BSDF (`ShaderNodeBsdfGlass`) directly linked `BSDF` → `Surface` on the selected Material Output. The saved engine's target (Cycles or Eevee) takes precedence over `All`; for other engines only `All` is considered. The selected output must have no active Volume or Displacement link, and the Glass node must have no linked inputs. The material and its node tree must have no saved animation or drivers. If there is no opaque hit behind supported glass, all three passes write their exact background zero.
+
+This is a coverage rule, not shader evaluation: it does not refract rays, blend surfaces or interpret arbitrary graphs. Diffuse alpha, Principled alpha/transmission, mixed shaders and other optical setups do not make faces transparent to these passes. Unsupported materials are retained as opaque base geometry (including volume-only faces), with one warning per used material when an optical hint is detected on the selected branch or in its diffuse alpha. Detection is non-exhaustive. Clay and color preview keep their existing visual heuristics, which can omit some of these same unsupported faces; pixel coverage can therefore differ even though cameras, cuts and raster samples are aligned.
+
+## Aligned camera-space normals (source build)
+
+```sh
+mkdir -p out
+bin/bloodforge stage video core/tests/fixtures/camera-cuts-three-shot.blend \
+  --camera-normals --time .5 --end 2.25 -o out/cuts.bnormals
+```
+
+`--camera-normals` uses the same serial native CPU `.blend` draw path, camera samples, clipping, and depth winners as `--linear-depth`. At each covered pixel it records the **unit geometric normal of the winning tessellated base-mesh triangle**, defined by vertex winding, not flipped to face the camera. The axes are signed camera-local **+X right, +Y up, +Z back toward the camera** (the camera looks along −Z). Background is `(0,0,0)`. Components are stored as binary32 without remapping, gamma, or video compression.
+
+The normal is the cross product of the triangle's edges after the raster's model-to-camera transform, before frustum clipping. The clipped pieces of a triangle carry the same normal; clipping does not create a cap surface. Non-uniform and mirrored transforms are reflected in those transformed edges and their winding; this is not a transform or export of Blender's authored smooth/split/custom shading normals or material normal maps. The [data-pass surface policy](#data-pass-surface-policy) and the supported saved-geometry/camera limits still apply.
+
+### `.bnormals` v1 file format
+
+1. Eight ASCII bytes `BFNORM3\n`, then a four-byte unsigned little-endian JSON byte count.
+2. That many bytes of UTF-8 JSON. The manifest has `format: "bloodforge-camera-normals-v1"`, `width`, `height`, integer `fps`, `space: "camera"`, `axes: ["right","up","backward"]`, `normal: "winding-geometric-triangle"`, `background: [0,0,0]`, and `frame_bytes` (complete byte length of each PFM). Ordered `frames` entries give the clip `index`, signed saved Blender `source_frame`, and `camera` object name. Clip-relative playback time is `index / fps`.
+3. One RGB PFM per entry with no separators or trailer: ASCII `PF\nWIDTH HEIGHT\n-1.0\n`, then `width × height` little-endian binary32 triples in X, Y, Z order. Rows are bottom to top and columns left to right, with the same pixel centres and frame offset formula as `.bdepth`. The RGB slots contain numbers, not colors.
+
+This pass also uses the native video limits and a 512 MiB cap on the complete file. It uses the same staging, checked close and atomic no-clobber publication as depth, with no FFmpeg dependency. It is exclusive with depth and preview modes and does not support stills, project files, EGL, CPU frame workers, extended work or timings.
+
+## Aligned object IDs (source build)
+
+```sh
+mkdir -p out
+bin/bloodforge stage video core/tests/fixtures/object-ids.blend --object-ids -o out/objects.bids
+```
+
+`--object-ids` records the **saved Blender object** whose triangle won the same strict CPU depth test as `--linear-depth` and `--camera-normals`, with the same [data-pass surface policy](#data-pass-surface-policy). An exact reciprocal-depth tie keeps the earlier draw. Distinct objects sharing a mesh have distinct IDs. Background is exactly `0`; all object IDs are positive and stored losslessly as integers, not colors or floats.
+
+IDs are assigned once before face/material filtering, starting at 1 in saved scene traversal order, not sorted by name. The renderer walks the saved active (or first) view layer's collection tree depth-first in saved list order, visiting each collection's saved object links before its children. If no layer collection tree is saved, it walks the scene's master collection tree instead. Excluded layers, render-hidden collections/objects and non-mesh objects do not receive IDs. Repeated links to the same object count only once, at its first encounter. The table can include objects with no winning pixels, including objects whose faces are all filtered out. Linked Blender IDs and evaluated instances are not supported. The table maps these saved-order IDs to saved local object names, not file offsets or memory addresses. IDs are stable for a fixed supported saved input across exports, frames, cameras, clip ranges and resolutions; stability across file edits or re-saves is not promised.
+
+### `.bids` v1 file format
+
+1. Eight ASCII bytes `BFOBJID\n`, then a four-byte unsigned little-endian JSON byte count.
+2. That many bytes of UTF-8 JSON. Required manifest fields: `format: "bloodforge-object-ids-v1"`, `width`, `height`, integer `fps`, `encoding: "u32le"`, `row_order: "top-to-bottom"`, `background: 0`, and `frame_bytes: 4 * width * height`. `objects` lists `{ "id": N, "name": "saved object name" }` in ascending ID order. Each ordered `frames` entry contains the zero-based clip `index`, signed saved Blender `source_frame`, and `camera` object name. Clip-relative playback time is `index / fps`.
+3. Raw frames, with no frame headers, separators, or trailer. Each pixel is one unsigned 32-bit little-endian integer, rows top to bottom and columns left to right. Pixel `(x,y)` samples `(x+0.5,y+0.5)` and begins at byte `12 + json_byte_count + index * frame_bytes + 4 * (y * width + x)`.
+
+Native video limits and the 512 MiB cap on the complete file apply. Output uses the same checked-close, atomic no-clobber publication as depth and normals, without FFmpeg. The mode is exclusive with other passes and previews, and does not support stills, project files, EGL, CPU frame workers, extended work or timings.
 
 ## Exchange limits
 

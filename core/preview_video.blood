@@ -85,7 +85,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         let start_cache = preview_timing_start(options.timings)
         // All prepared geometry and packed textures own their data. The
         // build consumes the raw file and index before upload or rendering.
-        state.prepared = blend_prepare_video_geometry(move blend, options.color, handle) catch {
+        state.prepared = blend_prepare_video_geometry(move blend, options.color, false, handle) catch {
             err => {
                 preview_timing("geometry_cache", start_cache, false, .None)
                 fail err

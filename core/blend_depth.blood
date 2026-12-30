@@ -1,0 +1,170 @@
+namespace bloodforge
+
+priv const BLEND_DEPTH_MAGIC: str = "BFDEPTH\n"
+priv const BLEND_NORMALS_MAGIC: str = "BFNORM3\n"
+priv const BLEND_OBJECT_IDS_MAGIC: str = "BFOBJID\n"
+priv const BLEND_DATA_MAX_BYTES: u64 = 512 * 1024 * 1024
+
+priv fn blend_depth_unit_scale(data: [u8], dna: BlendDna, scene: BlendRecord) -> f64 fails { StageError } {
+    let units = blend_embedded(dna, scene, "unit", "UnitSettings")?
+    let system = blend_integer(data, dna, units, "system")?
+    // Blender's None has no physical scale. Use the documented 1 m/BU
+    // convention. Metric and Imperial are display systems with the same scale.
+    if system == 0 { return 1.0 }
+    if system != 1 && system != 2 { fail blend_video_error("unsupported Blender scene unit system for linear depth") }
+    let scale = blend_float(data, dna, units, "scale_length")?
+    if scale <= 0.0 { fail blend_video_error("linear depth requires a positive scene unit scale") }
+    scale
+}
+
+priv fn blend_data_manifest(input: BlendVideoInput, timeline: BlendVideoTimeline, options: PreviewOptions,
+                            fps: u64, frames: u64, frame_bytes: u64) -> std.bytes.Bytes fails { StageError } {
+    let w = std.json.Writer.new()
+    let normals = options.data_pass == .CameraNormals
+    let object_ids = options.data_pass == .ObjectIds
+    w.begin_object()
+    w.field_str("format", if object_ids { "bloodforge-object-ids-v1" }
+                          else if normals { "bloodforge-camera-normals-v1" } else { "bloodforge-linear-depth-v1" })
+    w.field_u64("width", options.width)
+    w.field_u64("height", options.height)
+    w.field_u64("fps", fps)
+    if normals {
+        w.field_str("space", "camera")
+        w.key("axes")
+        w.begin_array()
+        w.str("right")
+        w.str("up")
+        w.str("backward")
+        w.end_array()
+        w.field_str("normal", "winding-geometric-triangle")
+        w.key("background")
+        w.begin_array()
+        for _ in 0..3 { w.u64(0) }
+        w.end_array()
+    } else if object_ids {
+        w.field_u64("background", 0)
+        w.field_str("encoding", "u32le")
+        w.field_str("row_order", "top-to-bottom")
+        w.key("objects")
+        w.begin_array()
+        let dna = input.ctx.dna
+        for item in input.meshes {
+            let row = blend_record(dna, item.object, "Object")?
+            w.begin_object()
+            w.field_u64("id", item.object_id.to_u64())
+            w.field_str("name", blend_id_name(input.data.view_of(), dna, row, "OB")?)
+            w.end_object()
+        }
+        w.end_array()
+    } else {
+        w.field_str("units", "m")
+        w.field_str("axis", "camera_-Z")
+        w.field_u64("background", 0)
+        w.field_f64("meters_per_blender_unit", timeline.meters_per_unit)
+    }
+    w.field_u64("frame_bytes", frame_bytes)
+    w.key("frames")
+    w.begin_array()
+    for index in 0..frames {
+        let frame = timeline.first_frame + index.to_i64()
+        let camera = timeline.cameras[blend_video_camera_index(timeline.cuts, frame)]
+        w.begin_object()
+        w.field_u64("index", index)
+        w.field_i64("source_frame", frame)
+        w.field_str("camera", camera.name)
+        if options.data_pass == .LinearDepth {
+            w.field_f64("near_m", camera.optics.near * timeline.meters_per_unit)
+            w.field_f64("far_m", camera.optics.far * timeline.meters_per_unit)
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    std.json.Writer.finish_bytes(move w)
+}
+
+priv fn write_blend_data(staging: std.sys.AtomicFile, manifest: std.bytes.Bytes, pfm: [u8], magic: str,
+                         timeline: BlendVideoTimeline, options: PreviewOptions, frames: u64, channels: u64,
+                         mut state: BlendVideoRender)
+    needs { std.sys.Fs, std.sys.Stdio, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    let header = std.bytes.Bytes.new()
+    header.push_str(magic)
+    header.push_u32_le(manifest.len().to_u32())
+    std.sys.AtomicFile.write_all(staging, header.view_of())?
+    std.sys.AtomicFile.write_all(staging, manifest.view_of())?
+    let row = std.bytes.Bytes.with_capacity(4*channels*options.width)
+    let object_ids = options.data_pass == .ObjectIds
+    for i in 0..frames {
+        let (camera, view) = blend_video_pose(timeline, i)?
+        let raster = blend_video_raster(camera, view, options, i, mut state)?
+        // preview_screen stores near/Z, not 1/Z. Invert the winning
+        // interpolated value with this frame's near plane in metres.
+        let near_m = camera.near * timeline.meters_per_unit
+        if !object_ids { std.sys.AtomicFile.write_all(staging, pfm)? }
+        for j in 0..options.height {
+            // Raw integer frames keep raster order. PFM stores bottom-first rows.
+            let at = (if object_ids { j } else { options.height - 1 - j }) * options.width
+            row.clear()
+            if object_ids {
+                for x in 0..options.width { row.push_u32_le(raster.object_ids[at+x]) }
+            } else if options.data_pass == .CameraNormals {
+                for x in 0..options.width {
+                    for component in raster.normals[at+x] { row.push_u32_le(std.f32.to_bits(component)) }
+                }
+            } else {
+                for x in 0..options.width {
+                    let inverse_z = raster.depth[at+x] // near/Z, or zero for no winner
+                    let bits: u32 = 0
+                    if inverse_z != 0.0 {
+                        let meters = (near_m / inverse_z).to_f32()
+                        if !std.f32.is_finite(meters) || meters <= 0.0 {
+                            fail blend_video_error("linear depth is outside positive finite binary32 range")
+                        }
+                        bits = std.f32.to_bits(meters)
+                    }
+                    row.push_u32_le(bits)
+                }
+            }
+            std.sys.AtomicFile.write_all(staging, row.view_of())?
+        }
+    }
+}
+
+priv fn publish_blend_data_pass(move input: BlendVideoInput, timeline: BlendVideoTimeline, options: PreviewOptions,
+                               fps: u64, frames: u64)
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    let normals = options.data_pass == .CameraNormals
+    let object_ids = options.data_pass == .ObjectIds
+    let magic = if object_ids { BLEND_OBJECT_IDS_MAGIC } else if normals { BLEND_NORMALS_MAGIC } else { BLEND_DEPTH_MAGIC }
+    let pfm_type = if normals { "PF" } else { "Pf" }
+    let channels: u64 = if normals { 3 } else { 1 }
+    let pfm = if object_ids { [] } else { std.bytes.of_str("$pfm_type\n${options.width} ${options.height}\n-1.0\n") }
+    let frame_bytes = pfm.len() + 4 * channels * options.width * options.height
+    let manifest = blend_data_manifest(input, timeline, options, fps, frames, frame_bytes)?
+    // All dimensions and frame counts have already gone through the MP4
+    // path's bounds. Charge the exact on-disk bytes before staging or drawing.
+    let file_bytes = magic.len() + 4 + manifest.len() + frame_bytes*frames
+    if file_bytes > BLEND_DATA_MAX_BYTES {
+        let label = if object_ids { "object IDs" } else if normals { "camera normals" } else { "linear depth" }
+        fail blend_video_error("$label output exceeds 512 MiB; reduce the time span or resolution")
+    }
+    let state = BlendVideoRender { handle: 0, prepared: blend_prepare_video_geometry(move input, false, true, 0)? }
+    let staging = std.sys.AtomicFile.create(options.output, 384)?
+    write_blend_data(staging, manifest, pfm, magic, timeline, options, frames, channels, mut state) catch {
+        err => {
+            std.sys.AtomicFile.abort(move staging)
+            fail err
+        }
+    }
+    // A delayed write error can surface at close; do not publish before it succeeds.
+    let (source, fd) = std.sys.AtomicFile.into_parts(move staging)
+    defer { let _ = try std.sys.Fs.remove_os(source) }
+    std.sys.Fs.close(move fd)?
+    let output = options.output
+    std.sys.Fs.link_os(source, std.path.OsPath.from_str(output)) catch {
+        err => {
+            if err.kind == .Exists { fail StageError { reason: "output already exists: $output" } }
+            fail err
+        }
+    }
+}

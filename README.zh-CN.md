@@ -49,6 +49,8 @@ bloodforge stage beauty /path/to/scene.blend --width 800 --spp 24 -o native.png
 
 以上命令使用已安装的二进制（或 `make` 生成的 `bin/bloodforge`）。单帧渲染默认使用保存的活动摄影机与画幅比例。预览模式及输入范围见 [Stage 指南](stage/README.md)。
 
+从源码构建的版本还可从受支持的 `.blend` 视频时间线导出[逐帧对齐的线性深度](stage/README.md#aligned-linear-depth-source-build)、[摄影机空间法线](stage/README.md#aligned-camera-space-normals-source-build)和[物体 ID](stage/README.md#aligned-object-ids-source-build)，无需 FFmpeg。这三种数据通道会[跳过受支持的静态直连 Glass BSDF 面](stage/README.md#data-pass-surface-policy)，其余面保留为基础网格几何。
+
 ## 兼容范围与限制
 
 - **原生 `.blend` 目前只读。** Stage 读取受支持的已保存网格、灯光、透视摄影机和基础材质。在静态场景中，原生白模和彩色视频在相机绑定标记帧硬切，并支持直接设置的位置与 XYZ 欧拉旋转整帧关键帧，插值可用常量、线性或贝塞尔。不求值通用 Blender 动画、修改器、约束或任意材质节点图。检查命令会列出不支持或被近似的内容；渲染结果不保证与 Cycles 一致。

@@ -1,7 +1,11 @@
 namespace bloodforge
 
+@derive(Copy, Eq)
+priv enum PreviewDataPass { Off, LinearDepth, CameraNormals, ObjectIds }
+
 priv struct PreviewOptions {
     color: bool = false
+    data_pass: PreviewDataPass = .Off
     layout: bool = false
     timings: bool = false
     extended_work: bool = false
@@ -51,6 +55,18 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         if !seen.insert(flag.clone()) { fail StageError { reason: "duplicate option: $flag" } }
         i += 1
         if flag == "--clay" { continue }
+        if flag == "--linear-depth" || flag == "--camera-normals" || flag == "--object-ids" {
+            if !video || !blend { fail StageError { reason: "$flag requires native .blend video" } }
+            if options.data_pass != .Off {
+                fail StageError { reason: "--linear-depth, --camera-normals and --object-ids are mutually exclusive" }
+            }
+            options.data_pass = match flag {
+                "--linear-depth" => .LinearDepth,
+                "--camera-normals" => .CameraNormals,
+                _ => .ObjectIds,
+            }
+            continue
+        }
         if flag == "--layout" && video { options.layout = true; continue }
         if flag == "--color" && blend { options.color = true; continue }
         if flag == "--lit-color" && video { options.color = true; continue }
@@ -85,6 +101,20 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         }
         i += 1
     }
+    if options.data_pass != .Off {
+        let flag = match options.data_pass {
+            .LinearDepth => "--linear-depth",
+            .CameraNormals => "--camera-normals",
+            .ObjectIds => "--object-ids",
+            .Off => "",
+        }
+        if seen.contains("--clay") || options.color || options.layout {
+            fail StageError { reason: "$flag is exclusive with --clay, --color, --layout and --lit-color" }
+        }
+        if options.egl_backend != 0 { fail StageError { reason: "$flag uses CPU raster only; omit --backend" } }
+        if seen.contains("--cpu-frame-workers") { fail StageError { reason: "$flag is serial; omit --cpu-frame-workers" } }
+        if options.timings || options.extended_work { fail StageError { reason: "$flag does not accept --timings or --extended-work" } }
+    }
     if options.layout && (seen.contains("--clay") || options.color) {
         fail StageError { reason: "--layout is exclusive with --clay, --color, and --lit-color" }
     }
@@ -94,13 +124,18 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
     } else if options.egl_backend != 0 { fail StageError { reason: "--backend requires --lit-color" } }
     if options.egl_backend != 0 && seen.contains("--cpu-frame-workers") { fail StageError { reason: "CPU frame workers do not apply to EGL" } }
     if options.color && seen.contains("--clay") { fail StageError { reason: "--clay and --color are mutually exclusive" } }
-    if !options.layout && !options.color && !seen.contains("--clay") {
+    if options.data_pass == .Off && !options.layout && !options.color && !seen.contains("--clay") {
         let more = if video { "; video also accepts --layout or --lit-color with an explicit backend" } else { "" }
         fail StageError { reason: "native previews require explicit --clay (or --color for .blend)$more" }
     }
     if !blend && options.camera.is_empty() { fail StageError { reason: "specify --camera NAME" } }
     if options.output.is_empty() { fail StageError { reason: "specify -o or --output" } }
-    let expected = if video { "mp4" } else { "png" }
+    let expected = match options.data_pass {
+        .LinearDepth => "bdepth",
+        .CameraNormals => "bnormals",
+        .ObjectIds => "bids",
+        .Off => if video { "mp4" } else { "png" },
+    }
     let extension = std.path.extension(options.output) ?? ""
     if std.text.lower(extension) != expected { fail StageError { reason: "output must end in .$expected" } }
     if blend { return options }
@@ -234,6 +269,9 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--timings] [--extended-work] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("         CPU .blend video also accepts --cpu-frame-workers (1 | 2); default 1")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --lit-color --backend (egl | egl-software) [same video options]")
+            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --linear-depth [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bdepth")
+            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --camera-normals [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bnormals")
+            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --object-ids [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bids")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --camera NAME --lit-color --backend (egl | egl-software) [--timings] -o OUTPUT.mp4")
         } else {
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend (--clay | --color) [--camera NAME] [--width W] [--height H] -o OUTPUT.png")

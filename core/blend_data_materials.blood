@@ -1,0 +1,91 @@
+namespace bloodforge
+
+// Data coverage is deliberately narrower than clay/color's visual heuristics.
+// A material we cannot classify is retained; the warning is not shader evaluation.
+priv fn blend_data_optical_lobe(data: [u8], ctx: BlendContext, graph: BlendGraph, node: BlendBlock)
+    -> bool fails { StageError } {
+    if blend_node_is(data, ctx.dna, node, "ShaderNodeBsdfGlass")? ||
+       blend_node_is(data, ctx.dna, node, "ShaderNodeBsdfTransparent")? ||
+       blend_node_is(data, ctx.dna, node, "ShaderNodeBsdfRefraction")? ||
+       blend_node_is(data, ctx.dna, node, "ShaderNodeBsdfTranslucent")? { return true }
+    if !blend_node_is(data, ctx.dna, node, "ShaderNodeBsdfPrincipled")? { return false }
+    let ports = beauty_ports(data, ctx, graph, node)?
+    blend_graph_edge(data, ctx, graph, node.address, "Alpha")?.is_some() ||
+        blend_graph_edge(data, ctx, graph, node.address, "Transmission Weight")?.is_some() ||
+        (beauty_scalar(data, ctx, graph, ports, "Alpha", 1.0) ?? 1.0) < 1.0 ||
+        (beauty_scalar(data, ctx, graph, ports, "Transmission Weight", 0.0) ?? 0.0) != 0.0
+}
+
+priv fn blend_data_material_read(data: [u8], ctx: BlendContext, address: u64, policy: BlendOutputPolicy)
+    -> bool needs { std.sys.Stdio } fails { StageError } {
+    let .Some(i) = blend_lookup(ctx.index.ids, 0, address) else { return false }
+    let b = ctx.blocks.rows[i]
+    if b.code != BLEND_MA { return false }
+    let material = blend_record(ctx.dna, b, "Material")?
+    let optical = (blend_float(data, ctx.dna, material, "a") ?? 1.0) < 1.0
+    let tree_ptr = blend_pointer(data, ctx.dna, material, "nodetree")?
+    if blend_integer(data, ctx.dna, material, "use_nodes")? != 0 {
+        if blend_owned(ctx, b, tree_ptr) is .Some(tree_block) {
+            let tree = blend_record(ctx.dna, tree_block, "bNodeTree")?
+            let output = blend_graph_output(data, ctx, b, tree, "ShaderNodeOutputMaterial", policy)?
+            if output != 0 {
+                let graph = blend_graph(data, ctx, b, tree)?
+                let extra = blend_graph_edge(data, ctx, graph, output, "Volume")?.is_some() ||
+                            blend_graph_edge(data, ctx, graph, output, "Displacement")?.is_some()
+                optical = optical || extra
+                if blend_graph_edge(data, ctx, graph, output, "Surface")? is .Some(edge) {
+                    let from = blend_pointer(data, ctx.dna, edge, "fromnode")?
+                    if blend_owned(ctx, b, from) is .Some(node) {
+                        if blend_node_is(data, ctx.dna, node, "ShaderNodeBsdfGlass")? {
+                            if !extra && beauty_node(data, ctx, node, "ShaderNodeBsdfGlass")? &&
+                               beauty_output_socket(data, ctx, graph, edge, "BSDF")? &&
+                               blend_pointer(data, ctx.dna, material, "adt")? == 0 &&
+                               blend_pointer(data, ctx.dna, tree, "adt")? == 0 {
+                                let out = blend_owned_required(ctx, b, output, "material output")?
+                                if beauty_node(data, ctx, out, "ShaderNodeOutputMaterial")? &&
+                                   !blend_data_has_inputs(data, ctx, graph, node.address)? { return true }
+                            }
+                            optical = true
+                        } else {
+                            optical = optical || blend_data_optical_lobe(data, ctx, graph, node)?
+                            // One-hop detection only. Do not evaluate mixes, factors, groups or reroutes.
+                            if !optical && (blend_node_is(data, ctx.dna, node, "ShaderNodeMixShader")? ||
+                                            blend_node_is(data, ctx.dna, node, "ShaderNodeAddShader")?) {
+                                for key in ["Shader", "Shader_001"] {
+                                    if blend_graph_source(data, ctx, graph, node.address, key)? is .Some(child) {
+                                        if blend_data_optical_lobe(data, ctx, graph, child)? { optical = true }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if optical {
+        let name = blend_id_name(data, ctx.dna, material, "MA") ?? "<unnamed>"
+        std.sys.Stdio.eprintln("bloodforge stage: unsupported optical material '$name' is treated as opaque in data passes")
+    }
+    false
+}
+
+// Reject any saved incoming link, even a muted glass parameter link. Scan by
+// destination rather than guessing the parameter socket list for this version.
+priv fn blend_data_has_inputs(data: [u8], ctx: BlendContext, graph: BlendGraph, node: u64)
+    -> bool fails { StageError } {
+    for link in graph.links {
+        let block = blend_owned_required(ctx, graph.material, link.address, "shader link")?
+        let row = blend_record(ctx.dna, block, "bNodeLink")?
+        if blend_pointer(data, ctx.dna, row, "tonode")? == node { return true }
+    }
+    false
+}
+
+priv fn blend_data_omit(data: [u8], ctx: BlendContext, address: u64, policy: BlendOutputPolicy,
+                       mut cache: Map<u64, bool>) -> bool needs { std.sys.Stdio } fails { StageError } {
+    if cache.lookup(address) is .Some(omit) { return omit }
+    let omit = blend_data_material_read(data, ctx, address, policy)?
+    cache.insert(address, omit)
+    omit
+}
