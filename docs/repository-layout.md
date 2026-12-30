@@ -117,6 +117,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_blend_color.py`](../core/tests/test_blend_color.py) | Checks saved-frame base colors, packed textures, clipping, and occlusion. |
 | [`core/tests/test_static_color.py`](../core/tests/test_static_color.py) | Compares cross-version saved material regions with an independent projected ray oracle. |
 | [`core/tests/test_blend_preview.py`](../core/tests/test_blend_preview.py) | Tests saved-frame Blender clay snapshots, camera options, and geometry handling. |
+| [`core/tests/test_fixed_clay.py`](../core/tests/test_fixed_clay.py) | Tests fixed Clay framing, camera refusal, clipping, and unchanged saved-camera bytes. |
 | [`core/tests/test_blend_beauty.py`](../core/tests/test_blend_beauty.py) | Tests native beauty rendering, authored lights, textures and indirect light. |
 | [`core/tests/test_blend_beauty_targets.py`](../core/tests/test_blend_beauty_targets.py) | Checks Cycles output selection for materials and World. |
 | [`core/tests/test_blend_beauty_world.py`](../core/tests/test_blend_beauty_world.py) | Tests World lighting, camera backgrounds and unsupported branch handling. |
@@ -126,6 +127,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | Regenerates the shader target fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | Regenerates the World graph fixtures using Blender for testing only. |
 | [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | Regenerates the packed-texture color fixtures offline. |
+| [`author_fixed_clay.py`](../core/tests/fixtures/author_fixed_clay.py), [`fixed-clay.blend`](../core/tests/fixtures/fixed-clay.blend), [`fixed-clay-oracle.json`](../core/tests/fixtures/fixed-clay-oracle.json) | Camera-less folded-mesh fixture and Blender projection and ray-cast reference. |
 | [`author_static_color.py`](../core/tests/fixtures/author_static_color.py), [`static-color-oracle.json`](../core/tests/fixtures/static-color-oracle.json) | Authors, audits and reopens the equivalent Color fixtures and records independent saved scene and material-region values. |
 | [`static-color-45.blend`](../core/tests/fixtures/static-color-45.blend), [`static-color-45-zstd.blend`](../core/tests/fixtures/static-color-45-zstd.blend), [`static-color-52.blend`](../core/tests/fixtures/static-color-52.blend) | Synthetic Blender 4.5 raw/Zstandard and 5.2 raw Color fixtures with mesh and object material slots. |
 | [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py) | Generates the original camera-video fixtures and reference data with Blender. |

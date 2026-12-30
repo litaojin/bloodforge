@@ -36,6 +36,19 @@ bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
 
 Native `stage inspect`, `stage snapshot --clay` / `--color`, and `stage beauty` read little-endian 64-bit Blender 4.5 LTS and 5.2 files, raw or Zstandard-compressed, with no GLB conversion or `look.json`. Color supports direct packed sRGB PNG/JPEG base-color textures using the saved render UV map. Unsupported bindings on 4.5 report the material and use its saved color; external images are not opened. Other `.blend` render modes require 5.2. Stills support one clamped 3- or 5-segment static mesh Angle/Offset Bevel; other modifiers, arbitrary shader graphs, and general animation are not evaluated.
 
+### Fixed framing for camera-less meshes (unreleased)
+
+With the current source checkout built (`make core`), run from the repository root:
+
+```sh
+./bloodforge stage snapshot core/tests/fixtures/fixed-clay.blend --clay \
+  --fixed-camera 2,-8,3,0,0,1.5,43 --width 144 --height 96 -o fixed-clay.png
+```
+
+Pass one comma-separated argument to `--fixed-camera`: `EYE_X,EYE_Y,EYE_Z,TARGET_X,TARGET_Y,TARGET_Z,VFOV_DEGREES`. Eye and target are finite coordinates in Blender world units. The camera looks from eye to target with world +Z as up; coincident points and directions parallel to Z are rejected. The lens is a centered perspective with a **vertical** field of view strictly between 0 and 180 degrees (subject to numeric limits). Horizontal framing uses the output dimensions and saved pixel aspect. The near and far planes are at view depths 0.01 and 10000 Blender units.
+
+This option only works on native `.blend` `stage snapshot --clay` for static meshes, using the existing saved scene and authored geometry. It does not evaluate animation or automatically fit the model. The source file is never changed. Do not combine it with `--camera NAME`; a saved active camera, camera-bound marker, or local camera object in the scene makes the command refuse fixed framing. It also refuses scenes with linked object or collection members whose contents cannot be verified without opening external libraries. Fixed framing can tessellate mesh faces with up to 1024 corners within a snapshot-wide work limit. Omitting the option preserves the normal saved-camera path and the missing-camera error. Color, Beauty, video, and finals do not accept it.
+
 ## BloodForge projects and GLB
 
 Run these examples from the repository root with unused paths under `out/`. Keep the `.bfs.json` project and its referenced assets together.

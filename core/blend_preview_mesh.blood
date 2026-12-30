@@ -123,6 +123,9 @@ priv fn blend_area(a: [f64; 4], b: [f64; 4], c: [f64; 4], x: u64, y: u64) -> f64
     (b[x]-a[x])*(c[y]-a[y]) - (b[y]-a[y])*(c[x]-a[x])
 }
 
+priv const BLEND_FACE_CORNERS: u64 = 512
+priv const BLEND_FIXED_FACE_CORNERS: u64 = 1024
+
 // Dominant-axis ear clipping in mesh-local space. A convex quad takes the
 // no-allocation fast path; larger faces can have concave notches. Collinear
 // in-between vertices may be removed, but don't invent a fan on failure.
@@ -130,7 +133,7 @@ priv fn blend_tessellate(points: Vec<[f64; 4]>, refs: [u64], mut triangles: Vec<
                          mut budget: Option<u64>) -> bool fails { StageError } {
     triangles.clear()
     let n = refs.len()
-    if n > 512 { return false }
+    if n > BLEND_FIXED_FACE_CORNERS || (n > BLEND_FACE_CORNERS && budget.is_none()) { return false }
     let normal: [f64; 4] = [0.0; 4]
     let scale: f64 = 0.0
     let origin = points[refs[0]]
@@ -168,8 +171,10 @@ priv fn blend_tessellate(points: Vec<[f64; 4]>, refs: [u64], mut triangles: Vec<
         }
         return false
     }
-    let next: [u64; 512] = [0; 512]
-    let prev: [u64; 512] = [0; 512]
+    // Blood 0.0.25 requires literal array lengths; keep these sized for
+    // BLEND_FIXED_FACE_CORNERS. The scratch memory is 16 KiB per active face.
+    let next: [u64; 1024] = [0; 1024]
+    let prev: [u64; 1024] = [0; 1024]
     for i in 0..n {
         next[i] = (i + 1) % n
         prev[i] = (i + n - 1) % n
@@ -293,7 +298,13 @@ priv fn mesh_face_end(data: [u8], arrays: MeshTopology, face: u64, first: u64) -
 
 priv fn mesh_face_triangles(data: [u8], arrays: MeshTopology, local: Vec<[f64; 4]>, first: u64, end: u64,
                             mut refs: Vec<u64>, mut tris: Vec<[u64; 3]>, mut budget: Option<u64>) -> bool fails { StageError } {
-    if end - first > 512 { return false }
+    mesh_face_triangles_bounded(data, arrays, local, first, end, BLEND_FACE_CORNERS, mut refs, mut tris, mut budget)?
+}
+
+priv fn mesh_face_triangles_bounded(data: [u8], arrays: MeshTopology, local: Vec<[f64; 4]>, first: u64, end: u64,
+                                    corner_limit: u64, mut refs: Vec<u64>, mut tris: Vec<[u64; 3]>,
+                                    mut budget: Option<u64>) -> bool fails { StageError } {
+    if end - first > corner_limit { return false }
     refs.clear()
     for j in first..end {
         let index = std.bytes.load_i32_le(data, mesh_array_at(arrays.corners, j, 4)).to_i64()
@@ -318,7 +329,8 @@ priv fn blend_mesh_render_uv(data: [u8], ctx: BlendContext, mesh: BlendBlock, a:
 }
 
 priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock, camera: PreviewCamera,
-                       model_view: StageMatrix, prepared: Option<BlendBeveledMesh>, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
+                       model_view: StageMatrix, prepared: Option<BlendBeveledMesh>, corner_limit: u64,
+                       mut raster: PreviewRaster, mut materials: Map<u64, bool>,
                        mut stats: BlendPreviewStats, mut beauty: BlendBeauty) needs { BeautyCpu, PreviewTextureRead } fails { StageError } {
     let .Some(arrays) = blend_mesh_arrays(data, ctx, mesh)? else { return }
     let topology = if prepared is .Some(m) { m.topology } else { blend_mesh_topology(arrays) }
@@ -355,7 +367,8 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
         }
         let mat = if slot >= 0 && slot.to_u64() < beauty_slots.len() { beauty_slots[slot.to_u64()] } else { fallback }
         if mat.omit { stats.omitted_faces += 1; continue }
-        if !mesh_face_triangles(geometry, topology, local, start, first, mut refs, mut tris, mut raster.tessellation_left)? {
+        if !mesh_face_triangles_bounded(geometry, topology, local, start, first, corner_limit,
+                                        mut refs, mut tris, mut raster.tessellation_left)? {
             stats.bad_polys += 1
             continue
         }

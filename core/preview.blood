@@ -12,11 +12,54 @@ priv struct PreviewOptions {
     cpu_frame_workers: u64 = 1
     egl_backend: u32 = 0 // 0 = existing CPU, 1 = hardware, 2 = explicit software
     camera: str = ""
+    fixed_camera: Option<FixedPreviewCamera> = .None
     output: str = ""
     width: u64 = 0
     height: u64 = 0
     time: f64 = 0.0
     end: Option<f64> = .None
+}
+
+priv struct FixedPreviewCamera {
+    world: StageMatrix
+    half_y: f64
+}
+
+priv fn parse_fixed_camera(word: str) -> FixedPreviewCamera fails { StageError } {
+    let fields = word.split(",")
+    if fields.len() != 7 || word.ends_with(",") {
+        fail StageError { reason: "--fixed-camera expects seven comma-separated numbers: eye XYZ, target XYZ, vertical FOV" }
+    }
+    let values: [f64; 7] = [0.0; 7]
+    for i in 0..7 {
+        values[i] = std.num.parse_f64(fields[i]) catch {
+            std.Malformed { .. } => fail StageError { reason: "--fixed-camera expects finite numbers" }
+        }
+        if !std.f64.is_finite(values[i]) { fail StageError { reason: "--fixed-camera expects finite numbers" } }
+    }
+    let fov = values[6]
+    if fov <= 0.0 || fov >= 180.0 {
+        fail StageError { reason: "--fixed-camera vertical FOV must be greater than 0 and less than 180 degrees" }
+    }
+    let (sine, cosine) = std.f64.sin_cos(fov * (PI / 360.0))
+    let half_y = sine / cosine
+    if half_y < 1e-80 {
+        fail StageError { reason: "--fixed-camera vertical FOV is outside numeric limits" }
+    }
+    let back: [f64; 4] = [values[0]-values[3], values[1]-values[4], values[2]-values[5], 0.0]
+    if back[0] == 0.0 && back[1] == 0.0 {
+        if back[2] == 0.0 { fail StageError { reason: "--fixed-camera eye and target must differ" } }
+        fail StageError { reason: "--fixed-camera direction must not be parallel to world Z" }
+    }
+    // Blender camera local -Z looks at the target. Project world +Z into the
+    // image plane for up; derive right from world +Z crossed with camera +Z.
+    let z = normalize(back) catch { StageError { .. } => fail StageError { reason: "--fixed-camera direction is outside numeric limits" } }
+    let x = normalize([-back[1], back[0], 0.0, 0.0])?
+    let y = cross(z, x)
+    let world = StageMatrix { rows: [[x[0], y[0], z[0], values[0]],
+                                     [x[1], y[1], z[1], values[1]],
+                                     [x[2], y[2], z[2], values[2]]] }
+    FixedPreviewCamera { world, half_y }
 }
 
 priv fn preview_seconds(word: str, flag: str) -> f64 fails { StageError } {
@@ -74,12 +117,13 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         if flag == "--extended-work" && video && blend { options.extended_work = true; continue }
         if flag != "--camera" && flag != "--width" && flag != "--height" && flag != "--time" &&
            flag != "--output" && !(flag == "--end" && video) && !(flag == "--backend" && video) &&
-           !(flag == "--cpu-frame-workers" && video && blend) {
+           !(flag == "--cpu-frame-workers" && video && blend) && !(flag == "--fixed-camera" && blend && !video) {
             fail StageError { reason: "unsupported native preview option: $flag" }
         }
         if i >= argv.len() || argv[i].is_empty() { fail StageError { reason: "missing value for $flag" } }
         let value = argv[i]
         if flag == "--camera" { options.camera = value.clone() }
+        if flag == "--fixed-camera" { options.fixed_camera = .Some(parse_fixed_camera(value)?) }
         if flag == "--width" { options.width = if blend { blend_preview_dimension(value)? } else { preview_dimension(value)? } }
         if flag == "--height" { options.height = if blend { blend_preview_dimension(value)? } else { preview_dimension(value)? } }
         if flag == "--time" { options.time = preview_seconds(value, flag)? }
@@ -123,6 +167,12 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
         if options.egl_backend == 0 { fail StageError { reason: "--lit-color requires explicit --backend egl or egl-software" } }
     } else if options.egl_backend != 0 { fail StageError { reason: "--backend requires --lit-color" } }
     if options.egl_backend != 0 && seen.contains("--cpu-frame-workers") { fail StageError { reason: "CPU frame workers do not apply to EGL" } }
+    if options.fixed_camera.is_some() {
+        if !seen.contains("--clay") || options.color {
+            fail StageError { reason: "--fixed-camera requires explicit --clay on a native .blend snapshot" }
+        }
+        if seen.contains("--camera") { fail StageError { reason: "--fixed-camera is exclusive with --camera" } }
+    }
     if options.color && seen.contains("--clay") { fail StageError { reason: "--clay and --color are mutually exclusive" } }
     if options.data_pass == .Off && !options.layout && !options.color && !seen.contains("--clay") {
         let more = if video { "; video also accepts --layout or --lit-color with an explicit backend" } else { "" }
@@ -275,6 +325,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --camera NAME --lit-color --backend (egl | egl-software) [--timings] -o OUTPUT.mp4")
         } else {
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend (--clay | --color) [--camera NAME] [--width W] [--height H] -o OUTPUT.png")
+            std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend --clay --fixed-camera EYE_X,EYE_Y,EYE_Z,TARGET_X,TARGET_Y,TARGET_Z,VFOV_DEGREES [--width W] [--height H] -o OUTPUT.png")
         }
         return 2
     }

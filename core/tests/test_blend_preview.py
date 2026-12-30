@@ -18,7 +18,7 @@ BG = (28, 31, 38)
 
 def saved_scene(*, bad_corner=False, external=False, linked_camera=False, axis_angle=False,
                 baked=False, hide_triangle=False, material=False, bad_link_tail=False,
-                bevel=False, detached_fan=False, uv=None):
+                bevel=False, detached_fan=False, uv=None, camera_mode="saved", ngon_faces=0):
     schema = {
         'raw_data': [], 'ID': [('char', 'name[32]')],
         'ListBase': [('void', '*first'), ('void', '*last')],
@@ -52,6 +52,9 @@ def saved_scene(*, bad_corner=False, external=False, linked_camera=False, axis_a
                       ('bNode', '*fromnode'), ('bNodeSocket', '*tosock'), ('int', 'flag')],
         'bNodeSocket': [('char', 'identifier[32]')],
     }
+    if camera_mode != 'saved':
+        schema['Scene'].append(('ListBase', 'markers'))
+        schema['TimeMarker'] = [('void', '*next'), ('void', '*prev'), ('Object', '*camera')]
     if bevel:
         schema['Object'] += [('ListBase', 'modifiers'), ('void', '*adt')]
         schema['ModifierData'] = [('void', '*next'), ('int', 'mode'), ('int', 'type'), ('char', 'name[32]')]
@@ -135,13 +138,19 @@ def saved_scene(*, bad_corner=False, external=False, linked_camera=False, axis_a
             out += block(b'DATA', None, 111, struct.pack('<2f', .25, .75) * (1 if uv == 'single' else n))
         return out
 
-    rows = (11, 12, 13, 14, 15)
+    rows = (11, 12, 13, 14, 15) if camera_mode in ('saved', 'inactive', 'hidden') else (13, 14, 15)
+    last = 40 + len(rows) - 1
+    active = (15 if linked_camera else 11) if camera_mode == 'saved' else 0
+    marker = 4 if camera_mode == 'marker' else 0
     out = block(b'GLOB', 'FileGlobal', 1, struct.pack('<QQ', 2, 0))
     out += block(b'SC', 'Scene', 2, ident('SC', 'Saved') +
-                 struct.pack('<iih2xffQQQQ', 160, 120, 50, 1, 1, 0, 0, 15 if linked_camera else 11, 3))
-    out += block(b'DATA', 'Collection', 3, ident('GR', 'Master') + struct.pack('<QQQQB', 40, 44, 0, 0, 0))
+                 struct.pack('<iih2xffQQQQ', 160, 120, 50, 1, 1, 0, 0, active, 3) +
+                 (struct.pack('<QQ', marker, marker) if camera_mode != 'saved' else b''))
+    if marker:
+        out += block(b'DATA', 'TimeMarker', marker, struct.pack('<QQQ', 0, 0, 11))
+    out += block(b'DATA', 'Collection', 3, ident('GR', 'Master') + struct.pack('<QQQQB', 40, last, 0, 0, 8 if camera_mode == 'hidden' else 0))
     for i, address in enumerate(rows, 40):
-        out += block(b'DATA', 'CollectionObject', i, struct.pack('<QQQ', i + 1 if i < 44 else 0,
+        out += block(b'DATA', 'CollectionObject', i, struct.pack('<QQQ', i + 1 if i < last else 0,
                                                                   i - 1 if i > 40 else 0, address))
     out += obj(11, 'Saved cam', 11, 20)
     out += obj(12, 'Alt cam', 11, 20, loc=(1.6, 0, 0))
@@ -155,8 +164,13 @@ def saved_scene(*, bad_corner=False, external=False, linked_camera=False, axis_a
         out += obj(15, 'Render hidden', 1, 21, factor=10, loc=(0, 0, -1), flags=4)
     out += obj(16, 'Unlinked transform parent', 0, loc=(.9, 0, 0), flags=4)
     out += block(b'CA', 'Camera', 20, ident('CA', 'Optics') + struct.pack('<bb2x7f', 0, 0, 20, 32, 24, .1, 100, 0, 0))
-    out += mesh(21, [(-1.6,-1.6,0), (1.6,-1.6,0), (1.6,-.4,0), (-.4,-.4,0), (-.4,1.6,0), (-1.6,1.6,0)],
-                (0,1,2,3,4,99 if bad_corner else 5))
+    if ngon_faces:
+        n = 1024
+        points = [(math.cos(2*math.pi*i/n), math.sin(2*math.pi*i/n), 0) for i in range(n)]
+        out += mesh(21, points, list(range(n))*ngon_faces, tuple(range(0, n*(ngon_faces+1), n)))
+    else:
+        out += mesh(21, [(-1.6,-1.6,0), (1.6,-1.6,0), (1.6,-.4,0), (-.4,-.4,0), (-.4,1.6,0), (-1.6,1.6,0)],
+                    (0,1,2,3,4,99 if bad_corner else 5))
     # A different mesh purposely reuses every owner-local DATA address.
     triangle = [(1.3,.7,0), (2,.7,0), (1.65,1.4,0)]
     if baked:

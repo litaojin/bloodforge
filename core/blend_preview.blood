@@ -209,56 +209,71 @@ priv fn blend_preview_links(data: [u8], ctx: BlendContext, scene_block: BlendBlo
     }
     let layers = if layer is .Some(row) { blend_list(data, ctx.dna, row, "layer_collections")? }
                  else { BlendList { first: 0, last: 0 } }
-    blend_collection_links(data, ctx, scene_block.owner, scene, layers)?
+    blend_collection_links(data, ctx, scene_block.owner, scene, layers, false)?
 }
 
-priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuning: BeautyTuning)
-    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
-    let output = options.output
-    if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
-    let ctx = blend_context(data, true)?
-    let legacy = ctx.blocks.version is .V45
-    let (scene_block, scene, layer) = blend_saved_scene(data, ctx)?
-    let links = blend_preview_links(data, ctx, scene_block, scene, layer)?
-    let camera_addr = blend_pointer(data, ctx.dna, scene, "camera")?
-    let requested = options.camera
+priv fn blend_require_camera_less(data: [u8], ctx: BlendContext, owner: u64,
+                                  scene: BlendRecord, camera_addr: u64) fails { StageError } {
+    if camera_addr != 0 { fail StageError { reason: "--fixed-camera cannot be used with a saved active camera" } }
+    let dna = ctx.dna
+    let markers = blend_list(data, dna, scene, "markers")?
+    for link in blend_links(data, ctx, markers, owner, "TimeMarker", "", false)? {
+        let marker = blend_record(dna, blend_local(ctx, link.address, owner, "TimeMarker")?, "TimeMarker")?
+        if blend_pointer(data, dna, marker, "camera")? != 0 {
+            fail StageError { reason: "--fixed-camera cannot be used with a saved camera marker" }
+        }
+    }
+    // Check saved scene membership, not just the renderable view layer.
+    let members = blend_collection_links(data, ctx, owner, scene, BlendList { first: 0, last: 0 }, true)?
+    let visited: Set<u64> = Set.new()
+    for link in members {
+        if !visited.insert(link.address) { continue }
+        let block = blend_id(data, ctx, link.address, BLEND_OB, "object")?
+        // A placeholder is only an ID header, not an Object with a type.
+        if block.code == BLEND_LINK_PLACEHOLDER {
+            fail StageError { reason: "--fixed-camera cannot verify scene membership: linked Blender object; external libraries are not opened" }
+        }
+        if blend_integer(data, dna, blend_record(dna, block, "Object")?, "type")? == 11 {
+            fail StageError { reason: "--fixed-camera cannot be used with a saved camera object; specify --camera NAME" }
+        }
+    }
+}
+
+priv fn blend_saved_snapshot_camera(data: [u8], ctx: BlendContext, links: Vec<BlendLink>,
+                                    camera_addr: u64, requested: str) -> (BlendBlock, BlendObject) fails { StageError } {
+    let selected = camera_addr
     if !requested.is_empty() {
-        camera_addr = 0
+        selected = 0
         for link in links {
             let block = blend_id(data, ctx, link.address, BLEND_OB, "object")?
             if block.code == BLEND_LINK_PLACEHOLDER { continue }
             let row = blend_record(ctx.dna, block, "Object")?
             if blend_integer(data, ctx.dna, row, "type")? == 11 && blend_id_name(data, ctx.dna, row, "OB")? == requested {
-                if camera_addr != 0 && camera_addr != link.address { fail StageError { reason: "ambiguous camera: $requested" } }
-                camera_addr = link.address
+                if selected != 0 && selected != link.address { fail StageError { reason: "ambiguous camera: $requested" } }
+                selected = link.address
             }
         }
-        if camera_addr == 0 { fail StageError { reason: "unknown camera: $requested" } }
+        if selected == 0 { fail StageError { reason: "unknown camera: $requested" } }
     }
-    if camera_addr == 0 { fail StageError { reason: "Blender scene has no saved active camera; specify --camera NAME" } }
-    let cb = blend_id(data, ctx, camera_addr, BLEND_OB, "camera object")?
+    if selected == 0 { fail StageError { reason: "Blender scene has no saved active camera; specify --camera NAME" } }
+    let cb = blend_id(data, ctx, selected, BLEND_OB, "camera object")?
     let camera_obj = blend_object(data, ctx, cb)?
     if camera_obj.linked || (camera_obj.data_block.is_none() && camera_obj.data_name.is_some()) {
         fail StageError { reason: "unresolved linked Blender camera; specify a local --camera NAME" }
     }
     if camera_obj.kind != 11 { fail StageError { reason: "saved Blender active camera is not a Camera object" } }
-    let r = blend_embedded(ctx.dna, scene, "r", "RenderData")?
-    let (width, height) = blend_snapshot_size(data, ctx.dna, r, options)?
-    let trace = handle != 0 && !options.color
-    if trace && width*height*tuning.spp*tuning.depth > 1000000000 {
-        fail StageError { reason: "beauty exceeds the pixel-samples-depth work limit; lower --width, --height, --spp or --depth" }
-    }
-    let xasp = blend_float(data, ctx.dna, r, "xasp")?
-    let yasp = blend_float(data, ctx.dna, r, "yasp")?
-    if xasp <= 0.0 || yasp <= 0.0 { fail StageError { reason: "invalid Blender pixel aspect" } }
-    let camera = blend_snapshot_camera(data, ctx, camera_obj, width.to_f64()*xasp/(height.to_f64()*yasp))?
-    let matrices: Map<u64, BlendWorld> = Map.new()
+    (cb, move camera_obj)
+}
+
+priv fn blend_snapshot_camera_world(data: [u8], ctx: BlendContext, cb: BlendBlock, camera_obj: BlendObject,
+                                    mut matrices: Map<u64, BlendWorld>) -> StageMatrix
+    needs { std.sys.Stdio } fails { StageError } {
     let world = match blend_world_matrix(data, ctx, cb, mut matrices)? {
         .Matrix(world) => world,
         .LinkedParent => fail StageError { reason: "unresolved linked parent for Blender camera; specify a local --camera NAME" },
         .SpecialParent => fail StageError { reason: "unsupported non-object parenting for Blender camera; specify --camera NAME for a supported camera" },
     }
-    if legacy {
+    if ctx.blocks.version is .V45 {
         if camera_obj.data_block is .Some(index) {
             if blend_pointer(data, ctx.dna, blend_record(ctx.dna, ctx.blocks.rows[index], "Camera")?, "adt")? != 0 {
                 std.sys.Stdio.eprintln("bloodforge stage: ${camera_obj.name}: saved camera optics animation/drivers not evaluated; using authored optics")
@@ -270,18 +285,62 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         let column = normalize([world.rows[0][axis], world.rows[1][axis], world.rows[2][axis], 0.0])?
         for i in 0..3 { world.rows[i][axis] = column[i] }
     }
+    world
+}
+
+priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuning: BeautyTuning)
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    let output = options.output
+    if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
+    let ctx = blend_context(data, true)?
+    let legacy = ctx.blocks.version is .V45
+    let (scene_block, scene, layer) = blend_saved_scene(data, ctx)?
+    let links = blend_preview_links(data, ctx, scene_block, scene, layer)?
+    let camera_addr = blend_pointer(data, ctx.dna, scene, "camera")?
+    let saved_camera: Option<(BlendBlock, BlendObject)> = if options.fixed_camera.is_some() {
+        blend_require_camera_less(data, ctx, scene_block.owner, scene, camera_addr)?
+        .None
+    } else { .Some(blend_saved_snapshot_camera(data, ctx, links, camera_addr, options.camera)?) }
+    let r = blend_embedded(ctx.dna, scene, "r", "RenderData")?
+    let (width, height) = blend_snapshot_size(data, ctx.dna, r, options)?
+    let trace = handle != 0 && !options.color
+    if trace && width*height*tuning.spp*tuning.depth > 1000000000 {
+        fail StageError { reason: "beauty exceeds the pixel-samples-depth work limit; lower --width, --height, --spp or --depth" }
+    }
+    let xasp = blend_float(data, ctx.dna, r, "xasp")?
+    let yasp = blend_float(data, ctx.dna, r, "yasp")?
+    if xasp <= 0.0 || yasp <= 0.0 { fail StageError { reason: "invalid Blender pixel aspect" } }
+    let aspect = width.to_f64()*xasp/(height.to_f64()*yasp)
+    let matrices: Map<u64, BlendWorld> = Map.new()
+    let (camera, world, name) = if saved_camera is .Some((cb, object)) {
+        let optics = blend_snapshot_camera(data, ctx, object, aspect)?
+        let pose = blend_snapshot_camera_world(data, ctx, cb, object, mut matrices)?
+        (optics, move pose, object.name.clone())
+    } else {
+        let .Some(fixed) = options.fixed_camera else { fail StageError { reason: "missing fixed camera" } }
+        let half_x = fixed.half_y * aspect
+        if aspect < 1e-12 || aspect > 1e12 || half_x < 1e-80 || !std.f64.is_finite(half_x) {
+            fail StageError { reason: "--fixed-camera projection is outside numeric limits" }
+        }
+        let optics = PreviewCamera { index: 0, near: 0.01, far: 10000.0, half_x, half_y: fixed.half_y }
+        (optics, fixed.world.clone(), "fixed camera")
+    }
     let color_scene: Option<StaticColorScene> = if options.color {
         .Some(StaticColorScene {
             name: blend_id_name(data, ctx.dna, scene, "SC")?,
             layer: if layer is .Some(row) { blend_name(data, ctx.dna, row, "")? } else { "no saved view layer" },
             frame: blend_integer(data, ctx.dna, r, "cfra")?,
             subframe: blend_float(data, ctx.dna, r, "subframe")?,
-            camera_name: camera_obj.name.clone(), camera, camera_world: world.clone(), width, height,
+            camera_name: name.clone(), camera, camera_world: world.clone(), width, height,
         })
     } else { .None }
     let view = if color_scene is .Some(saved) { preview_view(saved.camera_world)? } else { preview_view(world)? }
     let raster = if trace { preview_raster(0, 0) } else { preview_raster(width, height) }
-    if legacy { raster.tessellation_left = .Some(BLEND_VIDEO_GEOMETRY_WORK) }
+    // Keep the existing job-wide ear-test budget even when the fixed-camera
+    // route opts into larger faces, including on 5.2.
+    let fixed = options.fixed_camera.is_some()
+    let corner_limit = if fixed { BLEND_FIXED_FACE_CORNERS } else { BLEND_FACE_CORNERS }
+    if legacy || fixed { raster.tessellation_left = .Some(BLEND_VIDEO_GEOMETRY_WORK) }
     let material_output = if options.color { blend_color_output(data, ctx.dna, r) } else { BlendOutputPolicy.Cycles }
     let beauty = BlendBeauty { handle, material_output }
     let color_draw = StaticColorDraw { handle }
@@ -330,7 +389,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
                 continue
             }
         }
-        if kind == 2 && !trace && !options.color && !legacy {
+        if kind == 2 && !trace && !options.color && !legacy && options.fixed_camera.is_none() {
             let issue = blend_curve_object_issue(data, ctx.dna, object)?
             let reason = if !issue.is_empty() { issue.clone() } else {
                 let addr = blend_pointer(data, ctx.dna, object, "data")?
@@ -358,7 +417,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         if kind != 1 {
             if kind != 0 && kind != 10 && kind != 11 {
                 stats.unsupported += 1
-                if legacy {
+                if legacy || options.fixed_camera.is_some() {
                     let object_name = blend_id_name(data, ctx.dna, object, "OB")?
                     std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported Blender object type $kind; skipped in base-mesh $preview_kind snapshot")
                 }
@@ -415,10 +474,10 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
             }
         } else {
             let model_view = if trace { matrix.clone() } else { compose(view, matrix) }
-            blend_draw_mesh(data, ctx, b, mesh, camera, model_view, generated, mut raster, mut materials, mut stats, mut beauty)?
+            blend_draw_mesh(data, ctx, b, mesh, camera, model_view, generated, corner_limit,
+                            mut raster, mut materials, mut stats, mut beauty)?
         }
     }
-    let name = camera_obj.name
     if beveled > 0 { std.sys.Stdio.eprintln("bloodforge stage: local static Bevel geometry prepared for $beveled mesh objects") }
     if trace {
         let frame = blend_integer(data, ctx.dna, r, "cfra")?
