@@ -97,6 +97,14 @@ priv fn blend_blocks(data: [u8]) -> BlendBlocks fails { StageError } {
 }
 
 priv fn blend_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
+    let (data, _) = blend_read_source(path, false)?
+    move data
+}
+
+// Hash exactly the bytes passed to the parser or decoder, not a second read
+// of a pathname that could have been replaced. Existing callers skip hashing.
+priv fn blend_read_source(path: str, identify: bool) -> (Vec<u8>, [u8; 32])
+    needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .ReadNonBlock)?
     defer std.sys.Fs.close_quiet(move fd)
     let info = std.sys.Fs.stat_fd(fd)?
@@ -107,14 +115,20 @@ priv fn blend_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { StageError
     let prefix = std.sys.Fs.read_exact_at(fd, 0, 4)?
     let magic = std.bytes.load_u32_le(prefix, 0).to_u64()
     if magic == std.compress.zstd.FRAME_MAGIC || std.compress.zstd.is_skippable_magic(magic) {
-        return blend_zstd(fd, info.len)?
+        let hash = std.hash.Blake3.new()
+        let decoded = blend_zstd(fd, info.len, identify, mut hash)?
+        if identify && info != std.sys.Fs.stat_fd(fd)? { fail StageError { reason: ".blend input changed during read" } }
+        return (move decoded, if identify { hash.finish() } else { [0; 32] })
     }
-    std.sys.Fs.read_exact_at(fd, 0, info.len)?
+    let data = std.sys.Fs.read_exact_at(fd, 0, info.len)?
+    if identify && info != std.sys.Fs.stat_fd(fd)? { fail StageError { reason: ".blend input changed during read" } }
+    let identity: [u8; 32] = if identify { std.hash.blake3(data.view_of()) } else { [0; 32] }
+    (move data, identity)
 }
 
 // Keep compressed input in bounded chunks; retain the decoded data for the
 // second pass over saved pointers after DNA1 has been parsed.
-priv fn blend_zstd(fd: std.os.Fd, len: u64) -> Vec<u8> needs { std.sys.Fs }
+priv fn blend_zstd(fd: std.os.Fd, len: u64, identify: bool, mut hash: std.hash.Blake3) -> Vec<u8> needs { std.sys.Fs }
     fails { StageError, std.sys.IoError } {
     let opts = std.compress.zstd.DecodeOptions.strict_window(BLEND_MAX_FILE, 8388608)
     let decoder = std.compress.zstd.Decoder.with_options(opts)
@@ -123,6 +137,7 @@ priv fn blend_zstd(fd: std.os.Fd, len: u64) -> Vec<u8> needs { std.sys.Fs }
     let chunk_size: u64 = 1048576
     while at < len {
         let chunk = std.sys.Fs.read_exact_at(fd, at, std.num.min(chunk_size, len - at))?
+        if identify { hash.update(chunk.view_of()) }
         let used: u64 = 0
         loop {
             let (consumed, produced) = decoder.push_bounded(chunk[used..chunk.len()], chunk_size, mut out) catch {

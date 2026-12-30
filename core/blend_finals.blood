@@ -1,0 +1,218 @@
+namespace bloodforge
+
+// Bump the appropriate revision whenever render/reader semantics or the
+// on-disk format change. The EXR job digest covers this entire record.
+priv const FINALS_REVISION: str = "bloodforge-finals=1\nrenderer=cpu-bvh-2\nformat=exr-rgb-float32-scanline-1"
+
+priv fn finals_error(reason: str) -> StageError {
+    StageError { reason: "native .blend finals: $reason" }
+}
+
+priv fn finals_prepare(move source: BlendVideoInput, handle: u64)
+    -> BeautyWorld needs { BeautyCpu, PreviewTextureRead, std.sys.Stdio } fails { StageError } {
+    let data = source.data.view_of()
+    let ctx = source.ctx
+    let (_, scene, links) = blend_preview_scene(data, ctx)?
+    let beauty = BlendBeauty { handle }
+    let stats = BlendPreviewStats {}
+    let masks: Map<u64, bool> = Map.new()
+    let raster = preview_raster(0, 0)
+    raster.tessellation_left = .Some(BLEND_VIDEO_GEOMETRY_WORK)
+    // World-space triangle submission never consumes the raster camera.
+    let unused_camera = PreviewCamera { index: 0, near: 0.0, far: 0.0, half_x: 0.0, half_y: 0.0 }
+    for item in source.meshes {
+        blend_draw_mesh(data, ctx, item.object, item.mesh, unused_camera, item.matrix, false,
+                        mut raster, mut masks, mut stats, mut beauty)?
+    }
+    if stats.triangles == 0 { fail finals_error("no renderable surface triangles") }
+    let seen: Set<u64> = Set.new()
+    for link in links {
+        if !seen.insert(link.address) { continue }
+        let b = blend_id(data, ctx, link.address, BLEND_OB, "object")?
+        let row = blend_record(ctx.dna, b, "Object")?
+        if blend_integer(data, ctx.dna, row, "type")? != 10 { continue }
+        if blend_pointer(data, ctx.dna, row, "adt")? != 0 {
+            fail finals_error("lights must not have Object animation or drivers")
+        }
+        if (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 { continue }
+        if blend_pointer(data, ctx.dna, row, "parent")? != 0 || blend_pointer(data, ctx.dna, row, "track")? != 0 ||
+           blend_list(data, ctx.dna, row, "constraints")?.first != 0 {
+            fail finals_error("lights must be unparented and unconstrained")
+        }
+        let lamp = blend_id(data, ctx, blend_pointer(data, ctx.dna, row, "data")?, BLEND_LA, "light")?
+        if blend_pointer(data, ctx.dna, blend_record(ctx.dna, lamp, "Lamp")?, "adt")? != 0 {
+            fail finals_error("Light data animation and drivers are not supported")
+        }
+        beauty_light(data, ctx, lamp, blend_local_matrix(data, ctx.dna, row)?, mut beauty)?
+    }
+    let world_addr = blend_pointer(data, ctx.dna, scene, "world")?
+    if world_addr != 0 {
+        let world = blend_id(data, ctx, world_addr, BLEND_WO, "world")?
+        let row = blend_record(ctx.dna, world, "World")?
+        if blend_pointer(data, ctx.dna, row, "adt")? != 0 {
+            fail finals_error("World animation and drivers are not supported")
+        }
+        let tree_addr = blend_pointer(data, ctx.dna, row, "nodetree")?
+        if tree_addr != 0 {
+            let tree = blend_record(ctx.dna, blend_owned_required(ctx, world, tree_addr, "World node tree")?, "bNodeTree")?
+            if blend_pointer(data, ctx.dna, tree, "adt")? != 0 {
+                fail finals_error("World node tree animation and drivers are not supported")
+            }
+        }
+    }
+    let sky = beauty_world(data, ctx, scene, mut beauty)?
+    std.sys.Stdio.eprintln("bloodforge finals: ${stats.triangles} triangles; ${beauty.unsupported_lights} unsupported and ${beauty.partial_lights} approximated lights; ${beauty.fallback_shaders} surface and ${beauty.fallback_colors} base-color fallbacks; unsupported World: ${beauty.unsupported_world}")
+    std.sys.Stdio.eprintln("bloodforge finals: ${stats.omitted_faces} omitted faces; ${beauty.failed_textures} failed/unsupported image bindings, ${beauty.missing_uv_faces} textured faces without UVs, ${beauty.invalid_uv_triangles} invalid UV triangles; ${stats.bad_polys} untessellated/degenerate polygons, ${beauty.degenerate_triangles} degenerate triangles")
+    sky
+}
+
+priv fn finals_camera(timeline: BlendVideoTimeline, i: u64) -> (PreviewCamera, StageMatrix) fails { StageError } {
+    let frame = timeline.first_frame + i.to_i64()
+    let index = blend_video_camera_index(timeline.cuts, frame)
+    let .Some(camera) = timeline.cameras.get_view(index) else { fail finals_error("invalid camera timeline") }
+    let world = match camera.view {
+        .Fixed(world, _) => world,
+        .Animated(motion) => blend_camera_matrix(motion, frame.to_f64())?,
+    }
+    (camera.optics, world)
+}
+
+priv fn finals_render_rows(handle: u64, timeline: BlendVideoTimeline, options: BeautyOptions,
+                           sky: BeautyWorld, i: u64) -> Vec<u8> needs { BeautyCpu } fails { StageError } {
+    let (optics, world) = finals_camera(timeline, i)?
+    let a = beauty_camera_values(optics, world, 0.0, sky)
+    let w = options.preview.width
+    let h = options.preview.height
+    let bytes = (8+12*w)*h
+    let rows = Vec.filled<u8>(bytes, 0)
+    let tuning = options.tuning
+    if BeautyCpu.render_linear(handle, a, w.to_u32(), h.to_u32(), tuning.spp.to_u32(), tuning.depth.to_u32(),
+                               tuning.threads.to_u32(), mut rows.items.slice_mut(0, bytes)) == 0 {
+        fail finals_error("could not build the BVH or render within numeric/memory limits")
+    }
+    rows
+}
+
+priv fn finals_frame_path(output: str, i: u64) -> str {
+    let digits = "$i"
+    let prefix = "000000"
+    let zeroes = prefix[0..6-digits.len()]
+    std.path.join(output, "frame-$zeroes$digits.exr")
+}
+
+priv fn finals_probe(handle: u64, timeline: BlendVideoTimeline, options: BeautyOptions,
+                     sky: BeautyWorld, fps: u64, frames: u64, prepare_ns: u64)
+    needs { BeautyCpu, std.sys.Stdio } fails { StageError, std.sys.IoError } {
+    let probes: Vec<str> = []
+    let last = frames-1
+    let ns_sum: u64 = 0
+    for i in 0..frames {
+        if i != 0 && i != last/2 && i != last { continue }
+        let start = std.perf.now_ns()
+        let _ = finals_render_rows(handle, timeline, options, sky, i)?
+        let elapsed = std.perf.now_ns()-start
+        ns_sum += elapsed
+        let frame = timeline.first_frame+i.to_i64()
+        probes.push("{\"index\":$i,\"saved_frame\":$frame,\"trace_ns\":$elapsed}")
+    }
+    let estimate = ns_sum/probes.len()*frames
+    let results = std.text.join(probes, ",")
+    std.sys.Stdio.write_out("{\"width\":${options.preview.width},\"height\":${options.preview.height},\"fps\":$fps,\"frames\":$frames,\"prepare_ns\":$prepare_ns,\"estimated_trace_ns\":$estimate,\"probes\":[$results]}\n")?
+}
+
+priv fn render_blend_finals(path: str, mut options: BeautyOptions)
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    let start = std.perf.now_ns()
+    let (data, source_hash) = blend_read_source(path, !options.probe)?
+    // Enable the video reader's static-material checks, not its raster renderer.
+    options.preview.color = true
+    let (source, timeline, fps, frames) = prepare_blend_video(move data, mut options.preview, true)?
+    let w = options.preview.width
+    let h = options.preview.height
+    let aspect = timeline.pixel_aspect.to_f32()
+    if aspect <= 0.0 || !std.f32.is_finite(aspect) { fail finals_error("pixel aspect is outside EXR numeric limits") }
+    if w*h > 16000000 || w*h*options.tuning.spp*options.tuning.depth > 1000000000/frames ||
+       ((12*w+16)*h+1024)*frames > 512*1024*1024 {
+        fail finals_error("work limit exceeded; reduce time span, resolution, spp or depth")
+    }
+    let handle = BeautyCpu.create_finals()
+    if handle == 0 { fail finals_error("unable to allocate beauty scene") }
+    defer BeautyCpu.destroy(handle)
+    let sky = finals_prepare(move source, handle)?
+    if BeautyCpu.prepare(handle) == 0 { fail finals_error("unable to build beauty BVH within memory limits") }
+    if options.probe {
+        finals_probe(handle, timeline, options, sky, fps, frames, std.perf.now_ns()-start)?
+        return
+    }
+    let output = options.preview.output
+    let flavor = std.path.host_flavor()
+    let leaf = std.path.file_name_view_in(flavor, output) ?? ""
+    if std.path.is_sep_in(flavor, output.byte(output.len()-1)) || leaf.is_empty() || leaf == "." || leaf == ".." {
+        fail finals_error("output must name a directory without a trailing separator")
+    }
+    if !options.resume { std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_str(output), 448)? }
+    if std.sys.Fs.lstat(output)?.kind != .Dir { fail finals_error("output must be a real directory") }
+    let record_path = std.path.join(output, "job.txt")
+    if options.resume {
+        let checkpoint = std.sys.Fs.lstat(record_path) catch {
+            std.sys.IoError { .. } => fail finals_error("missing or invalid job checkpoint: $record_path"),
+        }
+        if checkpoint.kind != .File { fail finals_error("missing or invalid job checkpoint: $record_path") }
+    }
+    let .Some(lock) = std.sys.Fs.try_lock_path(record_path)? else { fail finals_error("job directory is busy") }
+    defer std.sys.Fs.Lock.release(move lock)
+    let first = timeline.first_frame
+    let source_id = std.enc.hex_str(source_hash)
+    let record = "$FINALS_REVISION\nsource-blake3=$source_id\nwidth=$w\nheight=$h\nfps=$fps\nfirst=$first\nframes=$frames\nspp=${options.tuning.spp}\ndepth=${options.tuning.depth}\n"
+    let record_bytes = std.bytes.of_str(record)
+    let job = std.enc.hex_str(std.hash.blake3(record_bytes))
+    let header_len = finals_exr_header(w, h, aspect, job, first, 0, job).len()
+    let complete = Vec.filled<bool>(frames, false)
+    if options.resume {
+        let saved = std.sys.Fs.read_regular_bounded_nofollow(record_path, 1024) catch {
+            std.sys.IoError { .. } => fail finals_error("missing or invalid job checkpoint: $record_path"),
+        }
+        if saved.view_of() != record_bytes.view_of() { fail finals_error("job mismatch: source, render settings or format/renderer revision changed") }
+        // Preflight every expected destination before writing any missing frame.
+        for i in 0..frames {
+            complete[i] = finals_validate_frame(finals_frame_path(output, i), w, h, aspect, job, first+i.to_i64(), i, header_len)?
+        }
+    } else {
+        finals_publish(record_path, record_bytes, [])?
+    }
+    for i in 0..frames {
+        if complete[i] { continue }
+        let rows = finals_render_rows(handle, timeline, options, sky, i)?
+        let hash = std.enc.hex_str(std.hash.blake3(rows))
+        let header = finals_exr_header(w, h, aspect, job, first+i.to_i64(), i, hash)
+        finals_publish(finals_frame_path(output, i), header.view_of(), rows.view_of())?
+    }
+}
+
+priv fn stage_blend_finals(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } {
+    if argv.len() < 3 {
+        std.sys.Stdio.eprintln("usage: bloodforge stage finals FILE.blend [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--spp N] [--depth N] [--threads N] (--probe | [--resume] -o DIRECTORY)")
+        return 2
+    }
+    let path = argv[2]
+    if !std.text.lower(path).ends_with(".blend") {
+        std.sys.Stdio.eprintln("bloodforge stage: native finals input must be a .blend file")
+        return 2
+    }
+    let options = beauty_options(argv, true) catch {
+        StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage: $reason"); return 2 }
+    }
+    render_blend_finals(path, mut options) catch {
+        StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage: $reason"); return 1 },
+        std.sys.IoError { path: failed_path, kind } => {
+            std.sys.Stdio.eprintln("bloodforge stage: finals I/O error ($kind): $failed_path")
+            return 1
+        },
+    }
+    if options.probe { return 0 }
+    let output = options.preview.output
+    std.sys.Stdio.write_out("$output\n") catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bloodforge stage: unable to write stdout"); return 1 }
+    }
+    0
+}

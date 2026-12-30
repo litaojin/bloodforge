@@ -27,6 +27,7 @@ priv struct BlendVideoTimeline {
     cuts: Vec<BlendCameraCut>
     first_frame: i64
     meters_per_unit: f64 = 1.0
+    pixel_aspect: f64 = 1.0
 }
 
 priv struct BlendVideoCamera {
@@ -36,7 +37,7 @@ priv struct BlendVideoCamera {
 }
 
 priv enum BlendVideoCameraView {
-    Fixed(StageMatrix),
+    Fixed(StageMatrix, StageMatrix), // camera-to-world, raster view
     Animated(BlendCameraMotion),
 }
 
@@ -126,7 +127,8 @@ priv fn blend_video_camera_view(data: [u8], ctx: BlendContext, block: BlendBlock
     for i in 0..3 {
         if scale[i] != 1.0 || delta[i] != 1.0 { fail blend_video_error("fixed cameras must have unit scale") }
     }
-    .Fixed(preview_view(blend_local_matrix(data, dna, row)?)?)
+    let world = blend_local_matrix(data, dna, row)?
+    .Fixed(world, preview_view(world)?)
 }
 
 priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: BlendRecord,
@@ -499,7 +501,7 @@ priv fn blend_video_pose(source: BlendVideoTimeline, i: u64) -> (PreviewCamera, 
     let index = blend_video_camera_index(source.cuts, frame)
     let .Some(camera) = source.cameras.get_view(index) else { fail blend_video_error("invalid camera timeline") }
     let view = match camera.view {
-        .Fixed(view) => view,
+        .Fixed(_, view) => view,
         .Animated(motion) => preview_view(blend_camera_matrix(motion, frame.to_f64())?)?,
     }
     (camera.optics, view)
@@ -534,7 +536,7 @@ priv fn blend_video_raster(camera: PreviewCamera, view: StageMatrix, options: Pr
     move raster
 }
 
-priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions)
+priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, finals: bool = false)
     -> (BlendVideoInput, BlendVideoTimeline, u64, u64) fails { StageError } {
     if !options.camera.is_empty() { fail blend_video_error("uses the saved active camera or timeline cameras; omit --camera") }
     let ctx = blend_context(data)?
@@ -570,7 +572,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions)
         fail blend_video_error("render borders and multiview are not supported")
     }
     let (width, height) = blend_snapshot_size(data, dna, r, options)?
-    if width % 2 != 0 || height % 2 != 0 {
+    if !finals && (width % 2 != 0 || height % 2 != 0) {
         let target = if options.data_pass != .Off { "alignment to MP4" } else { "MP4" }
         fail blend_video_error("$target requires even width and height")
     }
@@ -608,7 +610,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions)
     let material_output = if options.color || options.data_pass != .Off { blend_color_output(data, dna, r) } else { BlendOutputPolicy.Clay }
     let meters_per_unit = if options.data_pass == .LinearDepth { blend_depth_unit_scale(data, dna, scene)? } else { 1.0 }
     let input = BlendVideoInput { data: move data, ctx: move ctx, meshes: move meshes, material_output }
-    let timeline = BlendVideoTimeline { cameras: move cameras, cuts: move cuts, first_frame, meters_per_unit }
+    let timeline = BlendVideoTimeline { cameras: move cameras, cuts: move cuts, first_frame, meters_per_unit, pixel_aspect: xasp/yasp }
     (move input, move timeline, fps.to_u64(), frames)
 }
 

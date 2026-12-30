@@ -64,7 +64,11 @@ priv fn beauty_packed_image(data: [u8], ctx: BlendContext, addr: u64, handle: u6
     if n <= 0 || n > 33554432 { return 0 }
     let raw = blend_owned_required(ctx, b, blend_pointer(data, ctx.dna, file, "data")?, "packed image bytes")?
     if n.to_u64() > raw.len { return 0 }
-    BeautyCpu.texture(handle, data[raw.at..(raw.at+n.to_u64())])
+    let tex = BeautyCpu.texture(handle, data[raw.at..(raw.at+n.to_u64())])
+    // The native finals scene uses out-of-range IDs for fatal decode failures.
+    if tex == std.u32.MAX { fail finals_error("aggregate packed-image decode budget exceeded") }
+    if tex == std.u32.MAX-1 { fail finals_error("packed-image decoder allocation failed") }
+    tex
 }
 
 priv fn beauty_texture(data: [u8], ctx: BlendContext, graph: BlendGraph, principled: BlendBlock, mut scene: BlendBeauty)

@@ -1,0 +1,98 @@
+namespace bloodforge
+
+priv fn finals_exr_attribute(mut out: std.bytes.Bytes, name: str, kind: str, value: [u8]) {
+    out.push_str(name)
+    out.push_byte(0)
+    out.push_str(kind)
+    out.push_byte(0)
+    out.push_u32_le(value.len().to_u32())
+    out.push_bytes(value)
+}
+
+priv fn finals_exr_header(w: u64, h: u64, aspect: f32, job: str, frame: i64, index: u64, rows_hash: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(1024+8*h)
+    out.push_u32_le(20000630)
+    out.push_u32_le(2)
+    let channels = std.bytes.Bytes.new()
+    for name in [66u8, 71, 82] {
+        channels.push_byte(name)
+        channels.push_byte(0)
+        channels.push_u32_le(2) // FLOAT
+        channels.push_u32_le(0) // pLinear and reserved bytes
+        channels.push_u32_le(1)
+        channels.push_u32_le(1)
+    }
+    channels.push_byte(0)
+    let window = std.bytes.Bytes.new()
+    window.push_u64_le(0)
+    window.push_u32_le((w-1).to_u32())
+    window.push_u32_le((h-1).to_u32())
+    finals_exr_attribute(mut out, "channels", "chlist", channels.view_of())
+    finals_exr_attribute(mut out, "compression", "compression", [0])
+    finals_exr_attribute(mut out, "dataWindow", "box2i", window.view_of())
+    finals_exr_attribute(mut out, "displayWindow", "box2i", window.view_of())
+    finals_exr_attribute(mut out, "lineOrder", "lineOrder", [0])
+    let number = std.bytes.Bytes.new()
+    number.push_u32_le(std.f32.to_bits(aspect))
+    finals_exr_attribute(mut out, "pixelAspectRatio", "float", number.view_of())
+    finals_exr_attribute(mut out, "screenWindowCenter", "v2f", [0, 0, 0, 0, 0, 0, 0, 0])
+    finals_exr_attribute(mut out, "screenWindowWidth", "float", [0, 0, 128, 63])
+    let chroma = std.bytes.Bytes.new()
+    let rec709: [f32; 8] = [0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290]
+    for v in rec709 { chroma.push_u32_le(std.f32.to_bits(v)) }
+    finals_exr_attribute(mut out, "chromaticities", "chromaticities", chroma.view_of())
+    number.clear()
+    number.push_u32_le((if frame < 0 { 4294967296+frame } else { frame }).to_u32())
+    finals_exr_attribute(mut out, "bfSavedFrame", "int", number.view_of())
+    number.clear()
+    number.push_u32_le(index.to_u32())
+    finals_exr_attribute(mut out, "bfClipIndex", "int", number.view_of())
+    finals_exr_attribute(mut out, "bfJob", "string", std.bytes.of_str(job))
+    finals_exr_attribute(mut out, "bfRowsBlake3", "string", std.bytes.of_str(rows_hash))
+    out.push_byte(0)
+    let at = out.len()+8*h
+    for y in 0..h { out.push_u64_le(at+y*(8+12*w)) }
+    out
+}
+
+priv fn finals_validate_frame(path: str, w: u64, h: u64, aspect: f32, job: str, frame: i64, i: u64, header_len: u64)
+    -> bool needs { std.sys.Fs } fails { StageError } {
+    let total = header_len+(8+12*w)*h
+    let file = std.sys.Fs.read_regular_bounded_nofollow(path, total) catch {
+        err => {
+            if err.kind == .NotFound { return false }
+            fail finals_error("invalid completed frame (cannot read regular EXR): $path")
+        },
+    }
+    let raw = file.view_of()
+    if raw.len() != total { fail finals_error("invalid completed frame (wrong EXR length): $path") }
+    let hash = std.enc.hex_str(std.hash.blake3(raw[header_len..total]))
+    let expected = finals_exr_header(w, h, aspect, job, frame, i, hash)
+    if raw[0..header_len] != expected.view_of() {
+        fail finals_error("invalid completed frame (header, job, index or checksum): $path")
+    }
+    true
+}
+
+priv fn finals_publish(output: str, header: [u8], rows: [u8])
+    needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
+    let staging = std.sys.AtomicFile.create(output, 384)?
+    try {
+        std.sys.AtomicFile.write_all(staging, header)?
+        std.sys.AtomicFile.write_all(staging, rows)?
+    } catch {
+        err => {
+            std.sys.AtomicFile.abort(move staging)
+            fail err
+        },
+    }
+    let (source, fd) = std.sys.AtomicFile.into_parts(move staging)
+    defer { let _ = try std.sys.Fs.remove_os(source) }
+    std.sys.Fs.close(move fd)?
+    std.sys.Fs.link_os(source, std.path.OsPath.from_str(output)) catch {
+        err => {
+            if err.kind == .Exists { fail finals_error("output already exists: $output") }
+            fail err
+        },
+    }
+}

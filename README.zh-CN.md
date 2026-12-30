@@ -51,11 +51,13 @@ bloodforge stage beauty /path/to/scene.blend --width 800 --spp 24 -o native.png
 
 从源码构建的版本还可从受支持的 `.blend` 视频时间线导出[逐帧对齐的线性深度](stage/README.md#aligned-linear-depth-source-build)、[摄影机空间法线](stage/README.md#aligned-camera-space-normals-source-build)和[物体 ID](stage/README.md#aligned-object-ids-source-build)，无需 FFmpeg。这三种数据通道会[跳过受支持的静态直连 Glass BSDF 面](stage/README.md#data-pass-surface-policy)，其余面保留为基础网格几何。
 
+对支持的静态 `.blend` 场景及已保存的摄影机运镜，源码构建版的 [`stage finals`](stage/README.md#resumable-path-traced-finals-source-build) 可试跑首、中、末帧估时，输出线性 EXR 序列，并在续跑时保留已验证的帧。
+
 ## 兼容范围与限制
 
 - **原生 `.blend` 目前只读。** Stage 读取受支持的已保存网格、灯光、透视摄影机和基础材质。在静态场景中，原生白模和彩色视频在相机绑定标记帧硬切，并支持直接设置的位置与 XYZ 欧拉旋转整帧关键帧，插值可用常量、线性或贝塞尔。不求值通用 Blender 动画、修改器、约束或任意材质节点图。检查命令会列出不支持或被近似的内容；渲染结果不保证与 Cycles 一致。
 - Stage 可检查 `.blend`、`.bfs.json` 和文档约定的 [GLB 子集](stage/README.md#exchange-limits)。只有 `.bfs.json` 工程可导出为 GLB；不支持渲染或转存 GLB。
-- `bloodforge INPUT.bf` 将网格 JSON 写到标准输出。没有顶层 `build`、`inspect` 或 `convert` 子命令，不输出 OBJ、STL 或 `.blend`。不支持旧版或 gzip 压缩的 Blender 文件、beauty 视频、外观配置文件或降噪。
+- `bloodforge INPUT.bf` 将网格 JSON 写到标准输出。没有顶层 `build`、`inspect` 或 `convert` 子命令，不输出 OBJ、STL 或 `.blend`。不支持旧版或 gzip 压缩的 Blender 文件、直出路径追踪 MP4、外观配置文件或降噪。
 
 ## 文档与开发
 

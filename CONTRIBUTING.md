@@ -8,4 +8,6 @@ Use the Blood compiler already on your `PATH` for local development. Run `blood 
 
 Rendering changes should distinguish the native reader, render engine, and encoded output. Use the same scene, camera and timeline for A/B checks; report renderer/backend, unsupported features, cold load and steady render timings separately.
 
+On Linux, `python3 core/tests/verify_finals.py bin/bloodforge /absolute/new/evidence-directory` kills and resumes a real public-fixture finals job, compares it with an uninterrupted render, decodes the EXRs independently, and prepares display-mapped PPMs for a separate review encode. It requires system FFmpeg and `strace`, only for verification. Keep the evidence outside the checkout.
+
 `main` is the integration branch. Use tagged prereleases for review baselines. No open-source license has been selected for BloodForge; third-party dependencies retain their own licenses.

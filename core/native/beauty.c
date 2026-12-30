@@ -7,13 +7,13 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include "preview_material.h"
 #if defined(__linux__) || defined(__APPLE__)
 #define BEAUTY_PTHREAD 1
 #include <pthread.h>
-#include <stdatomic.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sched.h>
@@ -30,12 +30,21 @@ union DecodeBlock {
    struct { size_t bytes; DecodeBlock *next, **link; } heap;
 };
 typedef struct { size_t attempts_left, bytes_left, pixel_work_left; } DecodeWork;
-typedef struct { size_t remaining; DecodeBlock *blocks; DecodeWork *work; } DecodeBudget;
+typedef struct {
+   size_t remaining;
+   DecodeBlock *blocks;
+   DecodeWork *work;
+   int work_exhausted, alloc_failed;
+} DecodeBudget;
 static _Thread_local DecodeBudget *decode_budget;
 
-static int decode_charge_pixels(DecodeWork *work, size_t pixels) {
+static int decode_charge_pixels(DecodeBudget *budget, size_t pixels) {
+   DecodeWork *work = budget->work;
    if (!work) return 1;
-   if (pixels > work->pixel_work_left) return 0;
+   if (pixels > work->pixel_work_left) {
+      budget->work_exhausted = 1;
+      return 0;
+   }
    work->pixel_work_left -= pixels;
    return 1;
 }
@@ -46,7 +55,10 @@ static void *decode_alloc(size_t bytes) {
    size_t total = bytes + sizeof(DecodeBlock);
    if (total > budget->remaining) return NULL;
    DecodeBlock *block = malloc(total);
-   if (!block) return NULL;
+   if (!block) {
+      budget->alloc_failed = 1;
+      return NULL;
+   }
    budget->remaining -= total;
    block->heap.bytes = bytes;
    block->heap.next = budget->blocks;
@@ -94,7 +106,7 @@ static void *decode_realloc(void *ptr, size_t bytes) {
 #define STBI_MAX_DIMENSIONS 8192
 /* Charge each entropy scan using its padded image area, including scans that
  * fail. A progressive JPEG can traverse the same blocks many times. */
-#define STBI_JPEG_SCAN_BUDGET(w, h) decode_charge_pixels(decode_budget->work, (size_t)(w) * (h))
+#define STBI_JPEG_SCAN_BUDGET(w, h) decode_charge_pixels(decode_budget, (size_t)(w) * (h))
 /* stb_image 2.30, upstream 5c205738c191bcb0abc65c4febfa9bd25ff35234;
  * the bundled header includes its license text. */
 #include "vendor/stb_image.h"
@@ -140,7 +152,7 @@ typedef struct {
     Mat *mat; uint32_t nm, cm;
     Light lights[LIGHT_LIMIT]; uint32_t nl;
     Tex tex[TEXTURE_LIMIT]; uint32_t nx, texels;
-    int limited_decode_work;
+    int limited_decode_work, strict_decode;
     DecodeWork decode_work;
     float srgb[256];
 } Scene;
@@ -174,41 +186,60 @@ uint64_t bf_beauty_new_video(void) {
     }
     return id;
 }
+uint64_t bf_beauty_new_finals(void) {
+    uint64_t id = bf_beauty_new_video();
+    Scene *s = (Scene *)(uintptr_t)id;
+    if (s) s->strict_decode = 1;
+    return id;
+}
 void bf_beauty_free(uint64_t id) {
     Scene *s=(Scene *)(uintptr_t)id;
     if (!s) return;
     for (uint32_t i=0;i<s->nx;++i) stbi_image_free(s->tex[i].rgb);
     free(s->tri); free(s->nodes); free(s->mat); free(s);
 }
+/* Finals-only statuses, outside the range of valid texture IDs. */
+#define BEAUTY_TEXTURE_WORK_EXHAUSTED UINT32_MAX
+#define BEAUTY_TEXTURE_ALLOC_FAILED (UINT32_MAX - 1)
 static uint32_t beauty_texture(uint64_t id,const uint8_t *src,size_t n,size_t limit) {
    Scene *s=(Scene *)(uintptr_t)id;
    int w,h;
-   if (!s || !src || decode_budget || s->nx>=TEXTURE_LIMIT || n<8 || n>32u*1024*1024) return 0;
+   if (!s || !src || decode_budget || n<8 || n>32u*1024*1024 ||
+       (!s->strict_decode && s->nx>=TEXTURE_LIMIT)) return 0;
    if (memcmp(src,"\x89PNG\r\n\x1a\n",8) && !(src[0]==255 && src[1]==216 && src[2]==255)) return 0;
    DecodeWork *work = s->limited_decode_work ? &s->decode_work : NULL;
    /* Reserve the full packed length before even asking stb for dimensions.
     * Do not refund work on error; retained texture quotas are separate. */
    if (work) {
-      if (!work->attempts_left || n > work->bytes_left) return 0;
+      if (!work->attempts_left || n > work->bytes_left)
+         return s->strict_decode ? BEAUTY_TEXTURE_WORK_EXHAUSTED : 0;
       --work->attempts_left;
       work->bytes_left -= n;
    }
-   DecodeBudget budget = {limit, NULL, work};
+   if (s->nx>=TEXTURE_LIMIT) return 0;
+   DecodeBudget budget = {.remaining = limit, .work = work};
    decode_budget = &budget;
    unsigned char *rgb = NULL;
    if (stbi_info_from_memory(src,(int)n,&w,&h,NULL) && w>0 && h>0 &&
        w<=STBI_MAX_DIMENSIONS && h<=STBI_MAX_DIMENSIONS &&
        (uint64_t)w*h<=16u*1024*1024 && (uint64_t)w*h<=TEXELS_LIMIT-s->texels &&
-       decode_charge_pixels(work, (size_t)w*h)) {
+       decode_charge_pixels(&budget, (size_t)w*h)) {
       int decoded_w,decoded_h;
       rgb = stbi_load_from_memory(src,(int)n,&decoded_w,&decoded_h,NULL,3);
-      if (rgb && decoded_w==w && decoded_h==h) decode_detach((DecodeBlock *)rgb - 1);
-      else rgb = NULL;
+      if (rgb && (decoded_w!=w || decoded_h!=h)) rgb = NULL;
    }
+   /* Real heap failure is transient, unlike an unsupported input or a
+    * deterministic per-image cap. Never publish a finals fallback for it. */
+   uint32_t fatal = 0;
+   if (s->strict_decode) {
+      if (budget.alloc_failed) fatal = BEAUTY_TEXTURE_ALLOC_FAILED;
+      else if (budget.work_exhausted) fatal = BEAUTY_TEXTURE_WORK_EXHAUSTED;
+   }
+   if (rgb && !fatal) decode_detach((DecodeBlock *)rgb - 1);
    /* Reclaim any scratch left by a decoder error before ending this scope. */
    while (budget.blocks) decode_free(budget.blocks + 1);
    decode_budget = NULL;
-   if (!rgb) return 0;
+   if (fatal || !rgb) return fatal;
    s->texels+=(uint32_t)w*h;
    s->tex[s->nx++]=(Tex){rgb,w,h};
    return s->nx;
@@ -515,31 +546,58 @@ typedef struct {
     V eye,right,up,forward;
     Environment env,background;
     float gain;
+    int linear;
+    _Atomic int invalid_radiance;
 #if BEAUTY_PTHREAD
     _Atomic uint32_t next_row;
 #endif
 } RenderJob;
 
-static void render_rows(const RenderJob *job,uint32_t first,uint32_t end) {
+static void le32(uint8_t *dst,uint32_t x) {
+    dst[0]=(uint8_t)x; dst[1]=(uint8_t)(x>>8); dst[2]=(uint8_t)(x>>16); dst[3]=(uint8_t)(x>>24);
+}
+
+static void le_float(uint8_t *dst,float x) {
+    uint32_t bits;
+    memcpy(&bits,&x,sizeof bits);
+    le32(dst,bits);
+}
+
+static void render_rows(RenderJob *job,uint32_t first,uint32_t end) {
     const double *a=job->camera;
     const uint32_t w=job->w,h=job->h,spp=job->spp,depth=job->depth;
     const V eye=job->eye,right=job->right,up=job->up,forward=job->forward;
     const float gain=job->gain;
     uint8_t *rgb=job->rgb;
-    for (uint32_t y=first;y<end;++y) for (uint32_t x=0;x<w;++x) {
-        V sum=v(0,0,0);
-        uint32_t rng=hash(y*w+x);
-        for (uint32_t j=0;j<spp;++j) {
-            float sx=(2*(x+sample(&rng))/w-1)*(float)a[14]+(float)a[16];
-            float sy=(1-2*(y+sample(&rng))/h)*(float)a[15]+(float)a[17];
-            V d=add(forward,add(scale(right,sx),scale(up,sy)));
-            float length=sqrtf(dot(d,d));
-            if (length<=0) continue;
-            Ray r=ray(eye,scale(d,1/length),(float)a[12]*length,(float)a[13]*length);
-            sum=add(sum,path(job->scene,r,depth,&job->env,&job->background,&rng));
+    for (uint32_t y=first;y<end;++y) {
+        uint8_t *row=job->linear?rgb+(size_t)y*(8+12*w):NULL;
+        if (row) { le32(row,y); le32(row+4,12*w); }
+        for (uint32_t x=0;x<w;++x) {
+            V sum=v(0,0,0);
+            uint32_t rng=hash(y*w+x);
+            for (uint32_t j=0;j<spp;++j) {
+                float sx=(2*(x+sample(&rng))/w-1)*(float)a[14]+(float)a[16];
+                float sy=(1-2*(y+sample(&rng))/h)*(float)a[15]+(float)a[17];
+                V d=add(forward,add(scale(right,sx),scale(up,sy)));
+                float length=sqrtf(dot(d,d));
+                if (length<=0) continue;
+                Ray r=ray(eye,scale(d,1/length),(float)a[12]*length,(float)a[13]*length);
+                sum=add(sum,path(job->scene,r,depth,&job->env,&job->background,&rng));
+            }
+            if (row) {
+                V value=scale(sum,gain);
+                if (!isfinite(value.x) || !isfinite(value.y) || !isfinite(value.z)) {
+                    atomic_store_explicit(&job->invalid_radiance,1,memory_order_relaxed);
+                    return;
+                }
+                le_float(row+8+4*x,value.z);
+                le_float(row+8+4*(w+x),value.y);
+                le_float(row+8+4*(2*w+x),value.x);
+            } else {
+                size_t i=3*((size_t)y*w+x);
+                rgb[i]=channel(gain*sum.x); rgb[i+1]=channel(gain*sum.y); rgb[i+2]=channel(gain*sum.z);
+            }
         }
-        size_t i=3*((size_t)y*w+x);
-        rgb[i]=channel(gain*sum.x); rgb[i+1]=channel(gain*sum.y); rgb[i+2]=channel(gain*sum.z);
     }
 }
 
@@ -568,17 +626,27 @@ static void *render_worker(void *arg) {
 }
 #endif
 
-uint32_t bf_beauty_render(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
-                          uint32_t spp,uint32_t depth,uint32_t threads,uint8_t *rgb,size_t size) {
+uint32_t bf_beauty_prepare(uint64_t id) {
+    Scene *s=(Scene *)(uintptr_t)id;
+    if (s->nt && !s->nn && build(s,0,s->nt,0)==UINT32_MAX) {
+        s->nn=0;
+        return 0;
+    }
+    return 1;
+}
+
+static uint32_t render(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
+                       uint32_t spp,uint32_t depth,uint32_t threads,uint8_t *rgb,size_t size,int linear) {
     Scene *s=(Scene *)(uintptr_t)id;
     uint64_t pixels=(uint64_t)w*h;
     if (n!=47 || !w || !h || !spp || spp>2048 || depth<2 || depth>32 || threads>THREAD_LIMIT ||
-        pixels>UINT64_C(1000000000)/spp/depth || size!=3*pixels ||
+        pixels>UINT64_C(1000000000)/spp/depth || size!=(linear?12*pixels+8*(uint64_t)h:3*pixels) ||
         !bounded(a,n,1e13) || a[12]<=0 || a[13]<=a[12]) return 0;
-    if (s->nt && build(s,0,s->nt,0)==UINT32_MAX) return 0;
-    RenderJob job={.scene=s,.camera=a,.rgb=rgb,.w=w,.h=h,.spp=spp,.depth=depth,
+    if (!bf_beauty_prepare(id)) return 0;
+    RenderJob job={.scene=s,.camera=a,.rgb=rgb,.w=w,.h=h,.spp=spp,.depth=depth,.linear=linear,
         .eye=from(a),.right=from(a+3),.up=from(a+6),.forward=from(a+9),
         .env=environment(a+19),.background=environment(a+33),.gain=exp2f((float)a[18])/(float)spp};
+    atomic_init(&job.invalid_radiance,0);
 #if BEAUTY_PTHREAD
     if (!threads) threads=available_threads();
     uint32_t batches=(h+ROW_BATCH-1)/ROW_BATCH;
@@ -593,9 +661,19 @@ uint32_t bf_beauty_render(uint64_t id,const double *a,size_t n,uint32_t w,uint32
         /* Only this caller joins, exactly once per valid joinable worker. A broken
          * join invariant cannot safely return the borrowed scene/buffers to Blood. */
         for (uint32_t i=0;i<started;++i) if (pthread_join(workers[i],NULL)!=0) abort();
-        return 1;
+        return !atomic_load_explicit(&job.invalid_radiance,memory_order_relaxed);
     }
 #endif
     render_rows(&job,0,h);
-    return 1;
+    return !atomic_load_explicit(&job.invalid_radiance,memory_order_relaxed);
+}
+
+uint32_t bf_beauty_render(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
+                          uint32_t spp,uint32_t depth,uint32_t threads,uint8_t *rgb,size_t size) {
+    return render(id,a,n,w,h,spp,depth,threads,rgb,size,0);
+}
+
+uint32_t bf_beauty_render_linear(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
+                                 uint32_t spp,uint32_t depth,uint32_t threads,uint8_t *rows,size_t size) {
+    return render(id,a,n,w,h,spp,depth,threads,rows,size,1);
 }
