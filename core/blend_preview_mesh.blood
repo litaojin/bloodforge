@@ -46,6 +46,25 @@ priv fn blend_array_at(a: BlendArray, i: u64, stride: u64) -> u64 {
     if a.single { a.at } else { a.at + i*stride }
 }
 
+// Blender 4.5 uses a CustomData layer table per domain. Unlike 5.2,
+// the fixed-size name is inline and data points straight at the array.
+priv fn blend45_attribute(data: [u8], ctx: BlendContext, mesh: BlendBlock, row: BlendRecord,
+                          domain: str, name: str, kind: i64, length: u64, stride: u64)
+    -> Option<BlendArray> fails { StageError } {
+    let custom = blend_embedded(ctx.dna, row, domain, "CustomData")?
+    let count = blend_integer(data, ctx.dna, custom, "totlayer")?
+    if count < 0 || count > 65536 { fail StageError { reason: "invalid Blender 4.5 geometry layer count" } }
+    if count == 0 { return .None }
+    let layers = blend_owned_required(ctx, mesh, blend_pointer(data, ctx.dna, custom, "layers")?, "geometry layers")?
+    for i in 0..count.to_u64() {
+        let layer = blend_record_item(ctx.dna, layers, "CustomDataLayer", i)?
+        if blend_integer(data, ctx.dna, layer, "type")? != kind || !blend_chars(data, ctx.dna, layer, "name", name)? { continue }
+        let raw = blend_owned_required(ctx, mesh, blend_pointer(data, ctx.dna, layer, "data")?, "geometry layer $name")?
+        return .Some(blend_array(raw, length, stride, false)?)
+    }
+    .None
+}
+
 priv fn blend_uv_name(data: [u8], ctx: BlendContext, mesh: BlendBlock, row: BlendRecord, field: str)
     -> str fails { StageError } {
     let .Some(raw) = blend_owned(ctx, mesh, blend_pointer(data, ctx.dna, row, field) ?? 0) else { return "" }
@@ -210,14 +229,23 @@ priv fn blend_mesh_arrays(data: [u8], ctx: BlendContext, mesh: BlendBlock) -> Op
     let nv = vertex_count.to_u64()
     let nc = corner_count.to_u64()
     if nv > BLEND_STILL_MAX_VERTICES || nc > BLEND_STILL_MAX_CORNERS { fail StageError { reason: "Blender preview mesh exceeds geometry limits" } }
-    let a = blend_embedded(ctx.dna, row, "attribute_storage", "AttributeStorage")?
-    let size = blend_integer(data, ctx.dna, a, "dna_attributes_num")?
-    let attrs = blend_owned(ctx, mesh, blend_pointer(data, ctx.dna, a, "dna_attributes")?)
-    if size < 0 || size > 65536 { fail StageError { reason: "invalid Blender geometry attribute count" } }
-    let .Some(positions) = blend_attribute(data, ctx, mesh, attrs, size.to_u64(), "position", 0, 7, nv, 12)? else {
+    let legacy = ctx.blocks.version is .V45
+    let attrs: Option<BlendBlock> = .None
+    let attr_count: u64 = 0
+    if !legacy {
+        let a = blend_embedded(ctx.dna, row, "attribute_storage", "AttributeStorage")?
+        let size = blend_integer(data, ctx.dna, a, "dna_attributes_num")?
+        if size < 0 || size > 65536 { fail StageError { reason: "invalid Blender geometry attribute count" } }
+        attrs = blend_owned(ctx, mesh, blend_pointer(data, ctx.dna, a, "dna_attributes")?)
+        attr_count = size.to_u64()
+    }
+    // CD_PROP_FLOAT3 = 48; CD_PROP_INT32 = 11 in the 4.5 CustomData ABI.
+    let .Some(positions) = (if legacy { blend45_attribute(data, ctx, mesh, row, "vdata", "position", 48, nv, 12)? }
+                         else { blend_attribute(data, ctx, mesh, attrs, attr_count, "position", 0, 7, nv, 12)? }) else {
         fail StageError { reason: "Blender mesh does not have a supported position attribute" }
     }
-    let .Some(corners) = blend_attribute(data, ctx, mesh, attrs, size.to_u64(), ".corner_vert", 3, 3, nc, 4)? else {
+    let .Some(corners) = (if legacy { blend45_attribute(data, ctx, mesh, row, "ldata", ".corner_vert", 11, nc, 4)? }
+                       else { blend_attribute(data, ctx, mesh, attrs, attr_count, ".corner_vert", 3, 3, nc, 4)? }) else {
         fail StageError { reason: "Blender mesh does not have a supported .corner_vert attribute" }
     }
     let raw = blend_owned_required(ctx, mesh, blend_pointer(data, ctx.dna, row, "poly_offset_indices")?, "face offsets")?
@@ -225,7 +253,7 @@ priv fn blend_mesh_arrays(data: [u8], ctx: BlendContext, mesh: BlendBlock) -> Op
     if std.bytes.load_i32_le(data, offsets.at) != 0 || std.bytes.load_i32_le(data, offsets.at + 4*nf).to_i64() != corner_count {
         fail StageError { reason: "invalid Blender mesh face offset endpoints" }
     }
-    .Some(BlendMeshArrays { row, nf, nv, nc, attrs, attr_count: size.to_u64(), positions, corners, offsets })
+    .Some(BlendMeshArrays { row, nf, nv, nc, attrs, attr_count, positions, corners, offsets })
 }
 
 priv fn blend_mesh_point(data: [u8], positions: BlendArray, i: u64) -> [f64; 4] {
@@ -270,7 +298,9 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
     }
     let uv: Option<BlendArray> = if wants_uv { blend_uv_array(data, ctx, mesh, arrays.row, arrays.attrs, arrays.attr_count, arrays.nc)? } else { .None }
     let slot_indices: Option<BlendArray> = if (slots.contains(true) && slots.len() > 1) || beauty_slots.len() > 1 {
-        blend_attribute(data, ctx, mesh, arrays.attrs, arrays.attr_count, "material_index", 2, 3, arrays.nf, 4)?
+        if ctx.blocks.version is .V45 {
+            blend45_attribute(data, ctx, mesh, arrays.row, "pdata", "material_index", 11, arrays.nf, 4)?
+        } else { blend_attribute(data, ctx, mesh, arrays.attrs, arrays.attr_count, "material_index", 2, 3, arrays.nf, 4)? }
     } else { .None }
     let local = Vec.with_capacity<[f64; 4]>(arrays.nv)
     let projected = Vec.with_capacity<[f64; 4]>(arrays.nv)

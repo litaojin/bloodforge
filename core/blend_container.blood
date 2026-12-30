@@ -60,12 +60,12 @@ priv fn blend_tag(data: [u8], at: u64, tag: str) -> bool {
     true
 }
 
-priv fn blend_blocks(data: [u8], inspect: bool) -> BlendBlocks fails { StageError } {
+priv fn blend_blocks(data: [u8], allow_45: bool) -> BlendBlocks fails { StageError } {
     let (version, header_size) = if blend_tag(data, 0, BLEND_HEADER) {
         (BlendVersion.V52, BLEND_HEADER.len())
-    } else if inspect && blend_tag(data, 0, BLEND_HEADER_45) {
+    } else if allow_45 && blend_tag(data, 0, BLEND_HEADER_45) {
         (BlendVersion.V45, BLEND_HEADER_45.len())
-    } else if inspect {
+    } else if allow_45 {
         fail StageError { reason: "unsupported .blend header; expected little-endian 64-bit Blender 4.5 ($BLEND_HEADER_45) or 5.2 ($BLEND_HEADER)" }
     } else {
         fail StageError { reason: "unsupported .blend header; expected little-endian 64-bit Blender 5.2 ($BLEND_HEADER)" }
