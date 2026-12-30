@@ -101,7 +101,7 @@ priv struct BlendContext {
     index: BlendIndex
 }
 
-// Only inspection and the base-mesh clay still opt into 4.5.
+// Inspection and saved-frame stills opt into 4.5; timelines do not.
 priv fn blend_context(data: [u8], allow_45: bool = false) -> BlendContext fails { StageError } {
     let blocks = blend_blocks(data, allow_45)?
     let dna = blend_parse_dna(data, blocks.dna, blocks.version)?

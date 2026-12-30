@@ -20,6 +20,11 @@ __pycache__/
 !/core/tests/fixtures/packed-color-45.blend
 !/core/tests/fixtures/packed-color-45-zstd.blend
 !/core/tests/fixtures/packed-color-52.blend
+!/core/tests/fixtures/static-beauty-45.blend
+!/core/tests/fixtures/static-beauty-45-zstd.blend
+!/core/tests/fixtures/static-beauty-45-off.blend
+!/core/tests/fixtures/static-beauty-45-emitters.blend
+!/core/tests/fixtures/static-beauty-52.blend
 !/core/tests/fixtures/camera-video-*.blend
 !/core/tests/fixtures/camera-cuts-three-shot.blend
 !/core/tests/fixtures/camera-cuts-orthographic.blend

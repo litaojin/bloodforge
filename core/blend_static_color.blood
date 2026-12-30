@@ -35,7 +35,7 @@ priv fn blend_color_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh
                            std.num.clamp(mat.base_linear[1], 0.0, 1.0),
                            std.num.clamp(mat.base_linear[2], 0.0, 1.0)]
         if legacy && mat.textured != 0 {
-            if !wants_uv { uv = blend45_render_uv(data, ctx, mesh, a.row, a.nc)? }
+            if !wants_uv { uv = blend_mesh_render_uv(data, ctx, mesh, a)? }
             if uv.is_none() && decoder.legacy_uv_warnings.insert(addr) {
                 let b = blend_id(data, ctx, addr, BLEND_MA, "material")?
                 let name = blend_id_name(data, ctx.dna, blend_record(ctx.dna, b, "Material")?, "MA")?
@@ -46,7 +46,7 @@ priv fn blend_color_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh
         slots.push(StaticColorMaterial { base_linear, omit: mat.omit, texture: mat.textured,
                                         image: decoder.material_images.lookup(mat.textured) ?? 0 })
     }
-    if !legacy && wants_uv { uv = blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? }
+    if !legacy && wants_uv { uv = blend_mesh_render_uv(data, ctx, mesh, a)? }
     let face_slots: Option<MeshArray> = if slots.len() > 1 { blend_face_slots(data, ctx, mesh, a)? } else { .None }
     .Some(StaticColorMesh { world: world.clone(), topology: blend_mesh_topology(a), slots: move slots, face_slots, uv })
 }

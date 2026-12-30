@@ -216,7 +216,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
-    let ctx = blend_context(data, handle == 0 || options.color)?
+    let ctx = blend_context(data, true)?
     let legacy = ctx.blocks.version is .V45
     let (scene_block, scene, layer) = blend_saved_scene(data, ctx)?
     let links = blend_preview_links(data, ctx, scene_block, scene, layer)?
@@ -283,10 +283,10 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let raster = if trace { preview_raster(0, 0) } else { preview_raster(width, height) }
     if legacy { raster.tessellation_left = .Some(BLEND_VIDEO_GEOMETRY_WORK) }
     let material_output = if options.color { blend_color_output(data, ctx.dna, r) } else { BlendOutputPolicy.Cycles }
-    let beauty = BlendBeauty { handle, material_output, material_textures: !legacy || options.color }
+    let beauty = BlendBeauty { handle, material_output }
     let color_draw = StaticColorDraw { handle }
     let stats = BlendPreviewStats {}
-    let preview_kind = if options.color { "color" } else { "clay" }
+    let preview_kind = if options.color { "color" } else if trace { "beauty" } else { "clay" }
     let visited: Set<u64> = Set.new()
     let materials: Map<u64, bool> = Map.new()
     let skipped_linked: u64 = 0
@@ -314,7 +314,17 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
                 let lamp = blend_id(data, ctx, blend_pointer(data, ctx.dna, object, "data")?, BLEND_LA, "light")?
                 if lamp.code == BLEND_LINK_PLACEHOLDER { skipped_linked += 1; continue }
                 let .Matrix(matrix) = blend_world_matrix(data, ctx, b, mut matrices)? else { skipped_linked += 1; continue }
+                let skipped = beauty.unsupported_lights
+                let approximated = beauty.partial_lights
                 beauty_light(data, ctx, lamp, matrix, mut beauty)?
+                if legacy {
+                    let object_name = blend_id_name(data, ctx.dna, object, "OB")?
+                    if beauty.unsupported_lights != skipped {
+                        std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported Blender light type, shape or renderer limit; skipped in beauty snapshot")
+                    } else if beauty.partial_lights != approximated {
+                        std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported Blender light settings; approximated with saved RGB/power and native shadows")
+                    }
+                }
                 continue
             }
         }
@@ -404,6 +414,12 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let name = camera_obj.name
     if trace {
         let frame = blend_integer(data, ctx.dna, r, "cfra")?
+        if legacy {
+            let scene_name = blend_id_name(data, ctx.dna, scene, "SC")?
+            let layer_name = if layer is .Some(row) { blend_name(data, ctx.dna, row, "")? } else { "no saved view layer" }
+            let subframe = blend_float(data, ctx.dna, r, "subframe")?
+            std.sys.Stdio.eprintln("bloodforge stage: Blender scene $scene_name, view layer $layer_name, saved frame $frame, subframe $subframe (authored state only)")
+        }
         let sky = beauty_world(data, ctx, scene, mut beauty)?
         let image = beauty_render(handle, camera, world, width, height, tuning, sky)?
         publish_bytes(output, preview_png(image))?

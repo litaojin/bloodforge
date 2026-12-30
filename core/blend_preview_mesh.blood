@@ -311,6 +311,12 @@ priv fn blend_face_slots(data: [u8], ctx: BlendContext, mesh: BlendBlock, a: Ble
     } else { blend_attribute(data, ctx, mesh, a.attrs, a.attr_count, "material_index", 2, 3, a.nf, 4)? }
 }
 
+priv fn blend_mesh_render_uv(data: [u8], ctx: BlendContext, mesh: BlendBlock, a: BlendMeshArrays)
+    -> Option<MeshArray> fails { StageError } {
+    if ctx.blocks.version is .V45 { blend45_render_uv(data, ctx, mesh, a.row, a.nc)? }
+    else { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? }
+}
+
 priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock, camera: PreviewCamera,
                        model_view: StageMatrix, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
                        mut stats: BlendPreviewStats, mut beauty: BlendBeauty) needs { BeautyCpu, PreviewTextureRead } fails { StageError } {
@@ -328,7 +334,7 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
             beauty_slots.push(mat)
         }
     }
-    let uv: Option<MeshArray> = if wants_uv { blend_uv_array(data, ctx, mesh, arrays.row, arrays.attrs, arrays.attr_count, arrays.nc)? } else { .None }
+    let uv: Option<MeshArray> = if wants_uv { blend_mesh_render_uv(data, ctx, mesh, arrays)? } else { .None }
     let slot_indices: Option<MeshArray> = if (slots.contains(true) && slots.len() > 1) || beauty_slots.len() > 1 {
         blend_face_slots(data, ctx, mesh, arrays)?
     } else { .None }
