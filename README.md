@@ -55,7 +55,7 @@ For a supported static `.blend` scene with saved camera motion, source builds al
 
 ## Compatibility and limits
 
-- **Native `.blend` support is read-only.** Stage reads supported saved meshes, lights, perspective cameras, and basic materials. In static scenes, native clay/color video cuts on camera-bound timeline marker frames and supports direct whole-frame location and XYZ Euler keys with Constant, Linear, or Bézier interpolation. It does not evaluate general Blender animation, modifiers, constraints, or arbitrary shader graphs. Inspection reports unsupported features and approximations; renders are not guaranteed to match Cycles.
+- **Native `.blend` support is read-only.** Stage reads supported saved meshes, lights, perspective cameras, and basic materials. Stills support a [limited static mesh Bevel subset](stage/README.md#static-mesh-bevels). In static scenes, native clay/color video cuts on camera-bound timeline marker frames and supports direct whole-frame location and XYZ Euler keys with Constant, Linear, or Bézier interpolation. It does not evaluate general Blender animation, other modifiers, constraints, or arbitrary shader graphs. Inspection reports unsupported features and approximations; renders are not guaranteed to match Cycles.
 - Stage inspects `.blend`, `.bfs.json`, and the documented [GLB subset](stage/README.md#exchange-limits). Only `.bfs.json` projects can be exported to GLB. GLB rendering and re-export are not supported.
 - Run `bloodforge INPUT.bf` to write mesh JSON to stdout. There are no top-level `build`, `inspect`, or `convert` subcommands, and no OBJ, STL, or `.blend` output. Older or gzip-compressed Blender files, direct path-traced MP4, look sidecars, and denoising are unsupported.
 

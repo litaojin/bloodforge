@@ -291,6 +291,8 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let materials: Map<u64, bool> = Map.new()
     let skipped_linked: u64 = 0
     let curve_work_left = BLEND_STILL_MAX_TRIANGLES
+    let bevel_work_left = BEVEL_WORK_LIMIT
+    let beveled: u64 = 0
     for link in links {
         if !visited.insert(link.address) { continue }
         // BASE_ENABLED_RENDER includes visibility inherited from the saved
@@ -380,10 +382,6 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
                 std.sys.Stdio.eprintln("bloodforge stage: $object_name: no base mesh faces; skipped in $preview_kind snapshot")
                 continue
             }
-            if blend_list(data, ctx.dna, object, "modifiers")?.first != 0 || blend_pointer(data, ctx.dna, mesh_row, "key")? != 0 {
-                let object_name = blend_id_name(data, ctx.dna, object, "OB")?
-                std.sys.Stdio.eprintln("bloodforge stage: $object_name: modifiers/shape keys not evaluated; using base mesh")
-            }
         }
         let matrix = match blend_world_matrix(data, ctx, b, mut matrices)? {
             .Matrix(matrix) => matrix,
@@ -402,16 +400,26 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
                 continue
             },
         }
+        let generated = blend_static_bevel(data, ctx, b, mesh, mut bevel_work_left, BLEND_STILL_MAX_TRIANGLES - stats.triangles)?
+        if generated.is_some() { beveled += 1 }
         if color_scene is .Some(saved) {
             if blend_color_mesh(data, ctx, b, mesh, matrix, mut beauty)? is .Some(model) {
-                draw_static_color_mesh(data, model, view, saved.camera, mut raster, mut stats, mut color_draw)?
+                if generated is .Some(m) {
+                    model.topology = m.topology
+                    model.face_slots = .Some(m.slots)
+                    model.uv = m.uv
+                    draw_static_color_mesh(m.bytes.view_of(), model, view, saved.camera, mut raster, mut stats, mut color_draw)?
+                } else {
+                    draw_static_color_mesh(data, model, view, saved.camera, mut raster, mut stats, mut color_draw)?
+                }
             }
         } else {
             let model_view = if trace { matrix.clone() } else { compose(view, matrix) }
-            blend_draw_mesh(data, ctx, b, mesh, camera, model_view, mut raster, mut materials, mut stats, mut beauty)?
+            blend_draw_mesh(data, ctx, b, mesh, camera, model_view, generated, mut raster, mut materials, mut stats, mut beauty)?
         }
     }
     let name = camera_obj.name
+    if beveled > 0 { std.sys.Stdio.eprintln("bloodforge stage: local static Bevel geometry prepared for $beveled mesh objects") }
     if trace {
         let frame = blend_integer(data, ctx.dna, r, "cfra")?
         if legacy {
@@ -426,12 +434,12 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         std.sys.Stdio.eprintln("bloodforge stage: Blender native CPU BVH path trace ($name; saved frame $frame; $width x $height; ${tuning.spp} spp, depth ${tuning.depth}): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${beauty.degenerate_triangles} degenerate triangles, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
         std.sys.Stdio.eprintln("bloodforge stage: ${beauty.point} point, ${beauty.sun} sun, ${beauty.area} area lights; ${beauty.unsupported_lights} skipped lights and ${beauty.partial_lights} approximated lights")
         std.sys.Stdio.eprintln("bloodforge stage: ${beauty.principled} direct Principled materials; ${beauty.fallback_shaders} surface graph/linked material fallbacks, ${beauty.fallback_colors} base-color graph fallbacks, ${beauty.partial_shaders} Principled materials with unsupported inputs; ${beauty.bound_images.len()} distinct packed textures bound to submitted triangles, ${beauty.failed_textures} failed/unsupported image bindings, ${beauty.missing_uv_faces} textured faces without UVs, ${beauty.invalid_uv_triangles} triangles with invalid UVs")
-        std.sys.Stdio.eprintln("bloodforge stage: ${stats.omitted_faces} volume/glass/disconnected surface faces omitted; ${beauty.volumes} materials with unsupported volumes; ${beauty.modified_objects} objects with modifiers, ${beauty.constrained_objects} with constraints, ${beauty.animated_objects} with animation data (not evaluated)")
+        std.sys.Stdio.eprintln("bloodforge stage: ${stats.omitted_faces} volume/glass/disconnected surface faces omitted; ${beauty.volumes} materials with unsupported volumes; ${beauty.modified_objects} objects with modifiers; ${beauty.constrained_objects} with constraints, ${beauty.animated_objects} with animation data (constraints and animation not evaluated)")
         if beauty.unsupported_world { std.sys.Stdio.eprintln("bloodforge stage: unsupported World branches/volume omitted; unsupported sky lighting or visible background is black, not substituted") }
         if !ctx.index.linked.is_empty() {
             std.sys.Stdio.eprintln("bloodforge stage: ${ctx.index.linked.len()} unresolved linked Blender IDs; $skipped_linked object candidates skipped; external libraries and images not opened")
         }
-        std.sys.Stdio.eprintln("bloodforge stage: base meshes with flat geometric normals; no evaluated depsgraph, special parenting, instances, render borders, Blender view transform, or camera depth of field; area emitters are sampled but not visible surfaces")
+        std.sys.Stdio.eprintln("bloodforge stage: meshes with flat geometric normals; no evaluated depsgraph, special parenting, instances, render borders, Blender view transform, or camera depth of field; area emitters are sampled but not visible surfaces")
         return
     }
     if color_scene is .Some(saved) {
@@ -442,7 +450,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         if !ctx.index.linked.is_empty() {
             std.sys.Stdio.eprintln("bloodforge stage: ${ctx.index.linked.len()} unresolved linked Blender IDs; $skipped_linked object candidates skipped; external libraries and images not opened")
         }
-        std.sys.Stdio.eprintln("bloodforge stage: unlit opaque base color in sRGB; lights, World, alpha, other shader inputs and Blender view transforms are not applied. Saved authored base meshes and transforms only; modifiers, constraints, animation/drivers, special parenting, instances, view-layer effects and render borders are not evaluated")
+        std.sys.Stdio.eprintln("bloodforge stage: unlit opaque base color in sRGB; lights, World, alpha, other shader inputs and Blender view transforms are not applied. Saved authored meshes and transforms; beyond supported static Bevel, modifiers, constraints, animation/drivers, special parenting, instances, view-layer effects and render borders are not evaluated")
         return
     }
     if legacy {
@@ -459,5 +467,5 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         std.sys.Stdio.eprintln("bloodforge stage: ${ctx.index.linked.len()} unresolved linked Blender IDs; external libraries not opened, $skipped_linked object candidates skipped, unresolved materials rendered as clay")
     }
     let geometry = if stats.curves > 0 { "base meshes and supported round POLY curves" } else { "base meshes" }
-    std.sys.Stdio.eprintln("bloodforge stage: saved authored transforms and $geometry only; modifiers, constraints, animation/drivers, special parenting, instances, view-layer effects, render borders, lights, and shader evaluation are not applied")
+    std.sys.Stdio.eprintln("bloodforge stage: saved authored transforms and $geometry with supported static Bevel; other modifiers, constraints, animation/drivers, special parenting, instances, view-layer effects, render borders, lights, and shader evaluation are not applied")
 }

@@ -1,0 +1,35 @@
+namespace bloodforge
+
+test "constant UV span supplies all bevel output corners, including the generated ones" {
+    provide { BeautyCpu } {
+        let data = std.bytes.Bytes.new()
+        let positions: [f32; 24] = [-1.0,-1.0,-1.0, 1.0,-1.0,-1.0, 1.0,1.0,-1.0, -1.0,1.0,-1.0,
+                                    -1.0,-1.0,1.0, 1.0,-1.0,1.0, 1.0,1.0,1.0, -1.0,1.0,1.0]
+        for p in positions { data.push_u32_le(std.f32.to_bits(p)) }
+        let corners: [u32; 24] = [0,3,2,1, 4,5,6,7, 0,1,5,4, 1,2,6,5, 2,3,7,6, 3,0,4,7]
+        for c in corners { data.push_u32_le(c) }
+        for i in 0u32..7 { data.push_u32_le(4*i) }
+        let uv = data.len()
+        data.push_u32_le(std.f32.to_bits(0.25))
+        data.push_u32_le(std.f32.to_bits(0.75))
+        let params: [f64; 3] = [0.25, 0.6, 0.5]
+        let layout: [u64; 14] = [8, 24, 6, 0, 12, 96, 4, 192, std.u64.MAX, 0, uv, 0, 1000, 1000]
+        let result = BeautyCpu.bevel_new(data.view_of(), layout, params, 3, -1)
+        assert result > 3
+        defer BeautyCpu.bevel_free(result)
+        let counts = BeautyCpu.bevel_counts(result)
+        let nc = counts & 4294967295
+        let nf = counts >> 32
+        assert nc > 24 && nf > 6
+        let uv_out = nc*16 + 4*(nf+1) + 4*nf
+        let size = uv_out + nc*8
+        let out: Vec<u8> = Vec.filled(size, 0)
+        assert BeautyCpu.bevel_copy(result, mut out.items.slice_mut(0, size)) == 1
+        let want: [u8] = data.view_of()
+        for i in 0..nc {
+            let at = uv_out + i*8
+            for j in 0..8 { assert out[at+j] == want[uv+j] }
+        }
+        assert BeautyCpu.bevel_new(want[0..uv+7], layout, params, 3, -1) == 3
+    }
+}

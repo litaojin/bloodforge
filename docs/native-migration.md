@@ -33,9 +33,9 @@ bin/bloodforge stage video /path/to/Animated.blend --color -o out/camera-preview
 bin/bloodforge stage beauty /path/to/Scene.blend --width 640 --height 360 --spp 32 --depth 4 --threads 8 -o out/beauty.png
 ```
 
-`snapshot --clay` includes the [supported static round POLY subset](../stage/README.md#direct-blender-file-input). Explicit `.blend` `snapshot --color` shares the saved camera but continues to render base meshes only, with unlit, opaque sRGB output. It prefers the saved scene's Eevee or Cycles Material Output target over `All`. For other engines it checks `All` only. It reads direct Principled Base Color (including supported packed sRGB PNG/JPEG with UVs) or falls back to saved diffuse when the selected graph is missing or unsupported. Lights, World, transparency and Blender view transforms are not applied. The packed texture count in color and beauty reports distinct images bound to submitted triangles, not whether any pixel or ray sampled them.
+`snapshot --clay` includes the [supported static round POLY subset](../stage/README.md#direct-blender-file-input). Explicit `.blend` `snapshot --color` shares the saved camera and the [static mesh bevel subset](../stage/README.md#static-mesh-bevels), with unlit, opaque sRGB output. It prefers the saved scene's Eevee or Cycles Material Output target over `All`. For other engines it checks `All` only. It reads direct Principled Base Color (including supported packed sRGB PNG/JPEG with UVs) or falls back to saved diffuse when the selected graph is missing or unsupported. Lights, World, transparency and Blender view transforms are not applied. The packed texture count in color and beauty reports distinct images bound to submitted triangles, not whether any pixel or ray sampled them.
 
-`snapshot --clay` 也可渲染[受支持的静态圆形倒角 POLY 曲线](../stage/README.md#direct-blender-file-input)。`.blend` 的 `snapshot --color` 使用相同的保存相机，但仍只渲染基础网格，输出不透明、无光照的 sRGB PNG。优先选择场景所保存的 Eevee 或 Cycles 材质输出目标，再考虑 `All`；其他引擎只检查 `All`。读取直接连接的 Principled 底色（包括支持的 UV 与内嵌 sRGB PNG/JPEG）；没有匹配的输出或不支持所选节点图时，回退到保存的漫反射色。不应用灯光、World、透明度或 Blender 显示变换。色彩快照和 `beauty` 的纹理计数仅统计绑定到已提交三角形的不同内嵌图像，不代表图像实际可见或被采样。
+`snapshot --clay` 也可渲染[受支持的静态圆形倒角 POLY 曲线](../stage/README.md#direct-blender-file-input)。`.blend` 的 `snapshot --color` 使用相同的保存相机和[静态网格倒角子集](../stage/README.md#static-mesh-bevels)，输出不透明、无光照的 sRGB PNG。优先选择场景所保存的 Eevee 或 Cycles 材质输出目标，再考虑 `All`；其他引擎只检查 `All`。读取直接连接的 Principled 底色（包括支持的 UV 与内嵌 sRGB PNG/JPEG）；没有匹配的输出或不支持所选节点图时，回退到保存的漫反射色。不应用灯光、World、透明度或 Blender 显示变换。色彩快照和 `beauty` 的纹理计数仅统计绑定到已提交三角形的不同内嵌图像，不代表图像实际可见或被采样。
 
 ### Native Blender camera video / 原生 Blender 摄影机视频
 
@@ -79,9 +79,9 @@ Strict hardware EGL was validated on NVIDIA GB10 and RTX 4090 on the [fixed Autu
 
 ### Saved-frame beauty / 已保存帧的 Beauty 渲染
 
-The native beauty renderer is an in-process CPU path tracer. It supports saved perspective cameras, basic mesh geometry, basic Principled materials, packed sRGB PNG/JPEG base-color textures, and point, sun and area lights. It reports unsupported inputs and approximations on stderr. It does not evaluate animation, modifiers, arbitrary procedural shaders, volumes or refraction, and it does not match Cycles. `stage beauty FILE.blend` prints the output path on success and refuses to overwrite an existing PNG.
+The native beauty renderer is an in-process CPU path tracer. It supports saved perspective cameras, basic mesh geometry and the same limited static mesh Bevel as Clay and Color, basic Principled materials, packed sRGB PNG/JPEG base-color textures, and point, sun and area lights. It reports unsupported inputs and approximations on stderr. It does not evaluate animation, other modifiers, arbitrary procedural shaders, volumes or refraction, and it does not match Cycles. `stage beauty FILE.blend` prints the output path on success and refuses to overwrite an existing PNG.
 
-原生 `beauty` 使用进程内 CPU 路径追踪器，支持保存的透视摄影机、基础网格、基础 Principled 材质、内嵌 sRGB PNG/JPEG 底色贴图，以及点光、太阳光和面光。不支持的输入与近似处理会输出到 stderr；不求值动画、修改器、任意程序化着色器、体积或折射，不等同于 Cycles。`stage beauty FILE.blend` 成功时输出文件路径，不覆盖已有 PNG。
+原生 `beauty` 使用进程内 CPU 路径追踪器，支持保存的透视摄影机、基础网格、与白模和彩色相同的静态网格倒角子集、基础 Principled 材质、内嵌 sRGB PNG/JPEG 底色贴图，以及点光、太阳光和面光。不支持的输入与近似处理会输出到 stderr；不求值动画、其他修改器、任意程序化着色器、体积或折射，不等同于 Cycles。`stage beauty FILE.blend` 成功时输出文件路径，不覆盖已有 PNG。
 
 `--threads N` selects 1–64 total CPU workers. On Linux, omission uses the process's CPU affinity where available; macOS uses the online CPU count and has not been exercised. Other platforms render serially. Set an explicit count when CPU quotas are lower than CPU affinity. Changing the worker count does not change sample order within each pixel; the Linux Autumn benchmark produced byte-identical PNGs at one and eight workers.
 

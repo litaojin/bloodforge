@@ -21,6 +21,10 @@ extern service BeautyCpu {
     fn egl_triangle(egl: u64, handle: u64, vertices_uv: [f64], rgb: u32, material: u32) -> u32 = "bf_egl_triangle";
     fn egl_upload(egl: u64) -> u32 = "bf_egl_upload";
     fn egl_render(egl: u64, camera: [f64], mut rgb: [u8]) -> u32 = "bf_egl_render";
+    fn bevel_new(data: [u8], layout: [u64], params: [f64], segments: u32, material: i32) -> u64 = "bf_bevel_new";
+    fn bevel_free(handle: u64) = "bf_bevel_free";
+    fn bevel_counts(handle: u64) -> u64 = "bf_bevel_counts";
+    fn bevel_copy(handle: u64, mut geometry: [u8]) -> u32 = "bf_bevel_copy";
 }
 
 @derive(Copy)
