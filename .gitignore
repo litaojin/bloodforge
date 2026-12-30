@@ -35,6 +35,10 @@ __pycache__/
 !/core/tests/fixtures/static-beauty-52.blend
 !/core/tests/fixtures/static-bevel-45.blend
 !/core/tests/fixtures/static-bevel-45-zstd.blend
+!/core/tests/fixtures/two-segment-bevel-45.blend
+!/core/tests/fixtures/two-segment-bevel-45-zstd.blend
+!/core/tests/fixtures/two-segment-bevel-52.blend
+!/core/tests/fixtures/two-segment-bevel-52-zstd.blend
 !/core/tests/fixtures/camera-video-*.blend
 !/core/tests/fixtures/camera-cuts-three-shot.blend
 !/core/tests/fixtures/camera-cuts-orthographic.blend

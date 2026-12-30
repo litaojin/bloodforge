@@ -33,3 +33,77 @@ test "constant UV span supplies all bevel output corners, including the generate
         assert BeautyCpu.bevel_new(want[0..uv+7], layout, params, 3, -1) == 3
     }
 }
+
+priv fn bevel_test_u32(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at+1].to_u32() << 8) | (bytes[at+2].to_u32() << 16) | (bytes[at+3].to_u32() << 24)
+}
+
+// A right-angle cube has six inset faces, two strips per edge and
+// three quads per corner meeting at one shared spherical center point.
+test "two segment corner has three quads with a shared center and preserves face charts" {
+    provide { BeautyCpu } {
+        let data = std.bytes.Bytes.new()
+        let positions: [f32; 24] = [-1.0,-1.0,-1.0, 1.0,-1.0,-1.0, 1.0,1.0,-1.0, -1.0,1.0,-1.0,
+                                    -1.0,-1.0,1.0, 1.0,-1.0,1.0, 1.0,1.0,1.0, -1.0,1.0,1.0]
+        for p in positions { data.push_u32_le(std.f32.to_bits(p)) }
+        let corners: [u32; 24] = [0,3,2,1, 4,5,6,7, 0,1,5,4, 1,2,6,5, 2,3,7,6, 3,0,4,7]
+        for c in corners { data.push_u32_le(c) }
+        for i in 0u32..7 { data.push_u32_le(4*i) }
+        let slots = data.len()
+        for i in 0u32..6 { data.push_u32_le(i) }
+        let uv = data.len()
+        for i in 0..24 {
+            let c = corners[i].to_u64()
+            data.push_u32_le(std.f32.to_bits((i/4).to_f32()*0.1 + positions[3*c]*0.125))
+            data.push_u32_le(std.f32.to_bits(0.5 + positions[3*c+2]*0.125))
+        }
+        let params: [f64; 3] = [0.25, 0.6, 0.5]
+        let layout: [u64; 14] = [8, 24, 6, 0, 12, 96, 4, 192, slots, 4, uv, 8, 216, 108]
+        let result = BeautyCpu.bevel_new(data.view_of(), layout, params, 2, -1)
+        assert result > 3
+        defer BeautyCpu.bevel_free(result)
+        let counts = BeautyCpu.bevel_counts(result)
+        let nc = counts & 4294967295
+        let nf = counts >> 32
+        assert nc == 216 && nf == 54
+        let offsets = nc*16
+        let slots_at = offsets + 4*(nf+1)
+        let uv_at = slots_at + 4*nf
+        let size = uv_at + nc*8
+        let out: Vec<u8> = Vec.filled(size, 0)
+        assert BeautyCpu.bevel_copy(result, mut out.items.slice_mut(0, size)) == 1
+        let center_count: u64 = 0
+        let strips: [u64; 6] = [0,0,0,0,0,0]
+        for f in 0..nf {
+            assert bevel_test_u32(out, offsets+4*f).to_u64() == 4*f
+            let source = bevel_test_u32(out, slots_at+4*f).to_u64()
+            assert source < 6
+            if f < 6 { assert source == f }
+            if f >= 6 && f < 30 { strips[source] += 1 }
+            for i in 4*f..4*f+4 {
+                let x = std.f32.from_bits(bevel_test_u32(out, 12*i))
+                let y = std.f32.from_bits(bevel_test_u32(out, 12*i+4))
+                let z = std.f32.from_bits(bevel_test_u32(out, 12*i+8))
+                if x > 0.89 && y > 0.89 && z > 0.89 {
+                    assert x == y && y == z && z < 0.90
+                    center_count += 1
+                }
+                // Evaluate the source face's affine UV on its own plane,
+                // not the neighbor's seam or the full off-plane XYZ.
+                let chart_x = if source == 3 { 1.0 } else if source == 5 { -1.0 } else { x }
+                let chart_z = if source == 0 { -1.0 } else if source == 1 { 1.0 } else { z }
+                let u = std.f32.from_bits(bevel_test_u32(out, uv_at+8*i)) - (source.to_f32()*0.1+0.125*chart_x)
+                let v = std.f32.from_bits(bevel_test_u32(out, uv_at+8*i+4)) - (0.5+0.125*chart_z)
+                assert u > -0.000001 && u < 0.000001 && v > -0.000001 && v < 0.000001
+            }
+        }
+        assert center_count == 3
+        for n in strips { assert n == 4 }
+        layout[12] = 215
+        assert BeautyCpu.bevel_new(data.view_of(), layout, params, 2, -1) == 2
+        layout[12] = 216
+        layout[13] = 107
+        assert BeautyCpu.bevel_new(data.view_of(), layout, params, 2, -1) == 2
+        for n in [1u32, 4, 6] { assert BeautyCpu.bevel_new(data.view_of(), layout, params, n, -1) == 3 }
+    }
+}

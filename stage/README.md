@@ -63,11 +63,11 @@ For CPU `.blend` video (`--clay`, `--color`, or `--layout`), `--cpu-frame-worker
 
 ### Static mesh bevels
 
-Stills can apply one render-enabled Bevel modifier to a local static mesh, in mesh-local space before the saved object transform. The subset is **Edges**, **Offset**, **Angle**, **Superellipse**, overlap clamp on, 3 or 5 segments, loop slide on, sharp miters, and adjacent intersections. It uses the saved width, angle, and profile (0.05–0.95). It preserves the base face slots and applies the modifier's material override or uses the adjacent face slots for the new surfaces. Generated UVs continue the local source-face UV charts; a single-valued render UV is preserved on every generated corner. Boundary and non-manifold edges are not selected, and meshes with disconnected face fans at a vertex fall back to the base mesh. The clamp uses adjacent face edges, not a global collision solver, and complex junctions use native surface patches, not exact Blender tessellation.
+Stills can apply one render-enabled Bevel modifier to a local static mesh, in mesh-local space before the saved object transform. The subset is **Edges**, **Offset**, **Angle**, **Superellipse**, overlap clamp on, exactly 2, 3, or 5 segments, loop slide on, sharp miters, and adjacent intersections. It uses the saved width, angle, and profile (0.05–0.95). It preserves the base face slots and applies the modifier's material override or uses the adjacent face slots for the new surfaces. Generated UVs continue the local source-face UV charts; a single-valued render UV is preserved on every generated corner. Boundary and non-manifold edges are not selected, and meshes with disconnected face fans at a vertex fall back to the base mesh. The clamp uses adjacent face edges, not a global collision solver, and complex junctions use native surface patches, not exact Blender tessellation.
 
 Unsupported configurations and geometry-changing stacks fall back to the authored base mesh with an object-named diagnostic. Disabled modifiers are not evaluated. Downstream Weighted Normal and Bevel's Harden Normals do not prevent geometry preparation and are reported as unevaluated; normals still come from rendered triangles. Generated geometry counts toward the still limits. Video, aligned data passes and finals do not apply Bevel.
 
-静帧白模、彩色和 Beauty 共用上述本地静态网格倒角子集，使用保存的宽度、角度、轮廓及材质槽。不求值加权法线、硬化法线和其他修改器；不支持的配置或修改器堆栈会报告对象名并使用基础网格。此功能不适用于视频、对齐数据通道或终稿。
+静帧白模、彩色和 Beauty 共用上述本地静态网格倒角子集，仅支持 2、3 或 5 段，使用保存的宽度、角度、轮廓及材质槽。不求值加权法线、硬化法线和其他修改器；不支持的配置或修改器堆栈会报告对象名并使用基础网格。此功能不适用于视频、对齐数据通道或终稿。
 
 ## Resumable path-traced finals (source build)
 
