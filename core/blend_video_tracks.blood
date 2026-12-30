@@ -1,0 +1,102 @@
+namespace bloodforge
+
+// A hidden parent still transforms its descendants. Keep visibility separate
+// until selecting the drawable's own model matrix, after world composition.
+priv struct BlendTrack {
+    world: Vec<StageMatrix>
+    hidden: Vec<bool>
+}
+
+priv struct BlendTrackCache {
+    tracks: Map<u64, BlendTrack> = Map.new()
+    remaining: u64 = 1500000
+    keys: u64 = 4000000
+    first: i64
+    frames: u64
+}
+
+priv fn blend_track45(data: [u8], ctx: BlendContext, ob: BlendBlock, depth: u64,
+                      mut cache: BlendTrackCache) fails { StageError } {
+    if cache.tracks.contains(ob.index) { return }
+    if depth >= 64 || ob.code == BLEND_LINK_PLACEHOLDER { fail blend_video_error("invalid or linked parent chain") }
+    let dna = ctx.dna
+    let row = blend_record(dna, ob, "Object")?
+    if blend_list(data, dna, row, "constraints")?.first != 0 || blend_pointer(data, dna, row, "track")? != 0 {
+        fail blend_video_error("constraint-driven transforms are not supported")
+    }
+    let addr = blend_pointer(data, dna, row, "parent")?
+    let inverse = local_matrix(StageTransform {})?
+    let parent: Option<u64> = .None
+    let bone: Vec<StageMatrix> = []
+    let count: u64 = 1
+    if addr != 0 {
+        let kind = blend_integer(data, dna, row, "partype")? & 15
+        let p = blend_id(data, ctx, addr, BLEND_OB, "parent object")?
+        if kind == 7 {
+            count = cache.frames
+            bone = blend_bone_parent45(data, ctx, p, row, cache.first, count)?
+        } else if kind == 0 {
+            blend_track45(data, ctx, p, depth+1, mut cache)?
+            parent = .Some(p.index)
+            let .Some(track) = cache.tracks.get_view(p.index) else { fail blend_video_error("missing parent track") }
+            count = track.world.len()
+        } else { fail blend_video_error("special parenting is not supported") }
+        let m = blend_float_array(data, dna, row, "parentinv", 16)?
+        inverse = StageMatrix { rows: [[m[0],m[4],m[8],m[12]], [m[1],m[5],m[9],m[13]], [m[2],m[6],m[10],m[14]]] }
+    }
+    let curves: Vec<BlendCameraCurve> = []
+    if blend_pointer(data, dna, row, "adt")? != 0 {
+        curves = blend_channels45(data, ctx, ob, false)?
+        for curve in curves {
+            if curve.keys.len() > cache.keys { fail blend_video_error("object key budget exceeded") }
+            cache.keys -= curve.keys.len()
+        }
+        if !curves.is_empty() { count = cache.frames }
+    }
+    if count > cache.remaining { fail blend_video_error("object pose budget exceeded") }
+    cache.remaining -= count
+    let mode = blend_integer(data, dna, row, "rotmode")?
+    let delta = blend_rotation(data, dna, row, mode, true)?
+    let loc = blend_float_array(data, dna, row, "loc", 3)?
+    let rot = blend_float_array(data, dna, row, if mode == 0 { "quat" } else { "rot" }, if mode == 0 { 4 } else { 3 })?
+    let scale = blend_float_array(data, dna, row, "size", 3)?
+    let ds = blend_float_array(data, dna, row, "dscale", 3)?
+    let dl = blend_float_array(data, dna, row, "dloc", 3)?
+    let hidden = (blend_integer(data, dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0
+    let base = [loc[0],loc[1],loc[2],rot[0],rot[1],rot[2],rot[3],scale[0],scale[1],scale[2],if hidden { 1.0 } else { 0.0 }]
+    let fixed = blend_local_matrix(data, dna, row)?
+    let result = BlendTrack { world: Vec.with_capacity(count), hidden: Vec.with_capacity(count) }
+    for i in 0..count {
+        let t = base
+        for curve in curves {
+            if curve.channel > 10 { fail blend_video_error("invalid transform channel") }
+            t[curve.channel] = blend_camera_value(curve.keys, cache.first.to_f64()+i.to_f64())
+        }
+        let local = if curves.is_empty() { fixed.clone() } else {
+            let q = if mode == 0 { normalize([t[4],t[5],t[6],t[3]]) ?? [0.0,0.0,0.0,1.0] }
+                    else { blend_euler([t[3],t[4],t[5]],mode)? }
+            local_matrix(StageTransform { translation: [t[0]+dl[0],t[1]+dl[1],t[2]+dl[2],0.0],
+                rotation: blend_qmul(delta,q), scale: [t[7]*ds[0],t[8]*ds[1],t[9]*ds[2],0.0] })?
+        }
+        if !bone.is_empty() {
+            result.world.push(compose(bone[i],compose(inverse,local)))
+        } else if parent is .Some(index) {
+            let .Some(track) = cache.tracks.get_view(index) else { fail blend_video_error("missing parent track") }
+            result.world.push(compose(track.world[if track.world.len() == 1 { 0 } else { i }],compose(inverse,local)))
+        } else { result.world.push(move local) }
+        result.hidden.push(t[10] >= 0.5)
+    }
+    cache.tracks.insert(ob.index, move result)
+}
+
+priv fn blend_visible_track45(data: [u8], ctx: BlendContext, mut item: BlendVideoObject,
+                              mut cache: BlendTrackCache) fails { StageError } {
+    blend_track45(data, ctx, item.object, 0, mut cache)?
+    let .Some(track) = cache.tracks.get_view(item.object.index) else { fail blend_video_error("missing object track") }
+    // A degenerate transform submits no fragments in either pass (including shadows).
+    let collapsed = StageMatrix { rows: [[0.0; 4]; 3] }
+    for i in 0..track.world.len() {
+        let m = if track.hidden[i] { collapsed.clone() } else { track.world[i].clone() }
+        if track.world.len() == 1 { item.matrix = move m } else { item.poses.push(move m) }
+    }
+}

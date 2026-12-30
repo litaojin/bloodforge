@@ -1,0 +1,107 @@
+namespace bloodforge
+
+test "Blender 4.5 reads saved camera Object keys independently of camera data" {
+    provide { std.sys.Host } {
+        let data = blend_read("tests/fixtures/blender45-still.blend")?
+        let ctx = blend_context(data, true)?
+        let (_, scene, _) = blend_preview_scene(data, ctx)?
+        let camera = blend_id(data, ctx, blend_pointer(data, ctx.dna, scene, "camera")?, BLEND_OB, "camera")?
+        let curves = blend_channels45(data, ctx, camera, false)?
+        assert curves.len() == 3
+        for i in 0..3 {
+            assert curves[i].channel == i
+            assert curves[i].keys.len() == 2
+            assert curves[i].keys[0].frame == 20.0 && curves[i].keys[1].frame == 27.0
+            assert std.f64.abs(blend_camera_value(curves[i].keys, 23.0) - 0.1) < 0.000001
+        }
+        let row = blend_record(ctx.dna, camera, "Object")?
+        let optics = blend_id(data, ctx, blend_pointer(data, ctx.dna, row, "data")?, BLEND_CA, "Camera")?
+        assert blend_channels45(data, ctx, optics, true)?.is_empty()
+    }
+}
+test "Blender 4.5 channel layout follows the active rotation mode and ID" {
+    for i in 0..3 {
+        assert blend_channel45("location", i, 1, false)? == .Some(i)
+        assert blend_channel45("rotation_euler", i, 1, false)? == .Some(3 + i)
+        assert blend_channel45("scale", i, 0, false)? == .Some(7 + i)
+    }
+    for i in 0..4 {
+        assert blend_channel45("rotation_quaternion", i, 0, false)? == .Some(3 + i)
+        assert blend_channel45("rotation_quaternion", i, 1, false)?.is_none()
+    }
+    assert blend_channel45("hide_render", 0, 1, false)? == .Some(10)
+    assert blend_channel45("hide_viewport", 0, 1, false)?.is_none()
+    assert blend_channel45("lens", 0, 0, true)? == .Some(11)
+    assert (try blend_channel45("lens", 0, 1, false)).is_err()
+    assert (try blend_channel45("location", 0, 0, true)).is_err()
+    assert (try blend_channel45("rotation_euler", 0, 2, false)).is_err()
+    assert (try blend_channel45("location", 3, 1, false)).is_err()
+    assert (try blend_channel45("delta_scale", 0, 1, false)).is_err()
+}
+// Extend a real single-slot save in memory, without relying on adjacent DATA
+// blocks or a particular Blender build's SDNA offsets.
+priv fn test_extra_slot45(mut data: Vec<u8>, mut ctx: BlendContext, action: BlendBlock, row: BlendRecord,
+                          bag: bool) -> u64 fails { StageError } {
+    let field = if bag { "channelbag_array" } else { "slot_array" }
+    let kind = if bag { "ActionChannelBag" } else { "ActionSlot" }
+    let key = if bag { "slot_handle" } else { "handle" }
+    let ptrs = blend_action_ptrs(data, ctx, action, row, field, 1)?
+    let original = blend_owned_required(ctx, action, std.bytes.load_u64_le(data, ptrs.at), kind)?
+    let extra = original
+    extra.index = ctx.blocks.rows.len()
+    extra.address = if bag { 2 } else { 1 }
+    extra.at = data.len()
+    for i in 0..original.len {
+        let byte = data[original.at + i]
+        data.push(byte)
+    }
+    let item = blend_record(ctx.dna, extra, kind)?
+    let offset = blend_member(ctx.dna, item, key)?.at
+    std.bytes.store_u32_le_slice(mut data, offset, 123)
+    if bag {
+        // A reader that takes the same index in both arrays must fail this case.
+        std.bytes.store_u32_le_slice(mut data, blend_member(ctx.dna, item, "fcurve_array_num")?.at, 1)
+    } else {
+        std.bytes.store_u16_le_slice(mut data, blend_member(ctx.dna, item, "idtype")?.at, BLEND_CA.to_u16())
+    }
+    ctx.blocks.rows.push(extra)
+    ctx.index = blend_index(ctx.blocks, ctx.dna)?
+    let start = data.len()
+    for _ in 0..16 { data.push(0) }
+    ctx.blocks.rows[ptrs.index].at = start
+    ctx.blocks.rows[ptrs.index].len = 16
+    std.bytes.store_u32_le_slice(mut data, blend_member(ctx.dna, row, "${field}_num")?.at, 2)
+    // Camera data first in the slot array, last in the bag array.
+    std.bytes.store_u64_le_slice(mut data, start, if bag { original.address } else { extra.address })
+    std.bytes.store_u64_le_slice(mut data, start + 8, if bag { extra.address } else { original.address })
+    offset
+}
+
+test "Blender 4.5 joins action slots and bags by handle and rejects ambiguous bindings" {
+    provide { std.sys.Host } {
+        let data = blend_read("tests/fixtures/blender45-still.blend")?
+        let ctx = blend_context(data, true)?
+        let (_, scene, _) = blend_saved_scene(data, ctx)?
+        let camera = blend_id(data, ctx, blend_pointer(data, ctx.dna, scene, "camera")?, BLEND_OB, "camera")?
+        let row = blend_record(ctx.dna, camera, "Object")?
+        let addr = blend_pointer(data, ctx.dna, row, "adt")?
+        let adt = blend_record(ctx.dna, blend_owned_required(ctx, camera, addr, "adt")?, "AnimData")?
+        let handle = blend_member(ctx.dna, adt, "slot_handle")?.at
+        let saved = std.bytes.load_u32_le(data, handle)
+        let action = blend_direct_key_action(data, ctx, adt, "Object")?
+        let act = blend_record(ctx.dna, action, "bAction")?
+        let strip = blend_single_action_item(data, ctx, action, act, "strip_keyframe_data_array",
+                                             "strip_keyframe_data_array_num", "ActionStripKeyframeData")?
+        let slot = test_extra_slot45(mut data, mut ctx, action, act, false)?
+        let bag = test_extra_slot45(mut data, mut ctx, action, strip, true)?
+        assert blend_channels45(data, ctx, camera, false)?.len() == 3
+        std.bytes.store_u32_le_slice(mut data, handle, 123)
+        assert (try blend_channels45(data, ctx, camera, false)).is_err()
+        std.bytes.store_u32_le_slice(mut data, handle, saved)
+        std.bytes.store_u32_le_slice(mut data, bag, saved)
+        assert (try blend_channels45(data, ctx, camera, false)).is_err()
+        std.bytes.store_u32_le_slice(mut data, bag, 123)
+        std.bytes.store_u32_le_slice(mut data, slot, saved)
+        assert (try blend_channels45(data, ctx, camera, false)).is_err()
+    }
+}

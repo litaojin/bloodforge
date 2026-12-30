@@ -56,6 +56,7 @@ typedef void (*Proc)(void);
     X(void, BindVertexArray, (uint)) \
     X(void, GenBuffers, (int, uint *)) \
     X(void, BindBuffer, (uint, uint)) \
+    X(void, BufferSubData, (uint, ptrdiff_t, ptrdiff_t, const void *)) \
     X(void, BufferData, (uint, ptrdiff_t, const void *, uint)) \
     X(void, VertexAttribPointer, (uint, int, uint, byte, int, const void *)) \
     X(void, EnableVertexAttribArray, (uint)) \
@@ -112,13 +113,13 @@ enum {
 typedef struct { float xyz[3], uv[2]; byte rgb[4]; } Vertex;
 _Static_assert(sizeof(Vertex)==24, "EGL vertex key has no padding");
 typedef struct { uint image, first, count, model; } Run;
-typedef struct { float matrix[16], lo[3], hi[3]; } Model;
+typedef struct { float matrix[16], lo[3], hi[3], tint[3]; Vertex *morph; uint first, count; } Model;
 typedef struct {
     void *lib;
     EH display, context, surface;
     int w, h, initialized, current, uploaded, matrix, textured;
     uint lit_program, depth_program;
-    int light_matrix, depth_matrix, lit_model, depth_model, light_power, authored_light;
+    int light_matrix, depth_matrix, lit_model, lit_tint, depth_model, light_power, authored_light;
     double toward_light[3];
     float radiance[3];
     int has_point, point_position, point_power;
@@ -130,6 +131,7 @@ typedef struct {
     int shadow_dirty;
     byte *row;
     Vertex *vertices;
+    uint vbo, morph_count;
     Run *runs;
     uint count, capacity, nruns, run_capacity, images[BF_PREVIEW_TEXTURE_LIMIT+1];
     int indexed;
@@ -143,10 +145,10 @@ typedef struct {
 
 static const char vs[] =
     "layout(location=0) in vec3 position; layout(location=1) in vec2 uv;\n"
-    "layout(location=2) in vec3 base; uniform mat4 camera, model;\n"
+    "layout(location=2) in vec3 base; uniform mat4 camera, model; uniform vec3 tint;\n"
     "out vec3 world; out vec2 texcoord; flat out vec3 rgb;\n"
     "void main(){ vec4 p=vec4(position,1.0); if(INSTANCED) p=model*p;\n"
-    " world=p.xyz; texcoord=vec2(uv.x,1.0-uv.y); rgb=base; gl_Position=camera*p; }\n";
+    " world=p.xyz; texcoord=vec2(uv.x,1.0-uv.y); rgb=INSTANCED ? base*tint : base; gl_Position=camera*p; }\n";
 // Used both for the light camera and direct shading.
 #define LIGHT_X 0.36
 #define LIGHT_Y -0.25
@@ -277,6 +279,7 @@ static int setup_shader(Egl *e) {
     e->point_position=e->glGetUniformLocation(e->lit_program,"pointAndRange");
     e->point_power=e->glGetUniformLocation(e->lit_program,"pointPower");
     e->lit_model=e->glGetUniformLocation(e->lit_program,"model");
+    e->lit_tint=e->glGetUniformLocation(e->lit_program,"tint");
     e->glUniform1i(e->glGetUniformLocation(e->lit_program,"albedo"),0);
     e->glUniform1i(e->glGetUniformLocation(e->lit_program,"shadow"),1);
     if (e->has_point) {
@@ -290,7 +293,7 @@ static int setup_shader(Egl *e) {
            (!has_shadow(e) || (e->light_matrix>=0 && e->depth_matrix>=0 && (!e->model_count || e->depth_model>=0))) &&
            (!e->authored_light || e->light_power>=0) &&
            (!e->has_point || (e->point_position>=0 && e->point_power>=0)) &&
-           (!e->model_count || e->lit_model>=0);
+           (!e->model_count || (e->lit_model>=0 && e->lit_tint>=0));
 }
 
 static void release_display(Egl *e) {
@@ -307,6 +310,7 @@ void bf_egl_close(uint64_t id) {
     if (!e) return;
     release_display(e);
     if (e->lib) dlclose(e->lib);
+    for (uint i=0;i<e->model_count;++i) free(e->models[i].morph);
     free(e->row); free(e->vertices); free(e->runs); free(e->models); free(e);
 }
 
@@ -426,7 +430,7 @@ uint32_t bf_egl_model(uint64_t id,uint32_t index,const double *rows,size_t n) {
         Model *models=reserve(e->models,&e->model_capacity,index+1,MAX_MODELS,sizeof *models);
         if (!models) return 0;
         e->models=models;
-        e->models[index]=(Model){.lo={FLT_MAX,FLT_MAX,FLT_MAX},.hi={-FLT_MAX,-FLT_MAX,-FLT_MAX}};
+        e->models[index]=(Model){.first=e->count,.tint={1,1,1},.lo={FLT_MAX,FLT_MAX,FLT_MAX},.hi={-FLT_MAX,-FLT_MAX,-FLT_MAX}};
         ++e->model_count;
     }
     if (memcmp(e->models[index].matrix,matrix,sizeof matrix)) {
@@ -461,6 +465,7 @@ uint32_t bf_egl_triangle(uint64_t id,uint64_t scene,const double *a,size_t n,uin
     if (!v) return 0;
     e->vertices=v;
     const uint model=e->model_count; // zero denotes baked world coordinates
+    if (model && e->models[model-1].morph) return 0; // registered span is frozen
     if (!e->nruns || e->runs[e->nruns-1].image!=image || e->runs[e->nruns-1].model!=model) {
         Run *runs=reserve(e->runs,&e->run_capacity,e->nruns+1,MAX_VERTICES/3,sizeof *runs);
         if (!runs) return 0;
@@ -473,6 +478,7 @@ uint32_t bf_egl_triangle(uint64_t id,uint64_t scene,const double *a,size_t n,uin
                                {(byte)(rgb>>16),(byte)(rgb>>8),(byte)rgb,255}};
         if (model) {
             Model *m=&e->models[model-1];
+            ++m->count;
             for (uint j=0;j<3;++j) {
                 const float value=v[e->count-1].xyz[j];
                 if (value<m->lo[j]) m->lo[j]=value;
@@ -764,6 +770,44 @@ static void draw_point_shadow(Egl *e) {
     e->point_shadow_dirty=0;
 }
 
+uint32_t bf_egl_tint(uint64_t id,uint32_t index,uint32_t rgb) {
+    Egl *e=(Egl *)(uintptr_t)id;
+    if (index>=e->model_count) return 0;
+    for (uint i=0;i<3;++i) e->models[index].tint[i]=((rgb>>(16-8*i))&255)/255.f;
+    return 1;
+}
+
+// Freeze only deforming runs, whose corner order must stay unchanged.
+// Subsequent updates replace XYZ in that subrange without changing UV or color.
+uint32_t bf_egl_morph(uint64_t id,uint32_t index,const double *xyz,size_t n) {
+    Egl *e=(Egl *)(uintptr_t)id;
+    if (index>=e->model_count) return 0;
+    Model *m=&e->models[index];
+    if (!m->count || n!=(size_t)m->count*3) return 0;
+    if (!e->uploaded) {
+        if (m->morph || m->count>3000000-e->morph_count) return 0;
+        m->morph=malloc(m->count*sizeof(Vertex));
+        if (!m->morph) return 0;
+        memcpy(m->morph,e->vertices+m->first,m->count*sizeof(Vertex));
+        e->morph_count+=m->count;
+        return 1;
+    }
+    if (!m->morph || e->indexed) return 0;
+    for (size_t k=0;k<n;++k) if (!isfinite(xyz[k]) || fabs(xyz[k])>1e13) return 0;
+    for (uint j=0;j<3;++j) { m->lo[j]=FLT_MAX; m->hi[j]=-FLT_MAX; }
+    for (uint k=0;k<m->count;++k) for (uint j=0;j<3;++j) {
+        float x=m->morph[k].xyz[j]=(float)xyz[k*3+j];
+        if (x<m->lo[j]) m->lo[j]=x;
+        if (x>m->hi[j]) m->hi[j]=x;
+    }
+    e->glBindBuffer(GL_ARRAY_BUFFER,e->vbo);
+    e->glBufferSubData(GL_ARRAY_BUFFER,(ptrdiff_t)m->first*sizeof(Vertex),
+                       (ptrdiff_t)m->count*sizeof(Vertex),m->morph);
+    e->shadow_dirty=1;
+    if (e->has_point) e->point_shadow_dirty=1;
+    return !e->glGetError();
+}
+
 uint32_t bf_egl_upload(uint64_t id) {
     Egl *e=(Egl *)(uintptr_t)id;
     if (e->uploaded || !setup_shader(e)) return 0;
@@ -778,10 +822,11 @@ uint32_t bf_egl_upload(uint64_t id) {
     // Fit while the original unindexed positions are available.
     if (!light_projection(e,light)) return 0;
     uint vertex_count=e->count, vao=0,vbo=0;
-    uint *indices=index_baked_vertices(e,&vertex_count);
+    uint *indices=e->morph_count ? NULL : index_baked_vertices(e,&vertex_count);
     uint ebo=0;
     e->glGenVertexArrays(1,&vao); e->glBindVertexArray(vao);
     e->glGenBuffers(1,&vbo); e->glBindBuffer(GL_ARRAY_BUFFER,vbo);
+    e->vbo=vbo;
     e->glBufferData(GL_ARRAY_BUFFER,(ptrdiff_t)vertex_count*sizeof(Vertex),e->vertices,GL_STATIC_DRAW);
     if (indices) {
         e->glGenBuffers(1,&ebo); e->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,ebo);
@@ -842,8 +887,10 @@ uint32_t bf_egl_render(uint64_t id,const double *camera,size_t n,byte *rgb,size_
     e->glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     for (uint i=0;i<e->nruns;++i) {
         const Run *r=&e->runs[i];
-        if (r->model && (!i || r->model!=e->runs[i-1].model))
+        if (r->model && (!i || r->model!=e->runs[i-1].model)) {
             e->glUniformMatrix4fv(e->lit_model,1,0,e->models[r->model-1].matrix);
+            e->glUniform3fv(e->lit_tint,1,e->models[r->model-1].tint);
+        }
         e->glUniform1i(e->textured,r->image!=0);
         e->glBindTexture(GL_TEXTURE_2D,e->images[r->image]);
         draw_triangles(e,r->first,r->count);
@@ -875,6 +922,12 @@ uint32_t bf_egl_model(uint64_t id,uint32_t index,const double *rows,size_t n) {
 }
 uint32_t bf_egl_triangle(uint64_t id,uint64_t scene,const double *a,size_t n,uint32_t rgb,uint32_t material) {
     (void)id; (void)scene; (void)a; (void)n; (void)rgb; (void)material; return 0;
+}
+uint32_t bf_egl_morph(uint64_t id,uint32_t index,const double *xyz,size_t n) {
+    (void)id; (void)index; (void)xyz; (void)n; return 0;
+}
+uint32_t bf_egl_tint(uint64_t id,uint32_t index,uint32_t rgb) {
+    (void)id; (void)index; (void)rgb; return 0;
 }
 uint32_t bf_egl_upload(uint64_t id) { (void)id; return 0; }
 uint32_t bf_egl_render(uint64_t id,const double *camera,size_t n,uint8_t *rgb,size_t len) {

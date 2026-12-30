@@ -1,0 +1,107 @@
+namespace bloodforge
+
+// Slot and bag order need not agree. Only the owner's AnimData handle binds
+// these two arrays; another slot may legitimately have a different ID type.
+priv fn blend_slot_item45(data: [u8], ctx: BlendContext, action: BlendBlock, row: BlendRecord,
+                          handle: i64, bag: bool)
+    -> BlendRecord fails { StageError } {
+    let field = if bag { "channelbag_array" } else { "slot_array" }
+    let kind = if bag { "ActionChannelBag" } else { "ActionSlot" }
+    let key = if bag { "slot_handle" } else { "handle" }
+    let count = blend_integer(data, ctx.dna, row, "${field}_num")?
+    if count < 1 || count > 64 { fail blend_video_error("invalid $kind count (limit 64)") }
+    let pointers = blend_action_ptrs(data, ctx, action, row, field, count.to_u64())?
+    let found: Option<BlendRecord> = .None
+    for i in 0..count.to_u64() {
+        let item = blend_action_item(data, ctx, action, pointers, i, kind)?
+        if blend_integer(data, ctx.dna, item, key)? == handle {
+            if found.is_some() { fail blend_video_error("duplicate $kind for action slot") }
+            found = .Some(item)
+        }
+    }
+    let .Some(item) = found else { fail blend_video_error("missing $kind for action slot") }
+    item
+}
+
+priv fn blend_channel45(path: str, axis: u64, mode: i64, lens: bool) -> Option<u64> fails { StageError } {
+    if lens {
+        if path == "lens" && axis == 0 { return .Some(11) }
+        fail blend_video_error("Camera data supports only lens animation")
+    }
+    if mode != 0 && mode != 1 { fail blend_video_error("animated Object needs quaternion or XYZ rotation") }
+    if path == "location" && axis < 3 { return .Some(axis) }
+    if path == "scale" && axis < 3 { return .Some(7 + axis) }
+    if path == "hide_render" && axis == 0 { return .Some(10) }
+    if path == "hide_viewport" && axis == 0 { return .None }
+    // Blender stores both representations, but only the active one affects TRS.
+    if path == "rotation_quaternion" && axis < 4 {
+        return if mode == 0 { .Some(3 + axis) } else { .None }
+    }
+    if path == "rotation_euler" && axis < 3 {
+        return if mode == 1 { .Some(3 + axis) } else { .None }
+    }
+    fail blend_video_error("unsupported Object animation property or array index")
+}
+
+priv fn blend_channels45(data: [u8], ctx: BlendContext, block: BlendBlock, lens: bool, diffuse: bool = false)
+    -> Vec<BlendCameraCurve> fails { StageError } {
+    let dna = ctx.dna
+    let trim = block.code == BLEND_CU
+    let subject = if trim { "Curve" } else if diffuse { "Material" } else if lens { "Camera" } else { "Object" }
+    let row = blend_record(dna, block, subject)?
+    let address = blend_pointer(data, dna, row, "adt")?
+    if address == 0 { return [] }
+    let adt = blend_record(dna, blend_owned_required(ctx, block, address, "$subject AnimData")?, "AnimData")?
+    let action = blend_direct_key_action(data, ctx, adt, subject)?
+    let act = blend_record(dna, action, "bAction")?
+    let handle = blend_integer(data, dna, adt, "slot_handle")?
+    if handle <= 0 { fail blend_video_error("invalid $subject action slot handle") }
+    let slot = blend_slot_item45(data, ctx, action, act, handle, false)?
+    let kind = if trim { BLEND_CU } else if diffuse { BLEND_MA } else if lens { BLEND_CA } else { BLEND_OB }
+    if blend_integer(data, dna, slot, "idtype")? != kind.to_i64() {
+        fail blend_video_error("action slot type does not match $subject")
+    }
+    let strip = blend_single_action_item(data, ctx, action, act, "strip_keyframe_data_array",
+                                         "strip_keyframe_data_array_num", "ActionStripKeyframeData")?
+    let bag = blend_slot_item45(data, ctx, action, strip, handle, true)?
+    let mode = if lens || diffuse || trim { 0 } else { blend_integer(data, dna, row, "rotmode")? }
+    let count = blend_integer(data, dna, bag, "fcurve_array_num")?
+    // Three location, seven rotation (both modes), three scale and two visibility.
+    let limit: i64 = if diffuse { 4 } else if lens || trim { 1 } else { 15 }
+    if count < 1 || count > limit { fail blend_video_error("invalid $subject F-curve count (limit $limit)") }
+    let pointers = blend_action_ptrs(data, ctx, action, bag, "fcurve_array", count.to_u64())?
+    let curves: Vec<BlendCameraCurve> = []
+    let seen: Set<u64> = Set.new()
+    for i in 0..count.to_u64() {
+        let fc = blend_action_item(data, ctx, action, pointers, i, "FCurve")?
+        let path = blend_owned_required(ctx, action, blend_pointer(data, dna, fc, "rna_path")?, "F-curve path")?
+        let axis = blend_integer(data, dna, fc, "array_index")?
+        if axis < 0 || path.struct_index != 0 || path.count != 1 || path.len < 2 || path.len > 20 ||
+           data[path.at + path.len - 1] != 0 { fail blend_video_error("invalid $subject F-curve channel") }
+        let name = std.text.from_utf8_slice(data[path.at..path.at + path.len - 1]) catch {
+            std.Malformed { .. } => fail blend_video_error("invalid F-curve path")
+        }
+        let channel = if trim {
+            if name != "bevel_factor_end" || axis != 0 { fail blend_video_error("expected bevel end keys") }
+            0
+        } else if diffuse {
+            if name != "diffuse_color" || axis > 3 { fail blend_video_error("expected diffuse color keys") }
+            axis.to_u64()
+        } else {
+            let .Some(index) = blend_channel45(name, axis.to_u64(), mode, lens)? else { continue }
+            index
+        }
+        if !seen.insert(channel) { fail blend_video_error("duplicate $subject animation channel") }
+        blend_validate_fcurve(data, ctx, action, fc, subject, channel == 10)?
+        let curve = blend_key_curve(data, ctx, action, fc, subject, channel)?
+        if channel == 10 {
+            for key in curve.keys {
+                if !(key.interpolation is .Constant) || (key.value != 0.0 && key.value != 1.0) {
+                    fail blend_video_error("hide_render needs constant boolean keys")
+                }
+            }
+        }
+        curves.push(move curve)
+    }
+    move curves
+}

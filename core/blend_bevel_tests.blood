@@ -1,5 +1,29 @@
 namespace bloodforge
 
+test "only validated 4.5 video transforms preserve the local bevel on an animated object" {
+    provide { std.sys.Host } {
+        let data = blend_read("tests/fixtures/static-bevel-45.blend")?
+        let ctx = blend_context(data, true)?
+        for b in ctx.blocks.rows {
+            if b.code != BLEND_OB { continue }
+            let ob = blend_record(ctx.dna, b, "Object")?
+            let name = blend_id_name(data, ctx.dna, ob, "OB")?
+            if name != "Clamped Five" { continue }
+            let stack = blend_list(data, ctx.dna, ob, "modifiers")?
+            // A non-null ADT marker is sufficient for planning. The caller,
+            // not the local mesh kernel, validates actual animation channels.
+            let adt = blend_member(ctx.dna, ob, "adt")?
+            data[adt.at] = 1
+            let still = blend_bevel_plan(data, ctx, b, ob, stack, false, name)?
+            assert still.reason == "object animation/drivers"
+            let video = blend_bevel_plan(data, ctx, b, ob, stack, false, name, true)?
+            assert video.reason.is_empty() && video.settings.is_some() && video.weighted
+            return
+        }
+        assert false
+    }
+}
+
 test "constant UV span supplies all bevel output corners, including the generated ones" {
     provide { BeautyCpu } {
         let data = std.bytes.Bytes.new()

@@ -1,0 +1,211 @@
+namespace bloodforge
+
+priv const BLEND_SHAPE_ID45: u32 = 0x454b  // KE
+
+// All data is owned. Block zero is the reference, not an extra contribution.
+// Other weights are either a single constant or one sample per clip frame.
+priv struct BlendShapeBlock45 {
+    points: Vec<[f32; 3]>
+    weights: Vec<f32>
+}
+
+priv struct BlendShapes45 {
+    ring_size: u64 = 0
+    start: f64 = 0.0
+    ends: Vec<f64> = []
+    frames: u64
+    blocks: Vec<BlendShapeBlock45>
+}
+
+priv fn blend_shape_static45(shape: BlendShapes45) -> bool {
+    if shape.ends.len() > 1 { return false }
+    for b in shape.blocks {
+        if b.weights.len() > 1 { return false }
+    }
+    true
+}
+
+priv fn blend_shape_points45(shape: BlendShapes45, i: u64) -> Vec<[f64; 4]> fails { StageError } {
+    if i >= shape.frames { fail blend_video_error("shape sample outside clip") }
+    if shape.ring_size != 0 {
+        return blend_trim_points45(shape.blocks[0].points, shape.ring_size, shape.start, shape.ends[i])
+    }
+    // Preserve Blender's float32 accumulation and saved block order. Each
+    // difference is against the original reference, never the running sum.
+    let result = shape.blocks[0].points.clone()
+    for j in 1..shape.blocks.len() {
+        let b = shape.blocks[j]
+        let value = b.weights[if b.weights.len() == 1 { 0 } else { i }]
+        if value == 0.0 { continue }
+        for k in 0..result.len() {
+            for axis in 0..3 {
+                result[k][axis] += value * (b.points[k][axis] - shape.blocks[0].points[k][axis])
+            }
+        }
+    }
+    let output = Vec.with_capacity<[f64; 4]>(result.len())
+    for p in result { output.push([p[0].to_f64(), p[1].to_f64(), p[2].to_f64(), 0.0]) }
+    move output
+}
+
+// KE is not in the common ID index. Require a unique local ID, then resolve
+// every KeyBlock, point buffer and AnimData only inside that ID's DATA run.
+priv fn blend_shape_id45(ctx: BlendContext, address: u64) -> BlendBlock fails { StageError } {
+    if address == 0 { fail blend_video_error("missing mesh shape Key") }
+    let found: Option<BlendBlock> = .None
+    for b in ctx.blocks.rows {
+        if b.address != address || b.code == BLEND_DATA { continue }
+        if found.is_some() || b.code != BLEND_SHAPE_ID45 {
+            fail blend_video_error("linked, ambiguous or invalid mesh shape Key")
+        }
+        found = .Some(b)
+    }
+    let .Some(block) = found else { fail blend_video_error("unresolved mesh shape Key") }
+    block
+}
+
+priv fn blend_shape_curves45(data: [u8], ctx: BlendContext, block: BlendBlock, row: BlendRecord, paths: Vec<str>)
+    -> Vec<BlendCameraCurve> fails { StageError } {
+    let dna = ctx.dna
+    let address = blend_pointer(data, dna, row, "adt")?
+    if address == 0 { return [] }
+    let adt = blend_record(dna, blend_owned_required(ctx, block, address, "Key AnimData")?, "AnimData")?
+    let action = blend_direct_key_action(data, ctx, adt, "Key")?
+    let act = blend_record(dna, action, "bAction")?
+    let handle = blend_integer(data, dna, adt, "slot_handle")?
+    if handle <= 0 { fail blend_video_error("invalid Key action slot handle") }
+    let slot = blend_slot_item45(data, ctx, action, act, handle, false)?
+    if blend_integer(data, dna, slot, "idtype")? != BLEND_SHAPE_ID45.to_i64() {
+        fail blend_video_error("action slot type does not match Key")
+    }
+    let strip = blend_single_action_item(data, ctx, action, act, "strip_keyframe_data_array",
+                                         "strip_keyframe_data_array_num", "ActionStripKeyframeData")?
+    let bag = blend_slot_item45(data, ctx, action, strip, handle, true)?
+    let count = blend_integer(data, dna, bag, "fcurve_array_num")?
+    if count < 1 || count >= paths.len().to_i64() { fail blend_video_error("invalid Key F-curve count") }
+    let pointers = blend_action_ptrs(data, ctx, action, bag, "fcurve_array", count.to_u64())?
+    let curves: Vec<BlendCameraCurve> = []
+    let seen: Set<u64> = Set.new()
+    for j in 0..count.to_u64() {
+        let fc = blend_action_item(data, ctx, action, pointers, j, "FCurve")?
+        let path = blend_owned_required(ctx, action, blend_pointer(data, dna, fc, "rna_path")?, "Key F-curve path")?
+        if blend_integer(data, dna, fc, "array_index")? != 0 || path.struct_index != 0 || path.count != 1 ||
+           path.len < 2 || path.len > 160 || data[path.at + path.len - 1] != 0 {
+            fail blend_video_error("invalid Key F-curve channel")
+        }
+        let channel: u64 = 0
+        for k in 1..paths.len() {
+            if paths[k].len() + 1 == path.len && blend_tag(data, path.at, paths[k]) { channel = k }
+        }
+        if channel == 0 || !seen.insert(channel) { fail blend_video_error("unknown or duplicate shape value channel") }
+        blend_validate_fcurve(data, ctx, action, fc, "Key", false)?
+        curves.push(blend_key_curve(data, ctx, action, fc, "Key", channel)?)
+    }
+    move curves
+}
+
+priv fn blend_shape_weights45(curve: BlendCameraCurve, first: i64, frames: u64, lo: f64, hi: f64)
+    -> Vec<f32> fails { StageError } {
+    let samples = Vec.with_capacity<f32>(frames)
+    let fixed = true
+    for i in 0..frames {
+        let x = blend_camera_value(curve.keys, (first + i.to_i64()).to_f64())
+        if !std.f64.is_finite(x) || x < lo || x > hi {
+            fail blend_video_error("animated shape value outside slider range")
+        }
+        if i != 0 && x.to_f32() != samples[0] { fixed = false }
+        samples.push(x.to_f32())
+    }
+    if fixed { return [samples[0]] }
+    move samples
+}
+
+priv fn blend_shape_buffer45(data: [u8], raw: BlendBlock, nv: u64) -> Vec<[f32; 3]> fails { StageError } {
+    if raw.struct_index != 0 || raw.count != 1 || raw.len != nv * 12 {
+        fail blend_video_error("invalid shape key position buffer")
+    }
+    let points = Vec.with_capacity<[f32; 3]>(nv)
+    for j in 0..nv {
+        let p: [f32; 3] = [0.0,0.0,0.0]
+        for axis in 0..3 {
+            let x = blend_f32(data, raw.at + j*12 + axis*4)
+            if !std.f64.is_finite(x) || std.f64.abs(x) > 1e9 {
+                fail blend_video_error("shape key coordinate outside numeric limits")
+            }
+            p[axis] = x.to_f32()
+        }
+        points.push(p)
+    }
+    move points
+}
+
+priv fn blend_shapes45(data: [u8], ctx: BlendContext, mesh: BlendBlock, first: i64, frames: u64)
+    -> BlendShapes45 fails { StageError } {
+    if !(ctx.blocks.version is .V45) || mesh.code != BLEND_ME || frames == 0 || frames > 16384 ||
+       first < -1048574 || first > 1048575 - frames.to_i64() {
+        fail blend_video_error("shape keys require a Blender 4.5 mesh and 1..16384 valid frames")
+    }
+    let dna = ctx.dna
+    let me = blend_record(dna, mesh, "Mesh")?
+    let vertices = blend_integer(data, dna, me, "totvert")?
+    let block = blend_shape_id45(ctx, blend_pointer(data, dna, me, "key")?)?
+    let key = blend_record(dna, block, "Key")?
+    let count = blend_integer(data, dna, key, "totkey")?
+    if count < 1 || count > 33 || vertices < 1 || vertices > 1000000 || vertices * count > 4000000 ||
+       vertices * count * frames.to_i64() > 500000000 {
+        fail blend_video_error("shape key block, vertex or sampling work limit exceeded")
+    }
+    let layout = blend_member(dna, key, "elemstr")?
+    if blend_pointer(data, dna, key, "from")? != mesh.address || blend_integer(data, dna, key, "type")? != 1 ||
+       blend_integer(data, dna, key, "flag")? != 0 || blend_pointer(data, dna, key, "ipo")? != 0 ||
+       blend_integer(data, dna, key, "elemsize")? != 12 || layout.pointers != 0 || !layout.array ||
+       dna.types[layout.data_type] != "char" || layout.len < 3 || data[layout.at] != 3 ||
+       data[layout.at+1] != 4 || data[layout.at+2] != 0 {
+        fail blend_video_error("only relative XYZ mesh shape keys are supported")
+    }
+    let list = blend_list(data, dna, key, "block")?
+    if list.first == 0 || list.first != blend_pointer(data, dna, key, "refkey")? {
+        fail blend_video_error("shape reference must be the first block")
+    }
+    let address = list.first
+    let prev: u64 = 0
+    let paths: Vec<str> = []
+    let ranges: Vec<[f64; 2]> = []
+    let blocks: Vec<BlendShapeBlock45> = []
+    for j in 0..count.to_u64() {
+        let kb = blend_record(dna, blend_owned_required(ctx, block, address, "KeyBlock")?, "KeyBlock")?
+        let group = blend_member(dna, kb, "vgroup")?
+        if blend_pointer(data, dna, kb, "prev")? != prev || blend_integer(data, dna, kb, "totelem")? != vertices ||
+           blend_integer(data, dna, kb, "relative")? != 0 || blend_integer(data, dna, kb, "flag")? != 0 ||
+           group.pointers != 0 || !group.array || dna.types[group.data_type] != "char" || group.len == 0 || data[group.at] != 0 {
+            fail blend_video_error("shape blocks must be complete, unmuted, unmasked and relative to Basis")
+        }
+        let name = blend_name(data, dna, kb, "")?
+        if name.is_empty() || name.len() > 63 || name.contains("\\") || name.contains("\"") {
+            fail blend_video_error("unsupported shape block name")
+        }
+        let path = "key_blocks[\"$name\"].value"
+        if paths.contains(path) { fail blend_video_error("duplicate shape block name") }
+        paths.push(move path)
+        let lo = blend_float(data, dna, kb, "slidermin")?
+        let hi = blend_float(data, dna, kb, "slidermax")?
+        let value = blend_float(data, dna, kb, "curval")?
+        if lo < -10.0 || hi > 10.0 || lo > hi || value < lo || value > hi {
+            fail blend_video_error("invalid shape value or slider range")
+        }
+        ranges.push([lo,hi])
+        let raw = blend_owned_required(ctx, block, blend_pointer(data, dna, kb, "data")?, "shape positions")?
+        let points = blend_shape_buffer45(data, raw, vertices.to_u64())?
+        let weights: Vec<f32> = if j == 0 { [] } else { [value.to_f32()] }
+        blocks.push(BlendShapeBlock45 { points: move points, weights: move weights })
+        prev = address
+        address = blend_pointer(data, dna, kb, "next")?
+    }
+    if address != 0 || prev != list.last { fail blend_video_error("invalid shape block list length or tail") }
+    let curves = blend_shape_curves45(data, ctx, block, key, paths)?
+    for curve in curves {
+        let j = curve.channel
+        blocks[j].weights = blend_shape_weights45(curve, first, frames, ranges[j][0], ranges[j][1])?
+    }
+    BlendShapes45 { frames, blocks: move blocks }
+}

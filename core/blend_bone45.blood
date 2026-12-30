@@ -1,0 +1,200 @@
+namespace bloodforge
+
+// Rigid bone parenting, not armature deformation. Store the rest transform
+// relative to the *tail* of the preceding bone, in Blender's local axes.
+priv struct BlendRigidBone45 {
+    rest: StageMatrix
+    length: f64
+    rotation: [f64; 4]
+}
+
+priv fn blend_bone_name45(data: [u8], dna: BlendDna, child: BlendRecord) -> str fails { StageError } {
+    let f = blend_member(dna, child, "parsubstr")?
+    if f.pointers != 0 || !f.array || dna.types[f.data_type] != "char" || f.len != 64 {
+        fail blend_dna_error("expected bone parent name")
+    }
+    let end = f.at
+    while end < f.at + f.len && data[end] != 0 { end += 1 }
+    if end == f.at || end == f.at + f.len { fail blend_video_error("missing or unterminated parent bone name") }
+    std.text.from_utf8_slice(data[f.at..end]) catch {
+        std.Malformed { .. } => fail blend_video_error("invalid parent bone name")
+    }
+}
+
+priv fn blend_rigid_bone45(data: [u8], dna: BlendDna, bone: BlendRecord, channel: BlendRecord)
+    -> BlendRigidBone45 fails { StageError } {
+    // Allow selection and connected joints only. In particular no relative
+    // parenting, hinge bones, alternate scale inheritance, IK or constraints.
+    let flags = blend_integer(data, dna, bone, "flag")?
+    if (flags & 23) != flags || blend_integer(data, dna, bone, "inherit_scale_mode")? != 0 ||
+       blend_integer(data, dna, channel, "rotmode")? != 0 {
+        fail blend_video_error("expected unconstrained quaternion pose with ordinary bone inheritance")
+    }
+    let loc = blend_float_array(data, dna, channel, "loc", 3)?
+    let scale = blend_float_array(data, dna, channel, "size", 3)?
+    let head = blend_float_array(data, dna, bone, "head", 3)?
+    let m = blend_float_array(data, dna, bone, "bone_mat", 9)?
+    let length = blend_float(data, dna, bone, "length")?
+    if length <= 0.0 || length > 1e6 { fail blend_video_error("invalid bone length") }
+    for i in 0..3 {
+        if loc[i] != 0.0 || scale[i] != 1.0 || std.f64.abs(head[i]) > 1e6 {
+            fail blend_video_error("expected rigid pose with default translation and scale")
+        }
+    }
+    for i in 0..9 {
+        if std.f64.abs(m[i]) > 1.0001 { fail blend_video_error("invalid rest bone rotation") }
+    }
+    let rest = StageMatrix { rows: [[m[0],m[3],m[6],head[0]], [m[1],m[4],m[7],head[1]], [m[2],m[5],m[8],head[2]]] }
+    let q = blend_float_array(data, dna, channel, "quat", 4)?
+    BlendRigidBone45 { rest: move rest, length, rotation: [q[0],q[1],q[2],q[3]] }
+}
+
+// Slots 0..2 are Object.location; thereafter four WXYZ components per
+// bone, starting with the requested tip. Skip keys for unrelated branches.
+priv fn blend_bone_curves45(data: [u8], ctx: BlendContext, rig: BlendBlock, row: BlendRecord,
+                            paths: Map<str, u64>) -> Vec<BlendCameraCurve> fails { StageError } {
+    let dna = ctx.dna
+    let address = blend_pointer(data, dna, row, "adt")?
+    if address == 0 { return [] }
+    let adt = blend_record(dna, blend_owned_required(ctx, rig, address, "rig AnimData")?, "AnimData")?
+    let action = blend_direct_key_action(data, ctx, adt, "rig")?
+    let act = blend_record(dna, action, "bAction")?
+    let handle = blend_integer(data, dna, adt, "slot_handle")?
+    let slot = blend_slot_item45(data, ctx, action, act, handle, false)?
+    if handle <= 0 || blend_integer(data, dna, slot, "idtype")? != BLEND_OB.to_i64() {
+        fail blend_video_error("invalid rig action slot")
+    }
+    let strip = blend_single_action_item(data, ctx, action, act, "strip_keyframe_data_array",
+                                         "strip_keyframe_data_array_num", "ActionStripKeyframeData")?
+    let bag = blend_slot_item45(data, ctx, action, strip, handle, true)?
+    let count = blend_integer(data, dna, bag, "fcurve_array_num")?
+    if count < 1 || count > 259 { fail blend_video_error("invalid rig F-curve count") }
+    let pointers = blend_action_ptrs(data, ctx, action, bag, "fcurve_array", count.to_u64())?
+    let curves: Vec<BlendCameraCurve> = []
+    let seen: Set<u64> = Set.new()
+    let remaining: u64 = 65536
+    for i in 0..count.to_u64() {
+        let fc = blend_action_item(data, ctx, action, pointers, i, "FCurve")?
+        let path = blend_owned_required(ctx, action, blend_pointer(data, dna, fc, "rna_path")?, "rig F-curve path")?
+        let axis = blend_integer(data, dna, fc, "array_index")?
+        if axis < 0 || axis > 3 || path.struct_index != 0 || path.count != 1 || path.len < 2 || path.len > 100 ||
+           data[path.at + path.len - 1] != 0 { fail blend_video_error("invalid rig F-curve channel") }
+        let name = std.text.from_utf8_slice(data[path.at..path.at + path.len - 1]) catch {
+            std.Malformed { .. } => fail blend_video_error("invalid rig F-curve path")
+        }
+        let base: u64 = if name == "location" && axis < 3 {
+            0
+        } else if name.starts_with("pose.bones[\"") && name.ends_with("\"].rotation_quaternion") {
+            let .Some(offset) = paths.lookup(name) else { continue }
+            offset
+        } else { fail blend_video_error("rig supports only location and pose quaternion animation") }
+        let channel = base + axis.to_u64()
+        if !seen.insert(channel) { fail blend_video_error("duplicate rig action channel") }
+        blend_validate_fcurve(data, ctx, action, fc, "rig", false)?
+        let curve = blend_key_curve(data, ctx, action, fc, "rig", channel)?
+        if curve.keys.len() > remaining { fail blend_video_error("rig chain key budget exceeded") }
+        remaining -= curve.keys.len()
+        curves.push(move curve)
+    }
+    move curves
+}
+
+// The shared ID index omits AR. Resolve the local armature by its saved
+// address, never by object order or by a file-wide DATA lookup.
+priv fn blend_bone_armature45(ctx: BlendContext, address: u64) -> BlendBlock fails { StageError } {
+    let found: Option<BlendBlock> = .None
+    for b in ctx.blocks.rows {
+        if b.code == 0x5241 && b.address == address && address != 0 {
+            if found.is_some() { fail blend_video_error("ambiguous armature ID") }
+            found = .Some(b)
+        }
+    }
+    let .Some(arm) = found else { fail blend_video_error("missing or linked armature ID") }
+    arm
+}
+
+priv fn blend_bone_parent45(data: [u8], ctx: BlendContext, rig: BlendBlock, child: BlendRecord, first: i64, frames: u64)
+    -> Vec<StageMatrix> fails { StageError } {
+    let dna = ctx.dna
+    let row = blend_record(dna, rig, "Object")?
+    if !(ctx.blocks.version is .V45) || frames == 0 || frames > 1800 || blend_integer(data, dna, row, "type")? != 25 ||
+       blend_pointer(data, dna, row, "parent")? != 0 || blend_pointer(data, dna, row, "track")? != 0 ||
+       blend_list(data, dna, row, "constraints")?.first != 0 {
+        fail blend_video_error("bone parent needs an unparented unconstrained Blender 4.5 armature")
+    }
+    let arm = blend_bone_armature45(ctx, blend_pointer(data, dna, row, "data")?)?
+    let armature = blend_record(dna, arm, "bArmature")?
+    if (blend_integer(data, dna, armature, "flag")? & 1) != 0 || blend_pointer(data, dna, armature, "adt")? != 0 {
+        fail blend_video_error("rest display and animated armature data are not supported")
+    }
+    let pose = blend_record(dna, blend_owned_required(ctx, rig, blend_pointer(data, dna, row, "pose")?, "rig pose")?, "bPose")?
+    let list = blend_list(data, dna, pose, "chanbase")?
+    let budget: Option<u64> = .Some(64)
+    let links = blend_links_with_budget(data, ctx, list, rig.owner, "bPoseChannel", "", false, mut budget)?
+    let target = blend_bone_name45(data, dna, child)?
+    let channels: Map<u64, BlendRecord> = Map.new()
+    let names: Set<str> = Set.new()
+    let addr: u64 = 0
+    for link in links {
+        let channel = blend_record(dna, blend_owned_required(ctx, rig, link.address, "pose channel")?, "bPoseChannel")?
+        let name = blend_name(data, dna, channel, "")?
+        if name == target { addr = link.address }
+        if !names.insert(move name) { fail blend_video_error("duplicate pose bone name") }
+        // A constraint on a descendant may drive its ancestors via IK.
+        if blend_list(data, dna, channel, "constraints")?.first != 0 {
+            fail blend_video_error("pose constraints are not supported")
+        }
+        channels.insert(link.address, channel)
+    }
+    if addr == 0 { fail blend_video_error("missing bone parent") }
+    let chain: Vec<BlendRigidBone45> = []
+    let paths: Map<str, u64> = Map.new()
+    let seen: Set<u64> = Set.new()
+    while addr != 0 {
+        if !seen.insert(addr) { fail blend_video_error("cyclic pose bone parent chain") }
+        let .Some(channel) = channels.lookup(addr) else { fail blend_video_error("missing pose channel") }
+        let bone_addr = blend_pointer(data, dna, channel, "bone")?
+        let bone = blend_record(dna, blend_owned_required(ctx, arm, bone_addr, "armature bone")?, "Bone")?
+        let name = blend_name(data, dna, bone, "")?
+        if name != blend_name(data, dna, channel, "")? || name.contains("\"") || name.contains("\\") {
+            fail blend_video_error("mismatched or unsupported bone name")
+        }
+        paths.insert("pose.bones[\"$name\"].rotation_quaternion", 3 + 4*chain.len())
+        chain.push(blend_rigid_bone45(data, dna, bone, channel)?)
+        addr = blend_pointer(data, dna, channel, "parent")?
+        let parent = blend_pointer(data, dna, bone, "parent")?
+        if addr == 0 {
+            if parent != 0 { fail blend_video_error("missing pose ancestor") }
+        } else {
+            let .Some(up) = channels.lookup(addr) else { fail blend_video_error("missing pose ancestor") }
+            if blend_pointer(data, dna, up, "bone")? != parent { fail blend_video_error("inconsistent pose hierarchy") }
+        }
+    }
+    let curves = blend_bone_curves45(data, ctx, rig, row, paths)?
+    let fixed = blend_local_matrix(data, dna, row)?
+    let delta = blend_float_array(data, dna, row, "dloc", 3)?
+    let values: Vec<f64> = Vec.filled(3 + 4*chain.len(), 0.0)
+    for j in 0..chain.len() {
+        for k in 0..4 { values[3 + 4*j + k] = chain[j].rotation[k] }
+    }
+    let result = Vec.with_capacity<StageMatrix>(frames)
+    for i in 0..frames {
+        let world = fixed.clone()
+        for curve in curves {
+            let value = blend_camera_value(curve.keys, first.to_f64() + i.to_f64())
+            if curve.channel < 3 { world.rows[curve.channel][3] = value + delta[curve.channel] }
+            else { values[curve.channel] = value }
+        }
+        for j in 0..chain.len() {
+            let index = chain.len() - 1 - j
+            let joint = chain[index]
+            let offset = 3 + 4*index
+            let q = [values[offset], values[offset+1], values[offset+2], values[offset+3]]
+            let rotation = normalize([q[1],q[2],q[3],q[0]]) ?? [0.0,0.0,0.0,1.0]
+            world = compose(world, compose(joint.rest, local_matrix(StageTransform { rotation })?))
+            for axis in 0..3 { world.rows[axis][3] += world.rows[axis][1]*joint.length }
+        }
+        result.push(move world)
+    }
+    move result
+}

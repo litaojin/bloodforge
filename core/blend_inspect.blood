@@ -151,6 +151,7 @@ priv fn blend_list(data: [u8], dna: BlendDna, row: BlendRecord, name: str) -> Bl
 priv struct BlendLink {
     address: u64
     flags: Option<i64> = .None
+    base: Option<BlendRecord> = .None
 }
 
 priv fn blend_links(data: [u8], ctx: BlendContext, list: BlendList, owner: u64, kind: str,
@@ -184,7 +185,7 @@ priv fn blend_links_with_budget(data: [u8], ctx: BlendContext, list: BlendList, 
         }
         let address = if target.is_empty() { addr } else { blend_pointer(data, ctx.dna, row, target)? }
         let saved: Option<i64> = if flags { .Some(blend_integer(data, ctx.dna, row, "flag")?) } else { .None }
-        rows.push(BlendLink { address, flags: saved })
+        rows.push(BlendLink { address, flags: saved, base: if flags { .Some(row) } else { .None } })
         prev = addr
         addr = blend_pointer(data, ctx.dna, row, "next")?
     }
@@ -470,7 +471,7 @@ priv fn inspect_blend(path: str, time: f64) -> str needs { std.sys.Fs }
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("format", "blend")
-    w.field_str("blender_version", if ctx.blocks.version is .V45 { "4.5" } else { "5.2" })
+    w.field_str("blender_version", if ctx.blocks.version is .V45 { "4.5" } else if ctx.blocks.version is .V53 { "5.3" } else { "5.2" })
     w.field_str("scope", "saved_scene_inventory")
     w.field_f64("time", time)
     w.field_str("scene", blend_id_name(data, ctx.dna, scene, "SC")?)

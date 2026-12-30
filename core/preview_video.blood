@@ -95,13 +95,19 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
     }
     let reuse_fixed_rgb = false
     if move input is .Some(blend) {
-        // The admitted extended preview geometry is static, as are its
-        // materials and preview lighting. Only a single fixed sampled camera
-        // proves all RGB samples equal; leave mesh-only and Layout unchanged.
+        // Long legacy fly-throughs submit cached geometry on every camera change.
+        // Retain the upload cap, per-frame limits and default workload unchanged.
+        if options.extended_work && options.egl_backend != 0 && blend.ctx.blocks.version is .V45 {
+            state.triangles_left = 600000000
+        }
+        // A fixed camera permits reuse only after checking every object for motion.
+        // Leave mesh-only and Layout behavior unchanged.
         if frames > 1 && !options.layout && source is .Blend(timeline) {
-            if timeline.cameras.len() == 1 && timeline.cameras[0].view is .Fixed(_, _) {
+            if timeline.cameras.len() == 1 && timeline.cameras[0].sampled.len() <= 1 &&
+               timeline.cameras[0].focal.is_empty() && timeline.cameras[0].view is .Fixed(_, _) {
                 for item in blend.objects {
-                    if item.curve.is_some() || item.bevel.is_some() { reuse_fixed_rgb = true; break }
+                    if item.morph || !item.tint.is_empty() || !item.poses.is_empty() { reuse_fixed_rgb = false; break }
+                    if item.curve.is_some() || item.bevel.is_some() { reuse_fixed_rgb = true }
                 }
             }
         }
@@ -117,7 +123,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         preview_timing("geometry_cache", start_cache, true, .None)
         if egl != 0 {
             let start_upload = preview_timing_start(options.timings)
-            blend_egl_stage(state, if reuse_fixed_rgb { 1 } else { frames }) catch {
+            blend_egl_stage(mut state, if reuse_fixed_rgb { 1 } else { frames }) catch {
                 err => {
                     preview_timing("egl_upload", start_upload, false, .None)
                     fail err
@@ -208,7 +214,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
                         let settings = BlendFrameWorkerSettings { width, height, handle, color: options.color, timings: options.timings }
                         state.projection = BlendProjectionScratch {}
                         paired = true
-                        let (r0, r1) = blend_video_draw_pair(state.prepared.view_of(), settings, a, b,
+                        let (r0, r1) = blend_video_draw_pair(i, state.prepared.view_of(), settings, a, b,
                                                             first_scratch, second_scratch)
                         blend_video_work(r0.raster, i, r0.error.is_none())
                         blend_video_work(r1.raster, i+1, r1.error.is_none())

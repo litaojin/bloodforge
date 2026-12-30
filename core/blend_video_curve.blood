@@ -1,6 +1,7 @@
 namespace bloodforge
 
 priv struct BlendVideoCurve {
+    trim: bool = false
     sides: u64
     radius: f32
     splines: Vec<BlendPolySpline>
@@ -35,28 +36,48 @@ priv fn blend_video_curve_slots(data: [u8], ctx: BlendContext, ob: BlendBlock, o
     blend_geometry_slot_addresses(data, ctx, ob, curve, row)?
 }
 
+// Only unsupported curve features may be omitted. Malformed data and work
+// exhaustion must still fail the entire preview, including on legacy input.
+priv fn blend_video_curve_omission(data: [u8], ctx: BlendContext, object: BlendRecord, reason: str)
+    -> Option<BlendVideoCurve> needs { std.sys.Stdio } fails { StageError } {
+    if !(ctx.blocks.version is .V45) { fail blend_video_curve_error(reason) }
+    let name = blend_bevel_label(blend_id_name(data, ctx.dna, object, "OB")?)
+    std.sys.Stdio.eprintln("bloodforge stage: $name: unsupported Blender curve ($reason); omitted from video preview")
+    .None
+}
+
 priv fn blend_admit_video_curve(data: [u8], ctx: BlendContext, ob: BlendBlock, object: BlendRecord, curve: BlendBlock,
-                                 mut geometry: u64, mut metadata: u64) -> BlendVideoCurve fails { StageError } {
-    let issue = blend_curve_object_issue(data, ctx.dna, object)?
-    if !issue.is_empty() { fail blend_video_curve_error(issue) }
+                                 mut geometry: u64, mut metadata: u64) -> Option<BlendVideoCurve> needs { std.sys.Stdio } fails { StageError } {
+    // Legacy object eligibility was checked before the generic scene guards.
+    if !(ctx.blocks.version is .V45) {
+        let issue = blend_curve_object_issue(data, ctx.dna, object)?
+        if !issue.is_empty() { fail blend_video_curve_error(issue) }
+    }
     if curve.code == BLEND_LINK_PLACEHOLDER { fail blend_video_curve_error("linked curve data") }
     let row = blend_record(ctx.dna, curve, "Curve")?
     let flags = blend_integer(data, ctx.dna, row, "flag")?
-    let profile = blend_curve_profile_issue(data, ctx.dna, row, flags)?
-    if !profile.is_empty() { fail blend_video_curve_error(profile) }
+    let trim = ctx.blocks.version is .V45 && blend_pointer(data, ctx.dna, row, "adt")? != 0 &&
+        blend_integer(data, ctx.dna, row, "bevfac1_mapping")? == 0 && blend_integer(data, ctx.dna, row, "bevfac2_mapping")? == 0
+    let profile = blend_curve_profile_issue(data, ctx.dna, row, flags, trim)?
+    if !profile.is_empty() { return blend_video_curve_omission(data, ctx, object, profile)? }
     let resolution = blend_integer(data, ctx.dna, row, "bevresol")?
-    let .Some(sides) = blend_curve_ring_sides(resolution) else { fail blend_video_curve_error("bevel resolution outside 0–32") }
+    let .Some(sides) = blend_curve_ring_sides(resolution) else {
+        return blend_video_curve_omission(data, ctx, object, "bevel resolution outside 0–32")?
+    }
     let radius = blend_float(data, ctx.dna, row, "ext2")?.to_f32()
     let slots = blend_video_curve_slots(data, ctx, ob, object, curve, row, mut metadata)?
     let splines: Vec<BlendPolySpline> = []
     let work_left = BLEND_STILL_MAX_TRIANGLES
     let geometry_left = BLEND_VIDEO_GEOMETRY_WORK-geometry
-    let reason = blend_prepare_poly(data, ctx, curve, row, sides, flags, mut splines, mut work_left, mut geometry_left)?
-    if !reason.is_empty() { fail blend_video_curve_error(reason) }
+    let reason = blend_prepare_poly(data, ctx, curve, row, sides, flags, mut splines, mut work_left, mut geometry_left, true)?
     geometry = BLEND_VIDEO_GEOMETRY_WORK-geometry_left
+    if !reason.is_empty() { return blend_video_curve_omission(data, ctx, object, reason)? }
     let vertices: u64 = 0
     for s in splines { vertices += s.n*sides }
-    BlendVideoCurve { sides, radius, splines: move splines, slots: move slots, vertices, triangles: BLEND_STILL_MAX_TRIANGLES-work_left }
+    if trim && (splines.len() != 1 || splines[0].cyclic || splines[0].capped || vertices > 200000) {
+        fail blend_video_curve_error("animated trim requires one open uncapped spline within the ring budget")
+    }
+    .Some(BlendVideoCurve { trim, sides, radius, splines: move splines, slots: move slots, vertices, triangles: BLEND_STILL_MAX_TRIANGLES-work_left })
 }
 
 priv fn blend_cache_curve_face(mut tris: Vec<BlendPreparedTriangle>, indices: [u64; 3], rgb: u32) {
@@ -102,7 +123,7 @@ priv fn blend_prepare_video_curve(source: BlendVideoInput, item: BlendVideoObjec
         // a procedural sweep does not yet provide Blender's source UVs.
         let rgb: u32 = 0
         if color {
-            let mat = beauty_material(data, source.ctx, addr, mut beauty)?
+            let mat = if source.object_color { blend_object_color(source, item, beauty)? } else { beauty_material(data, source.ctx, addr, mut beauty)? }
             if mat.omit { continue }
             if mat.textured != 0 { fail blend_video_curve_error("textured curve materials require generated UVs") }
             rgb = BeautyCpu.base_rgb(beauty.handle, mat.plain, 0.0, 0.0)
@@ -131,5 +152,41 @@ priv fn blend_prepare_video_curve(source: BlendVideoInput, item: BlendVideoObjec
         if s.cyclic { blend_cache_curve_sides(mut triangles, prev, first_ring, last, first, sides, rgb) }
         else if s.capped { blend_cache_curve_cap(mut triangles, last, sides, true, rgb) }
     }
-    BlendPreparedMesh { object_id: 0, matrix: item.matrix.clone(), positions: move positions, triangles: move triangles, uv: [] }
+    let shape: Option<BlendShapes45> = .None
+    if curve.trim && !positions.is_empty() {
+        let row = blend_record(source.ctx.dna, item.geometry, "Curve")?
+        let start = blend_float(data, source.ctx.dna, row, "bevfac1")?
+        let channels = blend_channels45(data, source.ctx, item.geometry, false)?
+        if channels.len() != 1 || start < 0.0 || start > 1.0 { fail blend_video_curve_error("invalid animated trim") }
+        let ends: Vec<f64> = []
+        for i in 0..source.frames {
+            ends.push(std.num.clamp(blend_camera_value(channels[0].keys, source.first.to_f64()+i.to_f64()), 0.0, 1.0))
+        }
+        let points: Vec<[f32; 3]> = []
+        for p in positions { points.push([p[0].to_f32(),p[1].to_f32(),p[2].to_f32()]) }
+        let track = BlendShapes45 { ring_size: sides, start, ends: move ends, frames: source.frames,
+            blocks: [BlendShapeBlock45 { points: move points, weights: [] }] }
+        positions = blend_shape_points45(track, 0)?
+        shape = .Some(move track)
+    }
+    BlendPreparedMesh { shape: move shape, object_id: 0, matrix: item.matrix.clone(), poses: item.poses.clone(), positions: move positions, triangles: move triangles, uv: [] }
+}
+
+// Keep a fixed corner stream. Rings outside the interval coincide with the
+// clipped endpoint, producing zero-area strips in both raster backends.
+priv fn blend_trim_points45(points: Vec<[f32; 3]>, sides: u64, start: f64, end: f64) -> Vec<[f64; 4]> {
+    let last = points.len()/sides-1
+    let result = Vec.with_capacity<[f64; 4]>(points.len())
+    for ring in 0..=last {
+        let x = std.num.clamp(ring.to_f64(), std.num.min(start,end)*last.to_f64(), std.num.max(start,end)*last.to_f64())
+        let k = std.f64.floor(x).to_u64()
+        for j in 0..sides {
+            let a = points[k*sides+j]
+            let b = points[std.num.min(k+1,last)*sides+j]
+            let p: [f64; 4] = [0.0; 4]
+            for axis in 0..3 { p[axis] = std.f64.lerp(a[axis].to_f64(),b[axis].to_f64(),x-k.to_f64()) }
+            result.push(p)
+        }
+    }
+    move result
 }

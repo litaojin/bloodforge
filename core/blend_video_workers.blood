@@ -5,7 +5,7 @@ priv struct BlendFrameWorkerSettings { width: u64, height: u64, handle: u64, col
 
 priv struct BlendFrameWorkerResult { raster: PreviewRaster, error: Option<StageError> }
 
-priv fn blend_video_worker_frame(meshes: [BlendPreparedMesh], settings: BlendFrameWorkerSettings,
+priv fn blend_video_worker_frame(i: u64, meshes: [BlendPreparedMesh], settings: BlendFrameWorkerSettings,
                                 camera: PreviewCamera, view: StageMatrix, mut scratch: BlendProjectionScratch)
     -> BlendFrameWorkerResult needs { PreviewTextureRead } {
     let raster = preview_raster(settings.width, settings.height)
@@ -18,18 +18,18 @@ priv fn blend_video_worker_frame(meshes: [BlendPreparedMesh], settings: BlendFra
                     scratch = BlendProjectionScratch {}
                     scratch = blend_projection_scratch(n)
                 }
-                blend_draw_prepared_video_mesh(mesh, camera, view, settings.handle, settings.color, mut raster, mut scratch)?
+                blend_draw_prepared_video_mesh(i, mesh, camera, view, settings.handle, settings.color, mut raster, mut scratch)?
             } else {
                 scratch = BlendProjectionScratch {}
                 let local = blend_projection_scratch(n)
-                blend_draw_prepared_video_mesh(mesh, camera, view, settings.handle, settings.color, mut raster, mut local)?
+                blend_draw_prepared_video_mesh(i, mesh, camera, view, settings.handle, settings.color, mut raster, mut local)?
             }
         }
     }
     BlendFrameWorkerResult { raster: move raster, error: result.err() }
 }
 
-priv fn blend_video_draw_pair(meshes: [BlendPreparedMesh], settings: BlendFrameWorkerSettings,
+priv fn blend_video_draw_pair(i: u64, meshes: [BlendPreparedMesh], settings: BlendFrameWorkerSettings,
                               a: (PreviewCamera, StageMatrix), b: (PreviewCamera, StageMatrix),
                               first_scratch: std.sync.Mutex<BlendProjectionScratch>,
                               second_scratch: std.sync.Mutex<BlendProjectionScratch>)
@@ -38,8 +38,8 @@ priv fn blend_video_draw_pair(meshes: [BlendPreparedMesh], settings: BlendFrameW
     let (ca, va) = a
     let (cb, vb) = b
     scope(max_concurrency = 2) {
-        let first = fork { first_scratch.with { mut scratch => blend_video_worker_frame(meshes, settings, ca, va, mut scratch) } }
-        let second = fork { second_scratch.with { mut scratch => blend_video_worker_frame(meshes, settings, cb, vb, mut scratch) } }
+        let first = fork { first_scratch.with { mut scratch => blend_video_worker_frame(i, meshes, settings, ca, va, mut scratch) } }
+        let second = fork { second_scratch.with { mut scratch => blend_video_worker_frame(i+1, meshes, settings, cb, vb, mut scratch) } }
         (std.tasks.Task.join_ok(move first), std.tasks.Task.join_ok(move second))
     }
 }
