@@ -65,6 +65,7 @@ for screen in bpy.data.screens:
                 space.params.directory = b'/'
 scene = bpy.context.scene
 scene.sequence_editor_clear()
+scene.render.filepath = '//'
 scene.name = 'Paper Theatre'
 layer = scene.view_layers.new('Matinee')
 
@@ -121,8 +122,12 @@ spline = curve.splines.new('POLY')
 spline.points.add(1)
 spline.points[0].co = (-2, 1, 2, 1)
 spline.points[1].co = (1, 2, 2, 1)
+# This fixture isolates saved base meshes; keep Wire outside the supported
+# round-POLY profile, while still testing that it is named when omitted.
+spline.points[1].radius = 0.75
 obj('Wire', curve)
 other = bpy.data.scenes.new('Other Theatre')
+other.render.filepath = '//'
 other.collection.objects.link(bpy.data.objects.new('Other flat', back.data))
 rig = obj('Camera rig')
 rig.location = (0.14, -0.2, 6.9)

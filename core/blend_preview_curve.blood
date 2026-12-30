@@ -1,11 +1,11 @@
 namespace bloodforge
 
-// Blender 5.2 DNA_curve_enums.h and the RNA bevel resolution range.
+// Blender 4.5 and 5.2 DNA_curve_enums.h and the RNA bevel resolution range.
 priv const BLEND_CURVE_3D: i64 = 1
 priv const BLEND_CURVE_PARTIAL_PROFILE: i64 = 6
 priv const BLEND_CURVE_FILL_CAPS: i64 = 16384
 priv const BLEND_CURVE_MINIMUM_TWIST: i64 = 3
-priv const BLEND_CURVE_MAX_RING: u64 = 68
+priv const BLEND_CURVE_MAX_BEVEL_RESOLUTION: i64 = 32
 
 @derive(Copy)
 priv struct BlendPolySpline {
@@ -13,6 +13,7 @@ priv struct BlendPolySpline {
     at: u64
     stride: u64
     cyclic: bool
+    capped: bool
     slot: u64
 }
 
@@ -160,14 +161,14 @@ priv fn blend_draw_poly_spline(data: [u8], s: BlendPolySpline, profile: [[f64; 2
             if s.cyclic {
                 first.local = ring.local
                 first.projected = ring.projected
-            } else { blend_curve_cap(mut raster, camera, ring.projected, sides, false)? }
+            } else if s.capped { blend_curve_cap(mut raster, camera, ring.projected, sides, false)? }
         } else {
             blend_curve_sides(mut raster, camera, prev, ring, sides)?
         }
         prev = ring
     }
     if s.cyclic { blend_curve_sides(mut raster, camera, prev, first, sides)? }
-    else { blend_curve_cap(mut raster, camera, prev.projected, sides, true)? }
+    else if s.capped { blend_curve_cap(mut raster, camera, prev.projected, sides, true)? }
 }
 
 priv fn blend_curve_object_issue(data: [u8], dna: BlendDna, object: BlendRecord) -> str fails { StageError } {
@@ -177,8 +178,8 @@ priv fn blend_curve_object_issue(data: [u8], dna: BlendDna, object: BlendRecord)
     if blend_pointer(data, dna, object, "parent")? != 0 || blend_pointer(data, dna, object, "track")? != 0 {
         return "parented or tracked curve transforms"
     }
-    // Blender 5.2 OB_DUPLI: vertex, collection, face and particle instances.
-    if (blend_integer(data, dna, object, "transflag")? & 2832) != 0 ||
+    // Both versions use the same OB_DUPLI bits (vertex, collection, face, particle).
+    if (blend_integer(data, dna, object, "transflag")? & BLEND45_OB_DUPLI) != 0 ||
        blend_pointer(data, dna, object, "dup_group")? != 0 { return "object instancing" }
     if blend_pointer(data, dna, object, "rigidbody_object")? != 0 ||
        blend_list(data, dna, object, "particlesystem")?.first != 0 { return "object simulation" }
@@ -205,8 +206,16 @@ priv fn blend_curve_profile_issue(data: [u8], dna: BlendDna, row: BlendRecord, f
     ""
 }
 
+priv fn blend_curve_segments(n: u64, cyclic: bool) -> u64 {
+    if cyclic { n } else { n-1 }
+}
+
+priv fn blend_curve_cap_triangles(sides: u64, capped: bool) -> u64 {
+    if capped { 2*(sides-2) } else { 0 }
+}
+
 priv fn blend_curve_triangles(s: BlendPolySpline, sides: u64) -> u64 {
-    if s.cyclic { 2*sides*s.n } else { 2*sides*s.n-4 }
+    2*sides*blend_curve_segments(s.n, s.cyclic) + blend_curve_cap_triangles(sides, s.capped)
 }
 
 priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row: BlendRecord, sides: u64, flags: i64,
@@ -227,12 +236,18 @@ priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row
         }
         let u = blend_integer(data, ctx.dna, nu, "flagu")?
         let cyclic = (u & 1) != 0
-        if !cyclic && (flags & BLEND_CURVE_FILL_CAPS) == 0 { return "open splines must have end caps" }
+        let capped = !cyclic && (flags & BLEND_CURVE_FILL_CAPS) != 0
+        // Share the on-disk Curve/Nurb/BPoint schema and normalized sweep,
+        // without widening the supported profile on either input version.
+        if ctx.blocks.version is .V45 {
+            if cyclic || capped { return "expected open, uncapped POLY splines in Blender 4.5" }
+        } else if !cyclic && !capped { return "open splines must have end caps" }
         let n = blend_integer(data, ctx.dna, nu, "pntsu")?
         if n < (if cyclic { 3 } else { 2 }) { return "too few spline points" }
         let count = n.to_u64()
-        let segments = if cyclic { count } else { count-1 }
-        let cap_corners = if cyclic { 0 } else { 6*(sides-2) }
+        let segments = blend_curve_segments(count, cyclic)
+        let cap_triangles = blend_curve_cap_triangles(sides, capped)
+        let cap_corners = 3*cap_triangles
         if count > (BLEND_STILL_MAX_VERTICES-vertices)/sides ||
            cap_corners > BLEND_STILL_MAX_CORNERS-corners ||
            segments > (BLEND_STILL_MAX_CORNERS-corners-cap_corners)/(4*sides) {
@@ -240,7 +255,7 @@ priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row
         }
         vertices += count*sides
         corners += 4*sides*segments+cap_corners
-        let triangles = if cyclic { 2*sides*count } else { 2*sides*count-4 }
+        let triangles = 2*sides*segments+cap_triangles
         if triangles > work_left { fail StageError { reason: "Blender preview curve generation triangle work limit exceeded" } }
         work_left -= triangles
         let points = blend_owned_required(ctx, curve, blend_pointer(data, ctx.dna, nu, "bp")?, "curve points")?
@@ -257,7 +272,7 @@ priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row
         let _ = blend_float_bits(data, ctx.dna, first, "radius")?
         let _ = blend_float_bits(data, ctx.dna, first, "alfa")?
         let mat = blend_integer(data, ctx.dna, nu, "mat_nr")?
-        let s = BlendPolySpline { n: count, at: field.at, stride, cyclic, slot: std.num.max(mat, 0).to_u64() }
+        let s = BlendPolySpline { n: count, at: field.at, stride, cyclic, capped, slot: std.num.max(mat, 0).to_u64() }
         for i in 0..count {
             let p = blend_poly_point(data, s, i)
             for axis in 0..3 {
@@ -289,6 +304,11 @@ priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row
     ""
 }
 
+priv fn blend_curve_ring_sides(resolution: i64) -> Option<u64> {
+    if resolution < 0 || resolution > BLEND_CURVE_MAX_BEVEL_RESOLUTION { return .None }
+    .Some(4+2*resolution.to_u64())
+}
+
 priv fn blend_draw_curve(data: [u8], ctx: BlendContext, object: BlendBlock, curve: BlendBlock, view: StageMatrix,
                          camera: PreviewCamera, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
                          mut stats: BlendPreviewStats, mut work_left: u64) -> str
@@ -298,8 +318,7 @@ priv fn blend_draw_curve(data: [u8], ctx: BlendContext, object: BlendBlock, curv
     let issue = blend_curve_profile_issue(data, ctx.dna, row, flags)?
     if !issue.is_empty() { return issue }
     let resolution = blend_integer(data, ctx.dna, row, "bevresol")?
-    if resolution < 0 || 4+2*resolution > BLEND_CURVE_MAX_RING.to_i64() { return "bevel resolution outside 0–32" }
-    let sides = 4+2*resolution.to_u64()
+    let .Some(sides) = blend_curve_ring_sides(resolution) else { return "bevel resolution outside 0–32" }
     let splines: Vec<BlendPolySpline> = []
     let reason = blend_prepare_poly(data, ctx, curve, row, sides, flags, mut splines, mut work_left)?
     if !reason.is_empty() { return reason }
@@ -323,8 +342,7 @@ priv fn blend_draw_curve(data: [u8], ctx: BlendContext, object: BlendBlock, curv
     }
     for s in splines {
         if slots.get_cloned(s.slot) ?? false {
-            let caps = if s.cyclic { 0 } else { 2*(sides-2) }
-            stats.omitted_faces += (if s.cyclic { s.n } else { s.n-1 })*sides + caps
+            stats.omitted_faces += blend_curve_segments(s.n, s.cyclic)*sides + blend_curve_cap_triangles(sides, s.capped)
         } else {
             blend_draw_poly_spline(data, s, profile, sides, view, camera, mut raster)?
         }
@@ -332,4 +350,17 @@ priv fn blend_draw_curve(data: [u8], ctx: BlendContext, object: BlendBlock, curv
     stats.triangles += triangles
     if triangles > 0 { stats.curves += 1 }
     ""
+}
+
+test "round POLY bevel resolution validates i64 before counting ring sides" {
+    let min: i64 = 0
+    let max: i64 = 32
+    let below: i64 = -1
+    let above: i64 = 33
+    assert (blend_curve_ring_sides(min) ?? 0) == 4
+    assert (blend_curve_ring_sides(max) ?? 0) == 68
+    assert blend_curve_ring_sides(below).is_none()
+    assert blend_curve_ring_sides(above).is_none()
+    assert blend_curve_ring_sides(std.i64.MIN).is_none()
+    assert blend_curve_ring_sides(std.i64.MAX).is_none()
 }
