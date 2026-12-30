@@ -146,14 +146,17 @@ priv fn blend_geometry_surface_slots(data: [u8], ctx: BlendContext, object: Blen
                                      row: BlendRecord, mut cache: Map<u64, bool>) -> Vec<bool> fails { StageError } {
     let slots: Vec<bool> = []
     for addr in blend_geometry_slot_addresses(data, ctx, object, geometry, row)? {
-        let omit = if cache.lookup(addr) is .Some(v) { v } else {
-            let result = blend_omit_material(data, ctx, addr)?
-            cache.insert(addr, result)
-            result
-        }
-        slots.push(omit)
+        slots.push(blend_surface_omitted(data, ctx, addr, mut cache)?)
     }
     slots
+}
+
+priv fn blend_surface_omitted(data: [u8], ctx: BlendContext, addr: u64, mut cache: Map<u64, bool>)
+    -> bool fails { StageError } {
+    if cache.lookup(addr) is .Some(result) { return result }
+    let result = blend_omit_material(data, ctx, addr)?
+    cache.insert(addr, result)
+    result
 }
 
 priv fn blend_slot_addresses(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock)

@@ -52,25 +52,21 @@ priv fn blend_curve_seed(t: [f64; 4]) -> [f64; 4] fails { StageError } {
     normalize([t[2], 0.0, -t[0], 0.0])?
 }
 
-priv struct BlendCurveRing {
-    local: [[f32; 3]; 68] = [[0.0; 3]; 68]
-    projected: [[f64; 4]; 68] = [[0.0; 4]; 68]
-}
-
 priv fn blend_curve_ring(data: [u8], s: BlendPolySpline, i: u64, t: [f64; 4], x: [f64; 4], profile: [[f64; 2]; 68],
-                         sides: u64, view: StageMatrix) -> BlendCurveRing fails { StageError } {
+                         sides: u64) -> [[f32; 3]; 68] {
     let center = blend_poly_point(data, s, i)
     let y = cross(t, x)
-    let ring = BlendCurveRing {}
+    let ring: [[f32; 3]; 68] = [[0.0; 3]; 68]
     for j in 0..sides {
-        let p: [f32; 3] = [0.0; 3]
         for axis in 0..3 {
-            p[axis] = (center[axis] + profile[j][0]*x[axis] + profile[j][1]*y[axis]).to_f32()
+            ring[j][axis] = (center[axis] + profile[j][0]*x[axis] + profile[j][1]*y[axis]).to_f32()
         }
-        ring.local[j] = p
-        ring.projected[j] = preview_vertex(view, [p[0].to_f64(), p[1].to_f64(), p[2].to_f64()])?
     }
     ring
+}
+
+priv fn blend_curve_position(p: [f32; 3]) -> [f64; 3] {
+    [p[0].to_f64(), p[1].to_f64(), p[2].to_f64()]
 }
 
 // Blender's loop triangles keep the 0–2 split unless its faces fold in
@@ -90,46 +86,33 @@ priv fn blend_curve_flip_quad(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]
     dot > 0.0
 }
 
-priv fn blend_curve_sides(mut raster: PreviewRaster, camera: PreviewCamera, prev: BlendCurveRing,
-                           ring: BlendCurveRing, sides: u64) needs { PreviewTextureRead } fails { StageError } {
-    // Match Blender's ordered quads, including the profile wrap.
-    for j in 0..sides {
-        let l = (j+sides-1)%sides
-        let a = prev.projected[j]
-        let b = ring.projected[j]
-        let c = ring.projected[l]
-        let d = prev.projected[l]
-        if blend_curve_flip_quad(prev.local[j], ring.local[j], ring.local[l], prev.local[l]) {
-            preview_face(mut raster, camera, a, b, d)?
-            preview_face(mut raster, camera, b, c, d)?
-        } else {
-            preview_face(mut raster, camera, a, b, c)?
-            preview_face(mut raster, camera, a, c, d)?
-        }
-    }
+// Indices within Blender's ordered quad. Both consumers use the same local
+// binary32 tessellation, including folds and the profile wrap.
+priv fn blend_curve_quad(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> [[u64; 3]; 2] {
+    if blend_curve_flip_quad(a, b, c, d) { [[0, 1, 3], [1, 2, 3]] }
+    else { [[0, 1, 2], [0, 2, 3]] }
 }
 
-priv fn blend_curve_cap(mut raster: PreviewRaster, camera: PreviewCamera, ring: [[f64; 4]; 68], sides: u64, front: bool)
-    needs { PreviewTextureRead } fails { StageError } {
-    // A convex planar cap uses the original ring vertices, with no center or
-    // extra triangles. Use opposite winding at the two ends.
-    for j in 1..(sides-1) {
-        let a = if front { j } else { j+1 }
-        let b = if front { j+1 } else { j }
-        preview_face(mut raster, camera, ring[0], ring[a], ring[b])?
-    }
+// A convex planar cap uses only the ring vertices, with opposite end winding.
+priv fn blend_curve_cap_face(j: u64, front: bool) -> [u64; 3] {
+    if front { [0, j, j+1] } else { [0, j+1, j] }
 }
 
-priv fn blend_draw_poly_spline(data: [u8], s: BlendPolySpline, profile: [[f64; 2]; 68], sides: u64,
-                              view: StageMatrix, camera: PreviewCamera, mut raster: PreviewRaster)
-    needs { PreviewTextureRead } fails { StageError } {
+priv struct BlendCurveSweep {
+    start: u64
+    t: [f64; 4]
+    x: [f64; 4]
+    roll: f64
+}
+
+priv fn blend_curve_sweep(data: [u8], s: BlendPolySpline) -> BlendCurveSweep fails { StageError } {
     // Blender propagates minimum twist from the first control point on an
     // open spline, and from the *last* control point on a closed spline.
     let start = if s.cyclic { s.n-1 } else { 0 }
     let t0 = blend_poly_tangent(data, s, start)?
+    let seed = blend_curve_seed(t0)?
     let t = t0
-    let x = blend_curve_seed(t0)?
-    let seed = x
+    let x = seed
     let roll = 0.0
     if s.cyclic {
         for i in 0..(s.n-1) {
@@ -139,36 +122,71 @@ priv fn blend_draw_poly_spline(data: [u8], s: BlendPolySpline, profile: [[f64; 2
         }
         let closure = blend_curve_transport(x, t, t0)?
         roll = std.f64.atan2(preview_dot(t0, cross(closure, seed)), preview_dot(closure, seed)) / s.n.to_f64()
-        x = seed
-        t = t0
     }
-    let first = BlendCurveRing {}
-    let prev = BlendCurveRing {}
-    for k in 0..s.n {
-        let i = (start+k) % s.n
-        if k != 0 {
-            let next = blend_poly_tangent(data, s, i)?
-            x = blend_curve_transport(x, t, next)?
-            t = next
+    BlendCurveSweep { start, t: t0, x: seed, roll }
+}
+
+priv fn blend_curve_next_ring(data: [u8], s: BlendPolySpline, profile: [[f64; 2]; 68], sides: u64, k: u64,
+                              mut sweep: BlendCurveSweep) -> [[f32; 3]; 68] fails { StageError } {
+    let i = (sweep.start+k) % s.n
+    if k != 0 {
+        let next = blend_poly_tangent(data, s, i)?
+        sweep.x = blend_curve_transport(sweep.x, sweep.t, next)?
+        sweep.t = next
+    }
+    // Distribute the closing roll across the loop rather than leaving
+    // a mismatched segment at the wrap.
+    let (sn, cs) = std.f64.sin_cos(sweep.roll*(k+1).to_f64())
+    let x = sweep.x
+    let y = cross(sweep.t, x)
+    blend_curve_ring(data, s, i, sweep.t, [cs*x[0]+sn*y[0], cs*x[1]+sn*y[1], cs*x[2]+sn*y[2], 0.0], profile, sides)
+}
+
+priv struct BlendCurveRasterRing {
+    local: [[f32; 3]; 68] = [[0.0; 3]; 68]
+    projected: [[f64; 4]; 68] = [[0.0; 4]; 68]
+}
+
+priv fn blend_draw_curve_sides(mut raster: PreviewRaster, camera: PreviewCamera, prev: BlendCurveRasterRing,
+                                ring: BlendCurveRasterRing, sides: u64) needs { PreviewTextureRead } fails { StageError } {
+    for j in 0..sides {
+        let l = (j+sides-1)%sides
+        let p = [prev.projected[j], ring.projected[j], ring.projected[l], prev.projected[l]]
+        for tri in blend_curve_quad(prev.local[j], ring.local[j], ring.local[l], prev.local[l]) {
+            preview_face(mut raster, camera, p[tri[0]], p[tri[1]], p[tri[2]])?
         }
-        // Distribute the closing roll across the loop rather than leaving
-        // a mismatched segment at the wrap.
-        let (sn, cs) = std.f64.sin_cos(roll*(k+1).to_f64())
-        let y = cross(t, x)
-        let ring = blend_curve_ring(data, s, i, t, [cs*x[0]+sn*y[0], cs*x[1]+sn*y[1], cs*x[2]+sn*y[2], 0.0],
-                                    profile, sides, view)?
+    }
+}
+
+priv fn blend_draw_curve_cap(mut raster: PreviewRaster, camera: PreviewCamera, ring: [[f64; 4]; 68], sides: u64, front: bool)
+    needs { PreviewTextureRead } fails { StageError } {
+    for j in 1..(sides-1) {
+        let tri = blend_curve_cap_face(j, front)
+        preview_face(mut raster, camera, ring[tri[0]], ring[tri[1]], ring[tri[2]])?
+    }
+}
+
+priv fn blend_draw_poly_spline(data: [u8], s: BlendPolySpline, profile: [[f64; 2]; 68], sides: u64,
+                              view: StageMatrix, camera: PreviewCamera, mut raster: PreviewRaster)
+    needs { PreviewTextureRead } fails { StageError } {
+    let sweep = blend_curve_sweep(data, s)?
+    let first = BlendCurveRasterRing {}
+    let prev = BlendCurveRasterRing {}
+    for k in 0..s.n {
+        let ring = BlendCurveRasterRing { local: blend_curve_next_ring(data, s, profile, sides, k, mut sweep)? }
+        for j in 0..sides { ring.projected[j] = preview_vertex(view, blend_curve_position(ring.local[j]))? }
         if k == 0 {
             if s.cyclic {
                 first.local = ring.local
                 first.projected = ring.projected
-            } else if s.capped { blend_curve_cap(mut raster, camera, ring.projected, sides, false)? }
+            } else if s.capped { blend_draw_curve_cap(mut raster, camera, ring.projected, sides, false)? }
         } else {
-            blend_curve_sides(mut raster, camera, prev, ring, sides)?
+            blend_draw_curve_sides(mut raster, camera, prev, ring, sides)?
         }
         prev = ring
     }
-    if s.cyclic { blend_curve_sides(mut raster, camera, prev, first, sides)? }
-    else if s.capped { blend_curve_cap(mut raster, camera, prev.projected, sides, true)? }
+    if s.cyclic { blend_draw_curve_sides(mut raster, camera, prev, first, sides)? }
+    else if s.capped { blend_draw_curve_cap(mut raster, camera, prev.projected, sides, true)? }
 }
 
 priv fn blend_curve_object_issue(data: [u8], dna: BlendDna, object: BlendRecord) -> str fails { StageError } {
@@ -219,7 +237,7 @@ priv fn blend_curve_triangles(s: BlendPolySpline, sides: u64) -> u64 {
 }
 
 priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row: BlendRecord, sides: u64, flags: i64,
-                           mut splines: Vec<BlendPolySpline>, mut work_left: u64) -> str fails { StageError } {
+                           mut splines: Vec<BlendPolySpline>, mut work_left: u64, mut geometry_left: u64) -> str fails { StageError } {
     let list = blend_list(data, ctx.dna, row, "nurb")?
     let seen: Set<u64> = Set.new()
     let addr = list.first
@@ -253,8 +271,13 @@ priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row
            segments > (BLEND_STILL_MAX_CORNERS-corners-cap_corners)/(4*sides) {
             fail StageError { reason: "Blender preview curve exceeds geometry limits" }
         }
-        vertices += count*sides
-        corners += 4*sides*segments+cap_corners
+        let ring_vertices = count*sides
+        let face_corners = 4*sides*segments+cap_corners
+        let geometry = ring_vertices + face_corners
+        if geometry > geometry_left { fail StageError { reason: "Blender preview curve geometry preparation work limit exceeded" } }
+        geometry_left -= geometry
+        vertices += ring_vertices
+        corners += face_corners
         let triangles = 2*sides*segments+cap_triangles
         if triangles > work_left { fail StageError { reason: "Blender preview curve generation triangle work limit exceeded" } }
         work_left -= triangles
@@ -309,6 +332,19 @@ priv fn blend_curve_ring_sides(resolution: i64) -> Option<u64> {
     .Some(4+2*resolution.to_u64())
 }
 
+priv fn blend_curve_profile(radius: f32, sides: u64) -> [[f64; 2]; 68] {
+    let profile: [[f64; 2]; 68] = [[0.0; 2]; 68]
+    let tau: f32 = 6.283185307179586
+    let step = tau/sides.to_f32()
+    let angle = -(sides-1).to_f32()*step
+    for j in 0..sides {
+        let (sn, cs) = std.f32.sin_cos(angle)
+        profile[j] = [(radius*cs).to_f64(), (radius*sn).to_f64()]
+        angle += step
+    }
+    profile
+}
+
 priv fn blend_draw_curve(data: [u8], ctx: BlendContext, object: BlendBlock, curve: BlendBlock, view: StageMatrix,
                          camera: PreviewCamera, mut raster: PreviewRaster, mut materials: Map<u64, bool>,
                          mut stats: BlendPreviewStats, mut work_left: u64) -> str
@@ -320,7 +356,8 @@ priv fn blend_draw_curve(data: [u8], ctx: BlendContext, object: BlendBlock, curv
     let resolution = blend_integer(data, ctx.dna, row, "bevresol")?
     let .Some(sides) = blend_curve_ring_sides(resolution) else { return "bevel resolution outside 0–32" }
     let splines: Vec<BlendPolySpline> = []
-    let reason = blend_prepare_poly(data, ctx, curve, row, sides, flags, mut splines, mut work_left)?
+    let geometry_left = BLEND_STILL_MAX_VERTICES + BLEND_STILL_MAX_CORNERS
+    let reason = blend_prepare_poly(data, ctx, curve, row, sides, flags, mut splines, mut work_left, mut geometry_left)?
     if !reason.is_empty() { return reason }
     let slots = blend_geometry_surface_slots(data, ctx, object, curve, row, mut materials)?
     let triangles: u64 = 0
@@ -330,16 +367,7 @@ priv fn blend_draw_curve(data: [u8], ctx: BlendContext, object: BlendBlock, curv
     if triangles > BLEND_STILL_MAX_TRIANGLES-stats.triangles {
         fail StageError { reason: "Blender preview triangle work limit exceeded by round POLY curves" }
     }
-    let radius = blend_float(data, ctx.dna, row, "ext2")?.to_f32()
-    let profile: [[f64; 2]; 68] = [[0.0; 2]; 68]
-    let tau: f32 = 6.283185307179586
-    let step = tau/sides.to_f32()
-    let angle = -(sides-1).to_f32()*step
-    for j in 0..sides {
-        let (sn, cs) = std.f32.sin_cos(angle)
-        profile[j] = [(radius*cs).to_f64(), (radius*sn).to_f64()]
-        angle += step
-    }
+    let profile = blend_curve_profile(blend_float(data, ctx.dna, row, "ext2")?.to_f32(), sides)
     for s in splines {
         if slots.get_cloned(s.slot) ?? false {
             stats.omitted_faces += blend_curve_segments(s.n, s.cyclic)*sides + blend_curve_cap_triangles(sides, s.capped)
