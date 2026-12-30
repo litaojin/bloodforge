@@ -13,6 +13,7 @@ priv struct BlendVideoObject {
     object: BlendBlock
     geometry: BlendBlock
     matrix: StageMatrix
+    poses: Vec<StageMatrix> = []
     curve: Option<BlendVideoCurve> = .None
     bevel: Option<BlendBevel> = .None
     weighted_normal: bool = false
@@ -23,6 +24,7 @@ priv struct BlendVideoInput {
     ctx: BlendContext
     objects: Vec<BlendVideoObject>
     material_output: BlendOutputPolicy
+    omitted_fonts: u64 = 0
     allow_folded_quad: bool = false
 }
 
@@ -60,6 +62,7 @@ priv struct BlendCameraMarker {
 priv struct BlendVideoRender {
     handle: u64
     egl: u64 = 0
+    tracks: Vec<BlendEglTrack> = []
     prepared: Vec<BlendPreparedMesh> = []
     projection: BlendProjectionScratch = BlendProjectionScratch {}
     candidates_left: u64 = PREVIEW_CANDIDATE_PIXELS
@@ -98,6 +101,7 @@ priv struct BlendPreparedTriangle {
 priv struct BlendPreparedMesh {
     object_id: u32
     matrix: StageMatrix
+    poses: Vec<StageMatrix> = []
     positions: Vec<[f64; 4]>
     triangles: Vec<BlendPreparedTriangle>
     uv: Vec<[f64; 2]>
@@ -239,9 +243,11 @@ priv fn blend_video_material_static(data: [u8], ctx: BlendContext, addr: u64) fa
     }
 }
 
-priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions, allow_preview_geometry: bool)
+priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions, allow_preview_geometry: bool, first: i64, frames: u64, mut fonts: u64)
     -> Vec<BlendVideoObject> fails { StageError } {
     let objects: Vec<BlendVideoObject> = []
+    let pose_budget: u64 = 65536
+    let parent_preview = allow_preview_geometry && ctx.blocks.version is .V53
     let seen: Set<u64> = Set.new()
     let materials: Set<u64> = Set.new()
     let geometry: u64 = 0
@@ -253,7 +259,7 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         let row = blend_record(ctx.dna, ob, "Object")?
         let kind = blend_integer(data, ctx.dna, row, "type")?
         // A saved render-hidden object may be visible on other frames.
-        if kind != 10 && kind != 11 && blend_pointer(data, ctx.dna, row, "adt")? != 0 {
+        if !(kind == 0 && parent_preview) && kind != 10 && kind != 11 && blend_pointer(data, ctx.dna, row, "adt")? != 0 {
             if kind == 2 && allow_preview_geometry { fail blend_video_curve_error("object animation or drivers") }
             fail blend_video_error("static mesh scenes cannot have object animation outside the cameras")
         }
@@ -262,6 +268,10 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         if (blend_integer(data, ctx.dna, row, "transflag")? & 2832) != 0 ||
            blend_pointer(data, ctx.dna, row, "dup_group")? != 0 {
             fail blend_video_error("object instances are not supported")
+        }
+        if kind == 4 && allow_preview_geometry && ctx.blocks.version is .V53 {
+            fonts += 1
+            continue
         }
         if kind == 0 || kind == 10 || kind == 11 { continue }
         if kind == 2 && allow_preview_geometry {
@@ -283,7 +293,11 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
             fail blend_video_error("only static mesh geometry is supported")
         }
         let stack = blend_list(data, ctx.dna, row, "modifiers")?
-        if blend_pointer(data, ctx.dna, row, "parent")? != 0 ||
+        let parented = blend_pointer(data, ctx.dna, row, "parent")? != 0
+        if parented && ctx.blocks.version is .V53 && !parent_preview {
+            fail blend_video_error("parent transforms require a Clay, Color or lit Color preview")
+        }
+        if (parented && !parent_preview) ||
            blend_pointer(data, ctx.dna, row, "track")? != 0 || blend_pointer(data, ctx.dna, row, "rigidbody_object")? != 0 ||
            (!allow_preview_geometry && stack.first != 0) || blend_list(data, ctx.dna, row, "constraints")?.first != 0 ||
            blend_list(data, ctx.dna, row, "particlesystem")?.first != 0 {
@@ -326,8 +340,8 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
             let plan = blend_bevel_plan(data, ctx, ob, row, stack, false, name)?
             if !plan.reason.is_empty() { fail blend_video_error("$name: ${plan.reason}") }
             if plan.settings is .Some(settings) {
-                // The video slice admits the three-segment profile only.
-                if settings.segments != 3 { fail blend_video_error("$name: unsupported Bevel configuration for video") }
+                // Reuse the bounded two-segment still tessellator for 5.3 previews.
+                if settings.segments != 3 && !(settings.segments == 2 && ctx.blocks.version is .V53) { fail blend_video_error("$name: unsupported Bevel configuration for video") }
                 bevel = .Some(settings)
             }
             weighted_normal = plan.weighted
@@ -336,6 +350,14 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         let object_id = if options.data_pass == .ObjectIds { (objects.len() + 1).to_u32() } else { 0 }
         objects.push(BlendVideoObject { object_id, object: ob, geometry: mesh, matrix: blend_local_matrix(data, ctx.dna, row)?,
                                        bevel, weighted_normal })
+    }
+    for item in mut objects {
+        let child = blend_record(ctx.dna, item.object, "Object")?
+        if blend_pointer(data, ctx.dna, child, "parent")? != 0 {
+            if frames > pose_budget { fail blend_video_error("parent sampling work limit exceeded") }
+            pose_budget -= frames
+            item.poses = blend_parent_frames(data, ctx, child, first, frames)?
+        }
     }
     if objects.is_empty() { fail blend_video_error("no visible local static mesh objects") }
     objects
@@ -485,7 +507,7 @@ priv fn blend_prepare_video_mesh(source: BlendVideoInput, item: BlendVideoObject
             triangles.push(BlendPreparedTriangle { vertices, corners, rgb, textured })
         }
     }
-    .Some(BlendPreparedMesh { object_id: item.object_id, matrix: item.matrix.clone(), positions: move positions,
+    .Some(BlendPreparedMesh { object_id: item.object_id, matrix: item.matrix.clone(), poses: item.poses.clone(), positions: move positions,
                               triangles: move triangles, uv: move uv })
 }
 
@@ -509,10 +531,10 @@ priv fn blend_prepare_video_geometry(move source: BlendVideoInput, color: bool, 
     move prepared
 }
 
-priv fn blend_draw_prepared_video_mesh(mesh: BlendPreparedMesh, camera: PreviewCamera, view: StageMatrix,
+priv fn blend_draw_prepared_video_mesh(i: u64, mesh: BlendPreparedMesh, camera: PreviewCamera, view: StageMatrix,
                                       handle: u64, color: bool, mut raster: PreviewRaster,
                                       mut scratch: BlendProjectionScratch) needs { PreviewTextureRead } fails { StageError } {
-    let model_view = compose(view, mesh.matrix)
+    let model_view = if mesh.poses.is_empty() { compose(view, mesh.matrix) } else { compose(view, mesh.poses[i]) }
     let planes = preview_planes(camera)
     scratch.points.clear()
     scratch.masks.clear()
@@ -556,7 +578,7 @@ priv fn blend_draw_prepared_video_mesh(mesh: BlendPreparedMesh, camera: PreviewC
     }
 }
 
-priv fn blend_video_draw_frame(camera: PreviewCamera, view: StageMatrix, color: bool, mut state: BlendVideoRender,
+priv fn blend_video_draw_frame(i: u64, camera: PreviewCamera, view: StageMatrix, color: bool, mut state: BlendVideoRender,
                                mut raster: PreviewRaster) needs { PreviewTextureRead } fails { StageError } {
     let frame_triangles: u64 = 0
     let handle = state.handle
@@ -574,11 +596,11 @@ priv fn blend_video_draw_frame(camera: PreviewCamera, view: StageMatrix, color: 
                 state.projection = BlendProjectionScratch {}
                 state.projection = blend_projection_scratch(n)
             }
-            blend_draw_prepared_video_mesh(mesh, camera, view, handle, color, mut raster, mut state.projection)?
+            blend_draw_prepared_video_mesh(i, mesh, camera, view, handle, color, mut raster, mut state.projection)?
         } else {
             state.projection = BlendProjectionScratch {}
             let scratch = blend_projection_scratch(n)
-            blend_draw_prepared_video_mesh(mesh, camera, view, handle, color, mut raster, mut scratch)?
+            blend_draw_prepared_video_mesh(i, mesh, camera, view, handle, color, mut raster, mut scratch)?
         }
     }
 }
@@ -602,7 +624,13 @@ priv fn blend_video_pose(source: BlendVideoTimeline, i: u64) -> (PreviewCamera, 
 priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
     -> PreviewFrame needs { BeautyCpu, PreviewTextureRead, std.sys.Stdio } fails { StageError } {
     let (camera, view) = blend_video_pose(source, i)?
-    if state.egl != 0 { return egl_preview_frame(state.egl, camera, view, options.width, options.height)? }
+    if state.egl != 0 {
+        // Frame zero was installed before the initial shadow pass.
+        if i != 0 {
+            for track in state.tracks { preview_egl_model(state.egl, track.index, track.poses[i])? }
+        }
+        return egl_preview_frame(state.egl, camera, view, options.width, options.height)?
+    }
     let raster = blend_video_raster(camera, view, options, i, mut state)?
     move raster.frame
 }
@@ -617,7 +645,7 @@ priv fn blend_video_raster(camera: PreviewCamera, view: StageMatrix, options: Pr
     }
     raster.sample_limit = std.num.min(PREVIEW_CANDIDATE_PIXELS, state.candidates_left)
     raster.measure = options.timings
-    blend_video_draw_frame(camera, view, options.color, mut state, mut raster) catch {
+    blend_video_draw_frame(i, camera, view, options.color, mut state, mut raster) catch {
         err => {
             blend_video_work(raster, i, false)
             fail err
@@ -699,10 +727,11 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, fin
     let (cameras, cuts) = blend_video_cameras(data, ctx, scene_block.owner, scene,
         width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame)?
     let extended_geometry = !finals && options.data_pass == .Off && !options.layout
-    let objects = blend_video_objects(data, ctx, links, options, extended_geometry)?
+    let fonts: u64 = 0
+    let objects = blend_video_objects(data, ctx, links, options, extended_geometry, first_frame, frames, mut fonts)?
     let material_output = if options.color || options.data_pass != .Off { blend_color_output(data, dna, r) } else { BlendOutputPolicy.Clay }
     let meters_per_unit = if options.data_pass == .LinearDepth { blend_depth_unit_scale(data, dna, scene)? } else { 1.0 }
-    let input = BlendVideoInput { data: move data, ctx: move ctx, objects: move objects, material_output, allow_folded_quad: extended_geometry }
+    let input = BlendVideoInput { data: move data, ctx: move ctx, objects: move objects, material_output, omitted_fonts: fonts, allow_folded_quad: extended_geometry }
     let timeline = BlendVideoTimeline { cameras: move cameras, cuts: move cuts, first_frame, meters_per_unit, pixel_aspect: xasp/yasp }
     (move input, move timeline, fps.to_u64(), frames)
 }
@@ -728,9 +757,15 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
     let width = options.width
     let height = options.height
     let curves: u64 = 0
-    for item in input.objects { if item.curve.is_some() { curves += 1 } }
+    let parented: u64 = 0
+    for item in input.objects {
+        if item.curve.is_some() { curves += 1 }
+        if !item.poses.is_empty() { parented += 1 }
+    }
+    if input.omitted_fonts != 0 { std.sys.Stdio.eprintln("bloodforge stage: ${input.omitted_fonts} text objects omitted; font outlines not evaluated") }
     let mesh_count = input.objects.len()-curves
-    let geometry = if curves == 0 { "$mesh_count static mesh objects" } else { "$mesh_count static mesh objects, $curves static curve objects" }
+    let geometry = if parented != 0 { "$mesh_count mesh objects ($parented with sampled parents), $curves static curve objects" }
+                   else if curves == 0 { "$mesh_count static mesh objects" } else { "$mesh_count static mesh objects, $curves static curve objects" }
     let source = PreviewVideoSource.Blend(move timeline)
     publish_preview_video(source, .Some(move input), options, fps, frames)?
     std.sys.Stdio.eprintln("bloodforge stage: Blender native $mode camera preview ($camera_label; $frames frames at $fps fps; $width x $height; $geometry)")

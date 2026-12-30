@@ -2,6 +2,7 @@ namespace bloodforge
 
 priv const BLEND_MAX_FILE: u64 = 268435456
 priv const BLEND_MAX_BLOCKS: u64 = 1000000
+priv const BLEND_HEADER_53: str = "BLENDER17-01v0503"
 priv const BLEND_HEADER: str = "BLENDER17-01v0502"
 priv const BLEND_BHEAD: u64 = 32
 priv const BLEND_HEADER_45: str = "BLENDER-v405"
@@ -27,7 +28,7 @@ priv const BLEND_LINK_PLACEHOLDER: u32 = 0x4449  // Blender ID_LINK_PLACEHOLDER 
 priv const BLEND_AC: u32 = 0x4341  // Action ('AC')
 
 @derive(Copy)
-priv enum BlendVersion { V45, V52 }
+priv enum BlendVersion { V45, V52, V53 }
 
 priv fn blend_bhead_size(version: BlendVersion) -> u64 {
     if version is .V45 { BLEND_BHEAD_45 } else { BLEND_BHEAD }
@@ -63,12 +64,14 @@ priv fn blend_tag(data: [u8], at: u64, tag: str) -> bool {
 priv fn blend_blocks(data: [u8], allow_45: bool) -> BlendBlocks fails { StageError } {
     let (version, header_size) = if blend_tag(data, 0, BLEND_HEADER) {
         (BlendVersion.V52, BLEND_HEADER.len())
+    } else if blend_tag(data, 0, BLEND_HEADER_53) {
+        (BlendVersion.V53, BLEND_HEADER_53.len())
     } else if allow_45 && blend_tag(data, 0, BLEND_HEADER_45) {
         (BlendVersion.V45, BLEND_HEADER_45.len())
     } else if allow_45 {
-        fail StageError { reason: "unsupported .blend header; expected little-endian 64-bit Blender 4.5 ($BLEND_HEADER_45) or 5.2 ($BLEND_HEADER)" }
+        fail StageError { reason: "unsupported .blend header; expected little-endian 64-bit Blender 4.5 ($BLEND_HEADER_45) or 5.2 ($BLEND_HEADER) or 5.3 ($BLEND_HEADER_53)" }
     } else {
-        fail StageError { reason: "unsupported .blend header; expected little-endian 64-bit Blender 5.2 ($BLEND_HEADER)" }
+        fail StageError { reason: "unsupported .blend header; expected little-endian 64-bit Blender 5.2 ($BLEND_HEADER) or 5.3 ($BLEND_HEADER_53)" }
     }
     let small = version is .V45
     let bhead_size = blend_bhead_size(version)

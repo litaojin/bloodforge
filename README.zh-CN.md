@@ -20,7 +20,8 @@ BloodForge 是面向视频制作的脚本式 3D 搭景和预演工具。几何�
 ## 功能
 
 - 用 `.bf` 脚本生成参数化网格，用 `.bfs.json` 工程组织场景、灯光、摄影机和运动轨道。
-- 直接检查 Blender 4.5 LTS 和 5.2 的 `.blend` 文件，也可用保存的相机渲染基础网格白模、无光照彩色静帧或路径追踪 Beauty 静帧；支持未压缩和 Zstandard 压缩。彩色和 Beauty 静帧支持使用保存的渲染 UV 图层对简单的内嵌 sRGB PNG/JPEG 基础颜色贴图采样。Stage 直接读取场景，无需转成 GLB 或另配外观文件。其他 `.blend` 渲染模式仍要求 5.2。
+- 直接检查 Blender 4.5 LTS 和 5.2 的 `.blend` 文件，也可用保存的相机渲染基础网格白模、无光照彩色静帧或路径追踪 Beauty 静帧；支持未压缩和 Zstandard 压缩。彩色和 Beauty 静帧支持使用保存的渲染 UV 图层对简单的内嵌 sRGB PNG/JPEG 基础颜色贴图采样。Stage 直接读取场景，无需转成 GLB 或另配外观文件。
+- 源码版新增 Blender 5.3 原始及 Zstandard 文件检查和 CPU 白模、无光照彩色预览。视频按保存机位切镜，支持单层普通空物体带动网格子物体，读取位置及可选的四元数关键帧（单位缩放、无增量变换、约束、驱动或 NLA）。网格局部顶点保持不变。支持预览范围内的两段倒角及开口无端盖圆截面三维 POLY 曲线。文字会跳过并提示。GPU 视频用 `--lit-color --backend egl` 替代 `--color`。局部网格只上传一次，随姿态更新模型矩阵和阴影，使用固定预览灯，不等于 Cycles 场馆光照。不支持任意对象动画。设置 `BLENDER53` 时再加 `BLOODFORGE_TEST_STRICT_EGL=1` 可测试硬件动画。较长的可信片段可用 `--extended-work`。用 `BLENDER53=/path/to/blender make test` 运行可选的制样回归。
 - 将 `.bfs.json` 工程导出为 GLB，并检查约定范围内的 GLB 文件。
 - 为 `.bfs.json` 工程渲染白模预览，为受支持的 `.blend` 渲染白模或无光照彩色预览，也可用内置 CPU 路径追踪器渲染 Blender 单帧。[秋林书房示例](examples/autumn/README.md)说明如何直接使用私有 `.blend` 场景。
 

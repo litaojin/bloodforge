@@ -70,13 +70,13 @@ priv fn project_preview_world(doc: std.json.DocNode, project: StageProject, time
     world_matrices(nodes, project.indices)?
 }
 
-priv fn project_egl_model(egl: u64, index: u64, matrix: StageMatrix) needs { BeautyCpu } fails { StageError } {
+priv fn preview_egl_model(egl: u64, index: u64, matrix: StageMatrix) needs { BeautyCpu } fails { StageError } {
     let a = matrix.rows[0]
     let b = matrix.rows[1]
     let c = matrix.rows[2]
     let rows = [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3]]
     if BeautyCpu.egl_model(egl, index.to_u32(), rows) == 0 {
-        fail StageError { reason: "project EGL model exceeds transform or instance limits" }
+        fail StageError { reason: "EGL model exceeds transform or instance limits" }
     }
 }
 
@@ -144,7 +144,7 @@ priv fn project_egl_upload(doc: std.json.DocNode, project: StageProject, time: f
         let mesh = objects[i]
         if mesh.faces.is_empty() { continue }
         let .Some(index) = project.indices.lookup(mesh.name) else { fail StageError { reason: "mesh has no stage node" } }
-        project_egl_model(egl, indices.len(), stage.matrices[index])?
+        preview_egl_model(egl, indices.len(), stage.matrices[index])?
         indices.push(index)
         let name = bindings[i].material ?? ""
         let paint = if name.is_empty() { project_egl_paint(doc, project, name, mesh, handle, mut images)? }
@@ -182,7 +182,7 @@ priv fn project_egl_frame(doc: std.json.DocNode, project: StageProject, camera: 
     -> PreviewFrame needs { BeautyCpu } fails { StageError } {
     let stage = project_preview_world(doc, project, time)?
     let models = prepared.models
-    for i in 0..models.len() { project_egl_model(egl, i, stage.matrices[models[i]])? }
+    for i in 0..models.len() { preview_egl_model(egl, i, stage.matrices[models[i]])? }
     project_egl_lights(egl, prepared.lights, stage)?
     let view = preview_view(stage.matrices[camera.index])?
     egl_preview_frame(egl, camera, view, width, height)?

@@ -259,7 +259,7 @@ priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row
         // without widening the supported profile on either input version.
         if ctx.blocks.version is .V45 {
             if cyclic || capped { return "expected open, uncapped POLY splines in Blender 4.5" }
-        } else if !cyclic && !capped { return "open splines must have end caps" }
+        } else if ctx.blocks.version is .V52 && !cyclic && !capped { return "open splines must have end caps" }
         let n = blend_integer(data, ctx.dna, nu, "pntsu")?
         if n < (if cyclic { 3 } else { 2 }) { return "too few spline points" }
         let count = n.to_u64()

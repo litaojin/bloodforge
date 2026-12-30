@@ -1,0 +1,66 @@
+namespace bloodforge
+
+priv fn blend_parent_sample(base: [f64; 7], curves: [BlendCameraCurve], child: StageMatrix, frame: f64)
+    -> StageMatrix fails { StageError } {
+    let trs = base
+    for curve in curves { trs[curve.channel] = blend_camera_value(curve.keys, frame) }
+    // Blender animates WXYZ components independently; local_matrix normalizes XYZW.
+    // Opposite keys can cancel to Blender's zero quaternion (identity).
+    if trs[3] == 0.0 && trs[4] == 0.0 && trs[5] == 0.0 && trs[6] == 0.0 {
+        trs[3] = 1.0
+    }
+    let parent = local_matrix(StageTransform {
+        translation: [trs[0], trs[1], trs[2], 0.0],
+        rotation: [trs[4], trs[5], trs[6], trs[3]],
+    })?
+    compose(parent, child)
+}
+
+priv fn blend_parent_frames(data: [u8], ctx: BlendContext, row: BlendRecord, first: i64, count: u64)
+    -> Vec<StageMatrix> fails { StageError } {
+    let dna = ctx.dna
+    if !(ctx.blocks.version is .V53) || count == 0 || count > 1800 ||
+       blend_integer(data, dna, row, "type")? != 1 || blend_integer(data, dna, row, "partype")? != 0 ||
+       blend_pointer(data, dna, row, "adt")? != 0 || blend_pointer(data, dna, row, "track")? != 0 ||
+       blend_list(data, dna, row, "constraints")?.first != 0 || blend_pointer(data, dna, row, "rigidbody_object")? != 0 {
+        fail blend_video_error("expected a static Blender 5.3 mesh with ordinary object parenting")
+    }
+    let object = blend_id(data, ctx, blend_pointer(data, dna, row, "parent")?, BLEND_OB, "mesh parent")?
+    if object.code == BLEND_LINK_PLACEHOLDER { fail blend_video_error("linked parents are not supported") }
+    let parent = blend_record(dna, object, "Object")?
+    if blend_integer(data, dna, parent, "type")? != 0 || blend_pointer(data, dna, parent, "parent")? != 0 ||
+       blend_pointer(data, dna, parent, "track")? != 0 || blend_list(data, dna, parent, "constraints")?.first != 0 ||
+       blend_pointer(data, dna, parent, "rigidbody_object")? != 0 || blend_list(data, dna, parent, "modifiers")?.first != 0 ||
+       (blend_integer(data, dna, parent, "transflag")? & 2832) != 0 || blend_pointer(data, dna, parent, "dup_group")? != 0 {
+        fail blend_video_error("mesh parent must be a single unconstrained non-instancing EMPTY")
+    }
+    let m = blend_float_array(data, dna, row, "parentinv", 16)?
+    let inverse = StageMatrix { rows: [[m[0],m[4],m[8],m[12]], [m[1],m[5],m[9],m[13]], [m[2],m[6],m[10],m[14]]] }
+    let child = compose(inverse, blend_local_matrix(data, dna, row)?)
+    if blend_pointer(data, dna, parent, "adt")? == 0 {
+        return Vec.filled(count, compose(blend_local_matrix(data, dna, parent)?, child))
+    }
+    let mode = blend_integer(data, dna, parent, "rotmode")?
+    let target: BlendTransformTarget = if mode == 0 { .ParentQuaternion } else { .ParentLocation }
+    let loc = blend_float_array(data, dna, parent, "loc", 3)?
+    let q = blend_rotation(data, dna, parent, mode, false)?
+    let delta = blend_rotation(data, dna, parent, mode, true)?
+    let dloc = blend_float_array(data, dna, parent, "dloc", 3)?
+    let scale = blend_float_array(data, dna, parent, "size", 3)?
+    let dscale = blend_float_array(data, dna, parent, "dscale", 3)?
+    for i in 0..3 {
+        if delta[i] != 0.0 || dloc[i] != 0.0 || scale[i] != 1.0 || dscale[i] != 1.0 {
+            fail blend_video_error("EMPTY scale and delta transforms must be default")
+        }
+    }
+    let base = [loc[0], loc[1], loc[2], q[3], q[0], q[1], q[2]]
+    if mode == 0 {
+        // Preserve unkeyed components of a non-unit saved quaternion until sampling.
+        let raw = blend_float_array(data, dna, parent, "quat", 4)?
+        for i in 0..4 { base[3+i] = raw[i] }
+    }
+    let curves = blend_transform_curves(data, ctx, object, parent, target)?
+    let frames = Vec.with_capacity<StageMatrix>(count)
+    for i in 0..count { frames.push(blend_parent_sample(base, curves, child, first.to_f64() + i.to_f64())?) }
+    move frames
+}

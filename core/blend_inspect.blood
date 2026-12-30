@@ -470,7 +470,7 @@ priv fn inspect_blend(path: str, time: f64) -> str needs { std.sys.Fs }
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("format", "blend")
-    w.field_str("blender_version", if ctx.blocks.version is .V45 { "4.5" } else { "5.2" })
+    w.field_str("blender_version", if ctx.blocks.version is .V45 { "4.5" } else if ctx.blocks.version is .V53 { "5.3" } else { "5.2" })
     w.field_str("scope", "saved_scene_inventory")
     w.field_f64("time", time)
     w.field_str("scene", blend_id_name(data, ctx.dna, scene, "SC")?)
