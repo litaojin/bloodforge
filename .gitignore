@@ -14,6 +14,9 @@ __pycache__/
 !/core/tests/fixtures/blender45-inspect-zstd.blend
 !/core/tests/fixtures/blender45-still.blend
 !/core/tests/fixtures/blender45-still-zstd.blend
+!/core/tests/fixtures/open-poly-45.blend
+!/core/tests/fixtures/open-poly-45-zstd.blend
+!/core/tests/fixtures/open-poly-45-fixed-zstd.blend
 !/core/tests/fixtures/fixed-clay.blend
 !/core/tests/fixtures/fixed-clay-library.blend
 !/core/tests/fixtures/fixed-clay-linked-object.blend

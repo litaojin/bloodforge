@@ -2,6 +2,7 @@
 
 ## Unreleased / 未发布
 
+- Saved-camera `stage snapshot --clay` renders a limited subset of Blender 4.5 LTS round-beveled 3D POLY curves with uncapped open ends, from raw and Zstandard saves. Other modes and the Blender 5.2 curve subset are unchanged. / `stage snapshot --clay` 使用保存的相机渲染 Blender 4.5 LTS 中圆形倒角、开放且无端盖的部分 3D POLY 曲线，支持未压缩与 Zstandard 保存文件。其他模式及 Blender 5.2 曲线支持范围不变。
 - Native `.blend` `stage snapshot --clay` accepts explicit `--fixed-camera` framing for camera-less static meshes. It does not modify inputs or replace saved cameras. / 原生 `.blend` 白模静帧可用 `--fixed-camera` 为无相机静态网格显式构图，不修改输入，也不替换保存的相机。
 - Native `.blend` Clay, Color, and Beauty stills share a limited local static mesh Bevel path for clamped 3/5-segment Angle/Offset bevels. Other modifiers, including downstream Weighted Normal, remain unevaluated. / 原生 `.blend` 白模、彩色和 Beauty 静帧支持有限的本地静态网格倒角（角度限制、偏移量、重叠限制，3 或 5 段）；仍不求值加权法线等其他修改器。
 - `stage inspect` and `stage snapshot --clay` now read raw or Zstandard-compressed 64-bit little-endian Blender 4.5 LTS saves directly. Clay uses the saved scene, view layer and perspective camera with authored base meshes and object-parent transforms; it reports the saved frame without evaluating animation. / `stage inspect` 和 `stage snapshot --clay` 现可直接读取未压缩或 Zstandard 压缩的 Blender 4.5 LTS 小端 64 位保存文件。白模使用保存的场景、视图层和透视相机，读取基础网格与普通对象父级变换；报告保存帧但不求值动画。

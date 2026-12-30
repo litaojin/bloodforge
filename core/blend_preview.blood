@@ -389,7 +389,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
                 continue
             }
         }
-        if kind == 2 && !trace && !options.color && !legacy && options.fixed_camera.is_none() {
+        if kind == 2 && !trace && !options.color && !fixed {
             let issue = blend_curve_object_issue(data, ctx.dna, object)?
             let reason = if !issue.is_empty() { issue.clone() } else {
                 let addr = blend_pointer(data, ctx.dna, object, "data")?
