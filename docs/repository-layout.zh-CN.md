@@ -80,11 +80,14 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/glb_read.md`](../core/glb_read.md) | 原生 GLB 检查支持的子集及已知限制。 |
 | [`core/glb_write.blood`](../core/glb_write.blood) | 原生工程转 GLB，写入几何、层级和动画。 |
 | [`core/glb_write_materials.blood`](../core/glb_write_materials.blood) | 导出材质、贴图、相机和灯光的辅助函数。 |
-| [`core/blend_container.blood`](../core/blend_container.blood) | 读取并校验未压缩或 Zstandard 压缩的 Blender 4.5 LTS（仅检查）和 5.2 容器及块头。 |
+| [`core/blend_container.blood`](../core/blend_container.blood) | 读取并校验未压缩或 Zstandard 压缩的 Blender 4.5 LTS 和 5.2 容器及块头。 |
 | [`core/blend_dna.blood`](../core/blend_dna.blood) | 解析 SDNA 模式并读取带类型的数据块字段。 |
 | [`core/blend_inspect.blood`](../core/blend_inspect.blood) | 解析已保存的场景、视图层和对象清单。 |
 | [`core/blend_preview.blood`](../core/blend_preview.blood) | 解析保存的对象变换和透视摄影机，渲染 Blender 白模图。 |
 | [`core/blend_preview_mesh.blood`](../core/blend_preview_mesh.blood) | 读取保存的网格属性并将多边形三角化。 |
+| [`core/blend_static_color.blood`](../core/blend_static_color.blood) | 将保存的几何与逐面材质适配到共用的彩色静帧模型。 |
+| [`core/static_color.blood`](../core/static_color.blood) | 光栅化统一后的拓扑、变换、相机和颜色，不读取 Blender 元数据。 |
+| [`core/blend_static_color_tests.blood`](../core/blend_static_color_tests.blood) | 跨 Blender 版本检查统一后的材质槽、拓扑与变换。 |
 | [`core/blend_preview_materials.blood`](../core/blend_preview_materials.blood) | 识别白模渲染中应跳过的体积和玻璃表面。 |
 | [`core/blend_beauty.blood`](../core/blend_beauty.blood) | 原生离线渲染命令和 Blender 场景装配。 |
 | [`core/blend_camera_animation.blood`](../core/blend_camera_animation.blood) | 读取和采样受支持的 Blender 相机关键帧，包括保存的贝塞尔控制柄。 |
@@ -112,6 +115,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/tests/test_preview.py`](../core/tests/test_preview.py) | 测试原生预览的裁剪、遮挡、编码和报错行为。 |
 | [`core/tests/test_blend_inspect.py`](../core/tests/test_blend_inspect.py) | 验证原生 Blender 对象清单、压缩与未压缩结果一致性及错误输入。 |
 | [`core/tests/test_blend_color.py`](../core/tests/test_blend_color.py) | 验证保存帧底色、内嵌贴图、裁剪和遮挡。 |
+| [`core/tests/test_static_color.py`](../core/tests/test_static_color.py) | 使用独立的相机射线参考，比较不同版本保存文件的材质区域。 |
 | [`core/tests/test_blend_preview.py`](../core/tests/test_blend_preview.py) | 验证 Blender 保存帧白模图、摄影机选项和几何处理。 |
 | [`core/tests/test_blend_beauty.py`](../core/tests/test_blend_beauty.py) | 测试原生离线渲染、场景灯光、贴图和间接光。 |
 | [`core/tests/test_blend_beauty_targets.py`](../core/tests/test_blend_beauty_targets.py) | 验证材质和世界着色器的 Cycles 输出选择。 |
@@ -122,6 +126,8 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/tests/fixtures/author_beauty_targets.py`](../core/tests/fixtures/author_beauty_targets.py) | 仅供测试使用：用 Blender 重新生成着色器目标场景。 |
 | [`core/tests/fixtures/author_beauty_world.py`](../core/tests/fixtures/author_beauty_world.py) | 仅供测试使用：用 Blender 重新生成 World 节点场景。 |
 | [`core/tests/fixtures/author_color.py`](../core/tests/fixtures/author_color.py) | 离线重新生成带内嵌贴图的彩色预览测试场景。 |
+| [`author_static_color.py`](../core/tests/fixtures/author_static_color.py)、[`static-color-oracle.json`](../core/tests/fixtures/static-color-oracle.json) | 创建、审计并重读等价的彩色静帧测试场景，记录独立的保存场景和材质区域参考值。 |
+| [`static-color-45.blend`](../core/tests/fixtures/static-color-45.blend)、[`static-color-45-zstd.blend`](../core/tests/fixtures/static-color-45-zstd.blend)、[`static-color-52.blend`](../core/tests/fixtures/static-color-52.blend) | 合成的 Blender 4.5 未压缩／Zstandard 与 5.2 未压缩彩色测试文件，包含网格材质槽和对象材质槽。 |
 | [`core/tests/fixtures/author_camera_video.py`](../core/tests/fixtures/author_camera_video.py) | 用 Blender 生成最初的相机视频测试场景和参考数据。 |
 | [`core/tests/fixtures/author_camera_cuts.py`](../core/tests/fixtures/author_camera_cuts.py) | 用 Blender 生成切镜测试场景和求值参考数据。 |
 | [`core/tests/fixtures/author_camera_bezier.py`](../core/tests/fixtures/author_camera_bezier.py) | 用 Blender 生成贝塞尔运镜测试场景和求值参考数据。 |

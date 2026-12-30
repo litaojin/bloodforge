@@ -1,0 +1,127 @@
+namespace bloodforge
+
+// The importer supplies validated little-endian packed array spans over a
+// caller-owned buffer. Array offsets are byte positions, not source IDs.
+// A still consumes one mesh at a time; neither topology nor the input buffer
+// is copied to make a second full-scene representation.
+@derive(Copy)
+priv struct MeshArray { at: u64, single: bool = false }
+
+@derive(Copy)
+priv struct MeshTopology {
+    nf: u64
+    nv: u64
+    nc: u64
+    positions: MeshArray  // float32 XYZ
+    corners: MeshArray    // int32 corner-to-vertex indices
+    offsets_at: u64       // dense int32 boundaries, including terminal offset
+}
+
+priv struct StaticColorScene {
+    name: str
+    layer: str
+    frame: i64
+    subframe: f64
+    camera_name: str
+    camera: PreviewCamera
+    camera_world: StageMatrix
+    width: u64
+    height: u64
+}
+
+@derive(Copy)
+priv struct StaticColorMaterial {
+    base_linear: [f64; 3] = [0.8, 0.8, 0.8]
+    omit: bool = false
+    texture: u32 = 0 // optional existing native sampler binding
+    image: u32 = 0   // decoded image identity, shared by material variants
+}
+
+priv struct StaticColorMesh {
+    world: StageMatrix
+    topology: MeshTopology
+    slots: Vec<StaticColorMaterial>
+    face_slots: Option<MeshArray> // int32 slot per face; absent means slot 0
+    uv: Option<MeshArray> // optional float32 UV per corner
+}
+
+priv struct StaticColorDraw {
+    handle: u64
+    bound_images: Set<u32> = Set.new()
+    missing_uv_faces: u64 = 0
+    invalid_uv_triangles: u64 = 0
+}
+
+priv fn mesh_slot_index(data: [u8], indices: Option<MeshArray>, face: u64) -> i64 {
+    if indices is .Some(array) { std.bytes.load_i32_le(data, mesh_array_at(array, face, 4)).to_i64() } else { 0 }
+}
+
+priv fn mesh_project(data: [u8], a: MeshTopology, model_view: StageMatrix)
+    -> (Vec<[f64; 4]>, Vec<[f64; 4]>) fails { StageError } {
+    let local = Vec.with_capacity<[f64; 4]>(a.nv)
+    let projected = Vec.with_capacity<[f64; 4]>(a.nv)
+    for i in 0..a.nv {
+        let v = mesh_point(data, a.positions, i)
+        local.push(v)
+        projected.push(preview_vertex(model_view, [v[0], v[1], v[2]])?)
+    }
+    (move local, move projected)
+}
+
+priv fn draw_static_color_mesh(data: [u8], mesh: StaticColorMesh, view: StageMatrix, camera: PreviewCamera,
+                               mut raster: PreviewRaster, mut stats: BlendPreviewStats, mut draw: StaticColorDraw)
+    needs { PreviewTextureRead } fails { StageError } {
+    let a = mesh.topology
+    let (local, projected) = mesh_project(data, a, compose(view, mesh.world))?
+    // Convert each material slot once, not at every face.
+    let colors = Vec.with_capacity<u32>(mesh.slots.len())
+    for mat in mesh.slots { colors.push(PreviewTextureRead.linear_rgb(mat.base_linear)) }
+    let fallback = StaticColorMaterial {}
+    let neutral = PreviewTextureRead.linear_rgb(fallback.base_linear)
+    let refs: Vec<u64> = []
+    let tris: Vec<[u64; 3]> = []
+    let first: u64 = 0
+    let before = stats.triangles
+    for i in 0..a.nf {
+        let start = first
+        first = mesh_face_end(data, a, i, first)?
+        let slot = mesh_slot_index(data, mesh.face_slots, i)
+        let assigned = slot >= 0 && slot.to_u64() < mesh.slots.len()
+        let mat = if assigned { mesh.slots[slot.to_u64()] } else { fallback }
+        if mat.omit { stats.omitted_faces += 1; continue }
+        if !mesh_face_triangles(data, a, local, start, first, mut refs, mut tris, mut raster.tessellation_left)? {
+            stats.bad_polys += 1
+            continue
+        }
+        let rgb = if assigned { colors[slot.to_u64()] } else { neutral }
+        if mat.texture != 0 && mesh.uv.is_none() { draw.missing_uv_faces += 1 }
+        for tri in tris {
+            let valid = false
+            let uv: [[f64; 2]; 3] = [[0.0; 2]; 3]
+            if mat.texture != 0 {
+                if mesh.uv is .Some(array) {
+                    valid = true
+                    for k in 0..3 {
+                        let at = mesh_array_at(array, start + tri[k], 8)
+                        for j in 0..2 {
+                            let x = std.f32.from_bits(std.bytes.load_u32_le(data, at + 4*j)).to_f64()
+                            if !std.f64.is_finite(x) || std.f64.abs(x) > 1e12 { valid = false }
+                            uv[k][j] = x
+                        }
+                    }
+                    if !valid {
+                        draw.invalid_uv_triangles += 1
+                        uv = [[0.0; 2]; 3]
+                    }
+                }
+            }
+            let paint = PreviewPaint { rgb, handle: draw.handle, textured: if valid { mat.texture } else { 0 } }
+            preview_face_paint(mut raster, camera, projected[refs[tri[0]]], projected[refs[tri[1]]],
+                               projected[refs[tri[2]]], .Some(paint), uv)?
+            if valid { let _ = draw.bound_images.insert(mat.image) }
+        }
+        stats.triangles += tris.len()
+        if stats.triangles > BLEND_STILL_MAX_TRIANGLES { fail StageError { reason: "Blender preview triangle work limit exceeded" } }
+    }
+    if stats.triangles > before { stats.meshes += 1 }
+}

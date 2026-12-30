@@ -12,9 +12,9 @@ Run `bloodforge INPUT.bf` for mesh JSON on stdout. Inspect `.bfs.json`, the [sup
 
 `bloodforge INPUT.bf` 将网格 JSON 写到标准输出。可检查 `.bfs.json`、[受支持的 GLB 子集](../core/glb_read.md)和 Blender 保存场景，并将 `.bfs.json` 导出为自包含 GLB。两种场景格式均可渲染白模快照；`.blend` 另支持无光照彩色快照、CPU 路径追踪 beauty 单帧与[可续跑的线性 EXR 终稿](../stage/README.md#resumable-path-traced-finals-source-build)。两种场景格式的视频另支持 CPU `--layout` 和实验性的 Linux EGL `--lit-color`。PNG 与 EXR 在进程内编码；MP4 需要 `PATH` 上带 `libx264` 的 FFmpeg。不支持顶层 `build` 或 `inspect` 子命令、OBJ/STL 输出、带光照的光栅单帧、GLB 渲染或转存、`--look`、`--denoise` 或直出路径追踪 MP4。Python 仅用于测试和测试数据工具。
 
-`stage inspect` accepts 64-bit little-endian Blender 4.5 LTS and 5.2 `.blend` files. Rendering accepts only 5.2. Both accept raw or Zstandard-compressed input, with 256 MiB input and decoded size limits and an 8 MiB Zstandard window limit. Gzip is unsupported. Inspection and stills use the saved frame (`--time` omitted or zero).
+`stage inspect` and `stage snapshot --clay` / `--color` accept 64-bit little-endian Blender 4.5 LTS and 5.2 `.blend` files. Color reads static face-material assignments and colors from both versions; on 4.5 a linked Base Color uses its saved socket default without sampling textures. Other `.blend` render modes accept only 5.2. Raw or Zstandard-compressed input is supported, with 256 MiB input and decoded size limits and an 8 MiB Zstandard window limit. Gzip is unsupported. Inspection and stills use the saved frame (`--time` omitted or zero).
 
-`stage inspect` 支持 64 位小端 Blender 4.5 LTS 和 5.2 的 `.blend` 文件，渲染只支持 5.2。两者均支持未压缩和 Zstandard 压缩；输入和解压数据各限 256 MiB，Zstandard 窗口限 8 MiB。不支持 gzip。检查与单帧渲染使用保存帧（省略 `--time` 或设为 0）。
+`stage inspect` 和 `stage snapshot --clay` / `--color` 支持 64 位小端 Blender 4.5 LTS 和 5.2 的 `.blend` 文件。彩色静帧读取两者保存的逐面材质与颜色；4.5 的 Base Color 有连接时使用保存的插口默认值，不采样贴图。其他 `.blend` 渲染模式只支持 5.2。支持未压缩和 Zstandard 压缩；输入和解压数据各限 256 MiB，Zstandard 窗口限 8 MiB。不支持 gzip。检查与单帧渲染使用保存帧（省略 `--time` 或设为 0）。
 
 ```sh
 make

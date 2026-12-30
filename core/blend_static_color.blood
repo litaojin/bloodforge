@@ -1,0 +1,42 @@
+namespace bloodforge
+
+// Resolve Blender material addresses and object overrides before drawing. The
+// returned slots contain only linear swatches, coverage and native bindings.
+priv fn blend_color_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock, world: StageMatrix,
+                         mut decoder: BlendBeauty) -> Option<StaticColorMesh>
+    needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    let .Some(a) = blend_mesh_arrays(data, ctx, mesh)? else { return .None }
+    // Preserve the existing default-registration and material work limits.
+    let _ = beauty_material(data, ctx, 0, mut decoder)?
+    let slots: Vec<StaticColorMaterial> = []
+    let wants_uv = false
+    for addr in blend_slot_addresses(data, ctx, object, mesh)? {
+        let surfaces = decoder.fallback_shaders
+        let colors = decoder.fallback_colors
+        let mat = beauty_material(data, ctx, addr, mut decoder)?
+        if decoder.fallback_shaders != surfaces || decoder.fallback_colors != colors {
+            if blend_lookup(ctx.index.ids, 0, addr) is .Some(i) {
+                let b = ctx.blocks.rows[i]
+                if b.code == BLEND_MA {
+                    let name = blend_id_name(data, ctx.dna, blend_record(ctx.dna, b, "Material")?, "MA")?
+                    if decoder.fallback_shaders != surfaces {
+                        std.sys.Stdio.eprintln("bloodforge stage: $name: unsupported surface; using saved diffuse color")
+                    }
+                    if decoder.fallback_colors != colors {
+                        std.sys.Stdio.eprintln("bloodforge stage: $name: unsupported Base Color input; using socket default")
+                    }
+                }
+            }
+        }
+        // Match the native material registration's clamp before sRGB output.
+        let base_linear = [std.num.clamp(mat.base_linear[0], 0.0, 1.0),
+                           std.num.clamp(mat.base_linear[1], 0.0, 1.0),
+                           std.num.clamp(mat.base_linear[2], 0.0, 1.0)]
+        wants_uv = wants_uv || mat.textured != 0
+        slots.push(StaticColorMaterial { base_linear, omit: mat.omit, texture: mat.textured,
+                                        image: decoder.material_images.lookup(mat.textured) ?? 0 })
+    }
+    let uv: Option<MeshArray> = if wants_uv { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? } else { .None }
+    let face_slots: Option<MeshArray> = if slots.len() > 1 { blend_face_slots(data, ctx, mesh, a)? } else { .None }
+    .Some(StaticColorMesh { world: world.clone(), topology: blend_mesh_topology(a), slots: move slots, face_slots, uv })
+}

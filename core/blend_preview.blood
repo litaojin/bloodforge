@@ -189,7 +189,8 @@ priv fn blend_snapshot_camera(data: [u8], ctx: BlendContext, object: BlendObject
     if half_x < 1e-80 || half_y < 1e-80 || half_x > 1e80 || half_y > 1e80 {
         fail StageError { reason: "$name: camera projection is outside numeric limits" }
     }
-    PreviewCamera { index, near, far, half_x, half_y, shift_x: 2.0*half*sx, shift_y: 2.0*half*sy }
+    // Only project cameras use PreviewCamera.index to look up a transform.
+    PreviewCamera { index: 0, near, far, half_x, half_y, shift_x: 2.0*half*sx, shift_y: 2.0*half*sy }
 }
 
 priv fn blend_preview_scene(data: [u8], ctx: BlendContext) -> (BlendBlock, BlendRecord, Vec<BlendLink>) fails { StageError } {
@@ -215,7 +216,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
-    let ctx = blend_context(data, handle == 0 && !options.color)?
+    let ctx = blend_context(data, handle == 0 || options.color)?
     let legacy = ctx.blocks.version is .V45
     let (scene_block, scene, layer) = blend_saved_scene(data, ctx)?
     let links = blend_preview_links(data, ctx, scene_block, scene, layer)?
@@ -257,20 +258,37 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         .LinkedParent => fail StageError { reason: "unresolved linked parent for Blender camera; specify a local --camera NAME" },
         .SpecialParent => fail StageError { reason: "unsupported non-object parenting for Blender camera; specify --camera NAME for a supported camera" },
     }
-    if legacy && (blend_pointer(data, ctx.dna, blend_record(ctx.dna, ctx.blocks.rows[camera.index], "Camera")?, "adt")? != 0) {
-        std.sys.Stdio.eprintln("bloodforge stage: ${camera_obj.name}: saved camera optics animation/drivers not evaluated; using authored optics")
+    if legacy {
+        if camera_obj.data_block is .Some(index) {
+            if blend_pointer(data, ctx.dna, blend_record(ctx.dna, ctx.blocks.rows[index], "Camera")?, "adt")? != 0 {
+                std.sys.Stdio.eprintln("bloodforge stage: ${camera_obj.name}: saved camera optics animation/drivers not evaluated; using authored optics")
+            }
+        }
     }
     // Blender removes camera object scale before building its view matrix.
     for axis in 0..3 {
         let column = normalize([world.rows[0][axis], world.rows[1][axis], world.rows[2][axis], 0.0])?
         for i in 0..3 { world.rows[i][axis] = column[i] }
     }
-    let view = preview_view(world)?
+    let color_scene: Option<StaticColorScene> = if options.color {
+        .Some(StaticColorScene {
+            name: blend_id_name(data, ctx.dna, scene, "SC")?,
+            layer: if layer is .Some(row) { blend_name(data, ctx.dna, row, "")? } else { "no saved view layer" },
+            frame: blend_integer(data, ctx.dna, r, "cfra")?,
+            subframe: blend_float(data, ctx.dna, r, "subframe")?,
+            camera_name: camera_obj.name.clone(), camera, camera_world: world.clone(), width, height,
+        })
+    } else { .None }
+    let view = if color_scene is .Some(saved) { preview_view(saved.camera_world)? } else { preview_view(world)? }
     let raster = if trace { preview_raster(0, 0) } else { preview_raster(width, height) }
     if legacy { raster.tessellation_left = .Some(BLEND_VIDEO_GEOMETRY_WORK) }
     let material_output = if options.color { blend_color_output(data, ctx.dna, r) } else { BlendOutputPolicy.Cycles }
-    let beauty = BlendBeauty { handle, material_output }
+    // Keep the existing packed-image behavior on 5.2. Legacy Color
+    // deliberately uses the saved default for any linked Base Color.
+    let beauty = BlendBeauty { handle, material_output, material_textures: !legacy }
+    let color_draw = StaticColorDraw { handle }
     let stats = BlendPreviewStats {}
+    let preview_kind = if options.color { "color" } else { "clay" }
     let visited: Set<u64> = Set.new()
     let materials: Map<u64, bool> = Map.new()
     let skipped_linked: u64 = 0
@@ -332,7 +350,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
                 stats.unsupported += 1
                 if legacy {
                     let object_name = blend_id_name(data, ctx.dna, object, "OB")?
-                    std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported Blender object type $kind; skipped in base-mesh clay snapshot")
+                    std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported Blender object type $kind; skipped in base-mesh $preview_kind snapshot")
                 }
             }
             continue
@@ -351,7 +369,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
             let mesh_row = blend_record(ctx.dna, mesh, "Mesh")?
             if blend_integer(data, ctx.dna, mesh_row, "totpoly")? == 0 {
                 let object_name = blend_id_name(data, ctx.dna, object, "OB")?
-                std.sys.Stdio.eprintln("bloodforge stage: $object_name: no base mesh faces; skipped in clay snapshot")
+                std.sys.Stdio.eprintln("bloodforge stage: $object_name: no base mesh faces; skipped in $preview_kind snapshot")
                 continue
             }
             if blend_list(data, ctx.dna, object, "modifiers")?.first != 0 || blend_pointer(data, ctx.dna, mesh_row, "key")? != 0 {
@@ -365,19 +383,25 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
                 skipped_linked += 1
                 if legacy {
                     let object_name = blend_id_name(data, ctx.dna, object, "OB")?
-                    std.sys.Stdio.eprintln("bloodforge stage: $object_name: linked Blender parent; skipped in clay snapshot")
+                    std.sys.Stdio.eprintln("bloodforge stage: $object_name: linked Blender parent; skipped in $preview_kind snapshot")
                 }
                 continue
             },
             .SpecialParent => {
                 stats.unsupported += 1
                 let object_name = blend_id_name(data, ctx.dna, object, "OB")?
-                std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported non-object parenting in transform chain; skipped in clay snapshot")
+                std.sys.Stdio.eprintln("bloodforge stage: $object_name: unsupported non-object parenting in transform chain; skipped in $preview_kind snapshot")
                 continue
             },
         }
-        let model_view = if trace { matrix.clone() } else { compose(view, matrix) }
-        blend_draw_mesh(data, ctx, b, mesh, camera, model_view, options.color, mut raster, mut materials, mut stats, mut beauty)?
+        if color_scene is .Some(saved) {
+            if blend_color_mesh(data, ctx, b, mesh, matrix, mut beauty)? is .Some(model) {
+                draw_static_color_mesh(data, model, view, saved.camera, mut raster, mut stats, mut color_draw)?
+            }
+        } else {
+            let model_view = if trace { matrix.clone() } else { compose(view, matrix) }
+            blend_draw_mesh(data, ctx, b, mesh, camera, model_view, mut raster, mut materials, mut stats, mut beauty)?
+        }
     }
     let name = camera_obj.name
     if trace {
@@ -396,11 +420,11 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         std.sys.Stdio.eprintln("bloodforge stage: base meshes with flat geometric normals; no evaluated depsgraph, special parenting, instances, render borders, Blender view transform, or camera depth of field; area emitters are sampled but not visible surfaces")
         return
     }
-    if options.color {
-        let frame = blend_integer(data, ctx.dna, r, "cfra")?
+    if color_scene is .Some(saved) {
         publish_bytes(output, preview_png(raster.frame))?
-        std.sys.Stdio.eprintln("bloodforge stage: Blender native color ($name; saved frame $frame; $width x $height): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${stats.omitted_faces} volume/glass/disconnected surface faces omitted, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
-        std.sys.Stdio.eprintln("bloodforge stage: ${beauty.principled} direct Principled materials; ${beauty.fallback_shaders} surface graph/linked material fallbacks to saved diffuse or neutral gray, ${beauty.fallback_colors} base-color graph fallbacks to socket defaults, ${beauty.partial_shaders} Principled materials with unsupported inputs; ${beauty.bound_images.len()} distinct packed textures bound to submitted triangles, ${beauty.failed_textures} failed/unsupported image bindings, ${beauty.missing_uv_faces} textured faces without UVs, ${beauty.invalid_uv_triangles} triangles with invalid UVs (unusable textures use the base-color default)")
+        std.sys.Stdio.eprintln("bloodforge stage: Blender scene ${saved.name}, view layer ${saved.layer}, saved frame ${saved.frame}, subframe ${saved.subframe} (authored state only)")
+        std.sys.Stdio.eprintln("bloodforge stage: Blender native color (${saved.camera_name}; saved frame ${saved.frame}; ${saved.width} x ${saved.height}): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${stats.omitted_faces} volume/glass/disconnected surface faces omitted, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
+        std.sys.Stdio.eprintln("bloodforge stage: ${beauty.principled} direct Principled materials; ${beauty.fallback_shaders} surface graph/linked material fallbacks to saved diffuse or neutral gray, ${beauty.fallback_colors} base-color graph fallbacks to socket defaults, ${beauty.partial_shaders} Principled materials with unsupported inputs; ${color_draw.bound_images.len()} distinct packed textures bound to submitted triangles, ${beauty.failed_textures} failed/unsupported image bindings, ${color_draw.missing_uv_faces} textured faces without UVs, ${color_draw.invalid_uv_triangles} triangles with invalid UVs (unusable textures use the base-color default)")
         if !ctx.index.linked.is_empty() {
             std.sys.Stdio.eprintln("bloodforge stage: ${ctx.index.linked.len()} unresolved linked Blender IDs; $skipped_linked object candidates skipped; external libraries and images not opened")
         }

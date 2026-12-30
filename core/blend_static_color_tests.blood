@@ -1,0 +1,52 @@
+namespace bloodforge
+
+test "static Color adapters agree on normalized polygon and slot semantics" {
+    provide { std.sys.Host, BeautyCpu } {
+        for path in ["tests/fixtures/static-color-45.blend", "tests/fixtures/static-color-45-zstd.blend",
+                     "tests/fixtures/static-color-52.blend"] {
+            let data = blend_read(path)?
+            let ctx = blend_context(data, true)?
+            let (_, scene, links) = blend_preview_scene(data, ctx)?
+            let render = blend_embedded(ctx.dna, scene, "r", "RenderData")?
+            let handle = BeautyCpu.create()
+            assert handle != 0
+            defer { BeautyCpu.destroy(handle) }
+            let decoder = BlendBeauty { handle, material_output: blend_color_output(data, ctx.dna, render),
+                                        material_textures: !(ctx.blocks.version is .V45) }
+            let matrices: Map<u64, BlendWorld> = Map.new()
+            let found = false
+            for link in links {
+                let object = blend_id(data, ctx, link.address, BLEND_OB, "object")?
+                let row = blend_record(ctx.dna, object, "Object")?
+                if blend_id_name(data, ctx.dna, row, "OB")? != "Tri-color plate" { continue }
+                let mesh = blend_id(data, ctx, blend_pointer(data, ctx.dna, row, "data")?, BLEND_ME, "mesh")?
+                let .Matrix(world) = blend_world_matrix(data, ctx, object, mut matrices)? else { assert false; break }
+                let .Some(color) = blend_color_mesh(data, ctx, object, mesh, world, mut decoder)? else { assert false; break }
+                found = true
+                // Reopened Blender values in tests/fixtures/static-color-oracle.json.
+                let expected: [[f64; 3]; 3] = [[0.64,0.021,0.05],[0.025,0.52,0.08],[0.75,0.38,0.018]]
+                let matrix: [[f64; 4]; 3] = [[0.994558,-0.126142,-0.264627,0.265113],
+                                             [0.1096,0.874628,-0.153587,-0.014062],
+                                             [0.279474,0.1059,0.953268,0.950827]]
+                for r in 0..3 {
+                    for c in 0..4 { assert std.f64.abs(color.world.rows[r][c] - matrix[r][c]) < 2e-6 }
+                }
+                assert color.slots.len() == 3
+                assert color.topology.nf == 3 && color.topology.nv == 8 && color.topology.nc == 12
+                let p = mesh_point(data, color.topology.positions, 0)
+                assert std.f64.abs(p[0] + 1.55) < 1e-6 && std.f64.abs(p[1] + 0.8) < 1e-6
+                let corners: [i32; 12] = [0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6]
+                for i in 0..12 {
+                    assert std.bytes.load_i32_le(data, mesh_array_at(color.topology.corners, i, 4)) == corners[i]
+                }
+                for i in 0..3 {
+                    assert mesh_face_end(data, color.topology, i, 4*i)? == 4*(i+1)
+                    assert mesh_slot_index(data, color.face_slots, i) == i.to_i64()
+                    for c in 0..3 { assert std.f64.abs(color.slots[i].base_linear[c] - expected[i][c]) < 1e-6 }
+                }
+                break
+            }
+            assert found
+        }
+    }
+}

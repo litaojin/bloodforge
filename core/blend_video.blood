@@ -347,8 +347,8 @@ priv fn blend_prepare_video_mesh(source: BlendVideoInput, item: BlendVideoMesh, 
             color_slots.push(mat)
         }
     }
-    let uv_array: Option<BlendArray> = if wants_uv { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? } else { .None }
-    let slot_indices: Option<BlendArray> = if (masks_for_mesh.contains(true) && masks_for_mesh.len() > 1) ||
+    let uv_array: Option<MeshArray> = if wants_uv { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? } else { .None }
+    let slot_indices: Option<MeshArray> = if (masks_for_mesh.contains(true) && masks_for_mesh.len() > 1) ||
                                             color_slots.len() > 1 || data_slots.len() > 1 {
         blend_attribute(data, ctx, mesh, a.attrs, a.attr_count, "material_index", 2, 3, a.nf, 4)?
     } else { .None }
@@ -358,11 +358,11 @@ priv fn blend_prepare_video_mesh(source: BlendVideoInput, item: BlendVideoMesh, 
     let uv_count = if uv_array.is_some() { a.nc } else { 0 }
     blend_video_charge_cache(mut bytes_left, a.nv, max_triangles, uv_count)?
     let positions = Vec.with_capacity<[f64; 4]>(a.nv)
-    for i in 0..a.nv { positions.push(blend_mesh_point(data, a.positions, i)) }
+    for i in 0..a.nv { positions.push(mesh_point(data, a.positions, i)) }
     let uv = Vec.with_capacity<[f64; 2]>(uv_count)
     if uv_array is .Some(array) {
         for i in 0..a.nc {
-            let at = blend_array_at(array, i, 8)
+            let at = mesh_array_at(array, i, 8)
             uv.push([blend_f32(data, at), blend_f32(data, at+4)])
         }
     }
@@ -370,16 +370,17 @@ priv fn blend_prepare_video_mesh(source: BlendVideoInput, item: BlendVideoMesh, 
     let refs: Vec<u64> = []
     let tess: Vec<[u64; 3]> = []
     let first: u64 = 0
+    let topology = blend_mesh_topology(a)
     for i in 0..a.nf {
         let start = first
-        first = blend_face_end(data, a, i, first)?
-        let slot = if slot_indices is .Some(array) { std.bytes.load_i32_le(data, blend_array_at(array, i, 4)).to_i64() } else { 0 }
+        first = mesh_face_end(data, topology, i, first)?
+        let slot = mesh_slot_index(data, slot_indices, i)
         if slot >= 0 && slot.to_u64() < masks_for_mesh.len() && masks_for_mesh[slot.to_u64()] { continue }
         if slot >= 0 && slot.to_u64() < data_slots.len() &&
            blend_data_omit(data, ctx, data_slots[slot.to_u64()], source.material_output, mut masks)? { continue }
         let mat = if slot >= 0 && slot.to_u64() < color_slots.len() { color_slots[slot.to_u64()] } else { fallback }
         if mat.omit { continue }
-        if !blend_face_triangles(data, a, positions, start, first, mut refs, mut tess, mut tessellation_left)? { continue }
+        if !mesh_face_triangles(data, topology, positions, start, first, mut refs, mut tess, mut tessellation_left)? { continue }
         let rgb = if color { BeautyCpu.base_rgb(beauty.handle, mat.plain, 0.0, 0.0) } else { 0 }
         for tri in tess {
             let vertices: [u32; 3] = [0; 3]

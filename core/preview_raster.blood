@@ -3,6 +3,7 @@ namespace bloodforge
 // Rendering workers may sample prepared textures, but cannot create or mutate them.
 shareable extern service PreviewTextureRead {
     fn sample_rgb(handle: u64, material: u32, u: f64, v: f64) -> u32 = "bf_preview_base_rgb";
+    fn linear_rgb(base: [f64]) -> u32 = "bf_preview_linear_rgb";
 }
 
 @derive(Copy)

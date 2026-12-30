@@ -34,7 +34,7 @@ bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
 - **Camera motion** in otherwise static scenes can use direct whole-frame `location` and XYZ Euler rotation keys with Constant, Linear, or Bézier interpolation. Bézier uses the saved handles; the earlier key sets the interpolation for each segment. Fractional keys, drivers, NLA, and animated optics are unsupported.
 - **Video range** defaults to the whole saved timeline at the saved integer FPS. `--time SECONDS` and `--end SECONDS` are relative to the starting frame. Start must align to a frame, the end is exclusive, and both dimensions must be even. MP4 output is silent.
 
-Native `stage inspect` reads little-endian 64-bit Blender 4.5 LTS and 5.2 files, raw or Zstandard-compressed, with no GLB conversion or `look.json`. Rendering `.blend` files still requires 5.2. BloodForge does not evaluate Blender modifiers, arbitrary shader graphs, or general animation.
+Native `stage inspect` and `stage snapshot --clay` / `--color` read little-endian 64-bit Blender 4.5 LTS and 5.2 files, raw or Zstandard-compressed, with no GLB conversion or `look.json`. Color on 4.5 uses saved colors without texture evaluation; Color packed textures and other `.blend` render modes require 5.2. BloodForge does not evaluate Blender modifiers, arbitrary shader graphs, or general animation.
 
 ## BloodForge projects and GLB
 
