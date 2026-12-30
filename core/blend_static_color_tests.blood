@@ -11,8 +11,7 @@ test "static Color adapters agree on normalized polygon and slot semantics" {
             let handle = BeautyCpu.create()
             assert handle != 0
             defer { BeautyCpu.destroy(handle) }
-            let decoder = BlendBeauty { handle, material_output: blend_color_output(data, ctx.dna, render),
-                                        material_textures: !(ctx.blocks.version is .V45) }
+            let decoder = BlendBeauty { handle, material_output: blend_color_output(data, ctx.dna, render) }
             let matrices: Map<u64, BlendWorld> = Map.new()
             let found = false
             for link in links {

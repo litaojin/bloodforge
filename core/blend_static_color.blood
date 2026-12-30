@@ -9,7 +9,9 @@ priv fn blend_color_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh
     // Preserve the existing default-registration and material work limits.
     let _ = beauty_material(data, ctx, 0, mut decoder)?
     let slots: Vec<StaticColorMaterial> = []
+    let legacy = ctx.blocks.version is .V45
     let wants_uv = false
+    let uv: Option<MeshArray> = .None
     for addr in blend_slot_addresses(data, ctx, object, mesh)? {
         let surfaces = decoder.fallback_shaders
         let colors = decoder.fallback_colors
@@ -32,11 +34,19 @@ priv fn blend_color_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh
         let base_linear = [std.num.clamp(mat.base_linear[0], 0.0, 1.0),
                            std.num.clamp(mat.base_linear[1], 0.0, 1.0),
                            std.num.clamp(mat.base_linear[2], 0.0, 1.0)]
+        if legacy && mat.textured != 0 {
+            if !wants_uv { uv = blend45_render_uv(data, ctx, mesh, a.row, a.nc)? }
+            if uv.is_none() && decoder.legacy_uv_warnings.insert(addr) {
+                let b = blend_id(data, ctx, addr, BLEND_MA, "material")?
+                let name = blend_id_name(data, ctx.dna, blend_record(ctx.dna, b, "Material")?, "MA")?
+                std.sys.Stdio.eprintln("bloodforge stage: $name: unsupported Base Color UV layer; using socket default")
+            }
+        }
         wants_uv = wants_uv || mat.textured != 0
         slots.push(StaticColorMaterial { base_linear, omit: mat.omit, texture: mat.textured,
                                         image: decoder.material_images.lookup(mat.textured) ?? 0 })
     }
-    let uv: Option<MeshArray> = if wants_uv { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? } else { .None }
+    if !legacy && wants_uv { uv = blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? }
     let face_slots: Option<MeshArray> = if slots.len() > 1 { blend_face_slots(data, ctx, mesh, a)? } else { .None }
     .Some(StaticColorMesh { world: world.clone(), topology: blend_mesh_topology(a), slots: move slots, face_slots, uv })
 }

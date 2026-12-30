@@ -20,7 +20,7 @@ Set up BloodForge from https://github.com/litaojin/bloodforge and load its produ
 ## Features
 
 - Build parametric meshes with `.bf` scripts and assemble scenes, lights, cameras, and motion tracks with `.bfs.json` projects.
-- Inspect and render saved-camera base-mesh Clay and unlit Color stills directly from Blender 4.5 LTS and 5.2 `.blend` files, raw or Zstandard-compressed. Stage reads the scene in place, without GLB conversion or a look sidecar. Packed textures in Color and all other `.blend` render modes still require 5.2.
+- Inspect and render saved-camera base-mesh Clay and unlit Color stills directly from Blender 4.5 LTS and 5.2 `.blend` files, raw or Zstandard-compressed. Color supports simple packed sRGB PNG/JPEG base-color textures using the saved render UV map. Stage reads the scene in place, without GLB conversion or a look sidecar. Other `.blend` render modes still require 5.2.
 - Export `.bfs.json` projects to GLB and inspect a defined GLB subset.
 - Render clay previews from `.bfs.json` projects, clay or unlit color previews from supported `.blend` files, and path-traced Blender stills with the built-in CPU renderer. See the [Autumn example](examples/autumn/README.md) for direct `.blend` usage with a private scene.
 

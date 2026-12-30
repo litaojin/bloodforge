@@ -48,7 +48,10 @@ priv fn beauty_packed_image(data: [u8], ctx: BlendContext, addr: u64, handle: u6
     let row = blend_record(ctx.dna, b, "Image")?
     if blend_integer(data, ctx.dna, row, "source")? != 1 { return 0 }
     let cs = blend_embedded(ctx.dna, row, "colorspace_settings", "ColorManagedColorspaceSettings")?
-    if !blend_chars(data, ctx.dna, cs, "name", "sRGB")? && !blend_chars(data, ctx.dna, cs, "name", "")? { return 0 }
+    if !blend_chars(data, ctx.dna, cs, "name", "sRGB")? {
+        // Preserve the historical empty-colorspace behavior on 5.2 only.
+        if ctx.blocks.version is .V45 || !blend_chars(data, ctx.dna, cs, "name", "")? { return 0 }
+    }
     let list = blend_list(data, ctx.dna, row, "packedfiles")?
     let packed = blend_pointer(data, ctx.dna, row, "packedfile")?
     if list.first != 0 {
@@ -71,6 +74,21 @@ priv fn beauty_packed_image(data: [u8], ctx: BlendContext, addr: u64, handle: u6
     tex
 }
 
+priv fn blend45_identity_mapping(data: [u8], dna: BlendDna, map: BlendRecord) -> bool fails { StageError } {
+    // The unit-matrix flag is not set on freshly authored default nodes.
+    // Read the authored axis mapping and transform; reject either clip flag.
+    if (blend_integer(data, dna, map, "flag")? & 3) != 0 || blend_integer(data, dna, map, "type")? != 0 ||
+       blend_integer(data, dna, map, "projx")? != 1 || blend_integer(data, dna, map, "projy")? != 2 ||
+       blend_integer(data, dna, map, "projz")? != 3 { return false }
+    let loc = blend_float_array(data, dna, map, "loc", 3)?
+    let rot = blend_float_array(data, dna, map, "rot", 3)?
+    let scale = blend_float_array(data, dna, map, "size", 3)?
+    for i in 0..3 {
+        if loc[i] != 0.0 || rot[i] != 0.0 || scale[i] != 1.0 { return false }
+    }
+    true
+}
+
 priv fn beauty_texture(data: [u8], ctx: BlendContext, graph: BlendGraph, principled: BlendBlock, mut scene: BlendBeauty)
     -> u32 needs { BeautyCpu } fails { StageError } {
     let .Some(edge) = blend_graph_edge(data, ctx, graph, principled.address, "Base Color")? else { return 0 }
@@ -81,12 +99,21 @@ priv fn beauty_texture(data: [u8], ctx: BlendContext, graph: BlendGraph, princip
     let storage = blend_record(ctx.dna, b, "NodeTexImage")?
     if blend_integer(data, ctx.dna, storage, "projection")? != 0 || blend_integer(data, ctx.dna, storage, "interpolation")? != 0 ||
        blend_integer(data, ctx.dna, storage, "extension")? != 0 { scene.failed_textures += 1; return 0 }
+    if ctx.blocks.version is .V45 {
+        let base = blend_embedded(ctx.dna, storage, "base", "NodeTexBase")?
+        let mapping = blend_embedded(ctx.dna, base, "tex_mapping", "TexMapping")?
+        if !blend45_identity_mapping(data, ctx.dna, mapping)? { scene.failed_textures += 1; return 0 }
+    }
     if blend_graph_edge(data, ctx, graph, node.address, "Vector")? is .Some(vector_edge) {
         let .Some(vec) = blend_owned(ctx, graph.material, blend_pointer(data, ctx.dna, vector_edge, "fromnode")?) else {
             scene.failed_textures += 1
             return 0
         }
         if !beauty_node(data, ctx, vec, "ShaderNodeTexCoord")? || !beauty_output_socket(data, ctx, graph, vector_edge, "UV")? {
+            scene.failed_textures += 1
+            return 0
+        }
+        if ctx.blocks.version is .V45 && (blend_integer(data, ctx.dna, blend_record(ctx.dna, vec, "bNode")?, "custom1")? & 1) != 0 {
             scene.failed_textures += 1
             return 0
         }
