@@ -6,12 +6,24 @@ Copy into a new session / 可直接复制到新会话：
 
 > 在 `~/workspace/blood-modeler` 打开 `PLAN.md`，查看 Git 工作区、当前提交和对应 GitHub Issue。从下面第一个依赖已满足、尚未完成的任务开始；默认只做一个可验收的小步，不跳到后续阶段。按本文件的验收项实际运行测试或基准，记录结果和下一步。保留现有改动，不自行发布、推送或提交私有验收素材。
 
-- Before editing: read `git status --short --branch`, `git log -8 --oneline`, the linked issue, and [CONTRIBUTING.md](CONTRIBUTING.md). Use a topic branch for implementation and preserve unrelated work. Start with M1a unless newer evidence shows it is done or blocked. Milestone labels do not imply release tags or deadlines.
-- 开工前查看 `git status --short --branch`、`git log -8 --oneline`、关联 Issue 和 [贡献指南](CONTRIBUTING.md)。实现走任务分支，保留无关改动。默认从 M1a 开始；若已有更新的验收证据或明确阻塞，则按依赖继续。阶段编号不是版本号，也不代表发布日期。
+- Before editing: read `git status --short --branch`, `git log -8 --oneline`, the linked issue, and [CONTRIBUTING.md](CONTRIBUTING.md). Use a topic branch for implementation and preserve unrelated work. Follow the current feature priority below; keep older roadmap entries as separate acceptance or performance gates. Milestone labels do not imply release tags or deadlines.
+- 开工前查看 `git status --short --branch`、`git log -8 --oneline`、关联 Issue 和 [贡献指南](CONTRIBUTING.md)。实现走任务分支，保留无关改动。按下方当前功能优先级开工；旧路线中的兼容性和性能验收分别记录。阶段编号不是版本号，也不代表发布日期。
 - For code changes, use the active Blood toolchain (`blood --version`; `blood check` and `blood lint` in `core/`) and run `make test` from the root with FFmpeg (`libx264`) and `ffprobe` on `PATH`. Keep `.blend` reads native and read-only; no Python, Blender/`bpy`, intermediate GLB, or look sidecar at runtime. FFmpeg remains external for MP4. Python test tools are not runtime code.
 - 改代码时使用当前 Blood 工具链（先记 `blood --version`，在 `core/` 跑 `blood check` 和 `blood lint`）；在根目录用带 `libx264` 的 FFmpeg 和 `ffprobe` 跑 `make test`。保持 `.blend` 原生只读，运行时不依赖 Python、Blender/`bpy`、中间 GLB 或外观配置文件；MP4 仍用外部 FFmpeg。Python 测试工具不属于运行时。
 - At handoff, update the task status here with the tested commit, commands, results, remaining blocker and next action. For performance, also record the machine, backend, workload and output checks. Do not mark an unrun gate passed; never commit or publish the private Autumn scene or derived media. If it is unavailable, exercise public fixtures and mark the Autumn gate blocked, not passed.
 - 交接时在本文件对应任务下写明实测提交、命令、结果、阻塞和下一步；性能实验另记机器、后端、负载和产物验证。没跑的门槛不勾选；不提交或发布秋林原件及衍生媒体。拿不到私有场景时先跑公开样例，秋林验收标记为阻塞，不能拿小样例代替。
+
+## Issue → PR → release / 工作流程
+
+- **Issue** 定义范围、验收和非目标。大目标保留为父 Issue；每次拆一个可独立验证的小任务，开工前核对现有 Issue、PR 与 `main`，避免重复。已经直接合入 `main` 的功能不补建 PR；用提交链接、验收证据和发布状态回填 Issue。范围全部完成才关闭；环境或输入阻塞要注明，不用替代样例冒充原件验收。
+- **PR** 从当前 `main` 创建任务分支，在独立工作区实现；一个 PR 只做一个可审查的小步。描述写清范围、非目标、复现命令、实际测试结果和对照证据；用 `Closes #子任务编号` 关闭已完整交付的子任务，用 `Refs #父任务编号` 关联父任务。提交或推送仅限已获授权的范围；合并前等待独立审查、用户验收及 `Linux / native BloodForge` 通过，不直接推送 `main`。单人维护不设额外人工审批人数门槛。先在真实 PR 上验证 CI，再配置 `main` 要求 PR 与 Linux CI；写入本计划不等于已开启保护。
+- **Release** 是单独的交付。合入 `main` 不等于已发布；版本、产物和校验和按发布验收另行记录。私有秋林原件及衍生媒体不得进入公开 Issue、PR 或 Release。
+- **GitHub API 认证（本机）**：Git 克隆和推送继续走 SSH。处理 `litaojin/bloodforge` 的 Issue、PR 和合并时，用交互式 Bash 从 `~/.bashrc` 加载 `GHP_TOKEN`（它不是默认导出的环境变量），只传给本次 API 进程，例如 `bash -ic 'GHP_TOKEN="$GHP_TOKEN" python3 /path/to/github_api_task.py'`。脚本从环境读取该变量；写入前检查 `GET /user` 为 `litaojin`，并核对仓库及所需权限，写入后回读目标。不要打印、复制或提交 token，不要把它放进 URL、命令参数、日志或聊天，也不要为本仓库尝试其他账户的 token。
+
+## Current feature priority / 当前功能优先级
+
+- **Phase 1 — 原生 `.blend` 静态模型重现**（父任务 [#3](https://github.com/litaojin/bloodforge/issues/3)）。先用固定机位白模验证物体是否齐全、位置、比例、轮廓及遮挡；再以彩色参考核对材质分区和基础纹理。动画、运镜、通用节点和 Cycles 等价不属于本阶段。秋林以原件静帧为后续真实场景验收，不要求运动轨迹；历史 M1 视频性能记录不能代替静帧验收。
+- [ ] **首个小步：原生静态 3D `POLY` 圆截面曲线。** 公开小样例同时覆盖封盖开口与闭环；固定机位白模对照 Blender 预先生成的参考，验证轮廓、端盖、闭环接缝与遮挡，生成几何计入现有预算。非支持参数要明确诊断，不静默漏物。运行阶段不依赖 Blender，不顺带做 `BEVEL`、`WEIGHTED_NORMAL`、视频或终稿支持。曲线通过后，再分别按几何轮廓和着色法线评估 `BEVEL` 与 `WEIGHTED_NORMAL`。
 
 ## M1 — Native layout and lit color previs / 原生布局与带光照的彩色预演
 
