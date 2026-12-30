@@ -1,0 +1,62 @@
+{
+  "active_camera": "Survey Camera",
+  "counts": {
+    "cameras": 1,
+    "lights": 1,
+    "mesh_data": 2,
+    "mesh_objects": 3,
+    "objects": 6
+  },
+  "frame": {
+    "current": 19,
+    "end": 57,
+    "fps": 24.0,
+    "start": 3
+  },
+  "objects": {
+    "Left Panel": {
+      "data": "Tri panel",
+      "hide_render": false,
+      "type": "mesh"
+    },
+    "Mount": {
+      "data": null,
+      "hide_render": false,
+      "type": "empty"
+    },
+    "Right Panel": {
+      "data": "Quad panel",
+      "hide_render": false,
+      "type": "mesh"
+    },
+    "Spare Panel": {
+      "data": "Tri panel",
+      "hide_render": true,
+      "type": "mesh"
+    },
+    "Survey Camera": {
+      "data": "Survey Optics",
+      "hide_render": false,
+      "type": "camera"
+    },
+    "Survey Key": {
+      "data": "Survey Light",
+      "hide_render": false,
+      "type": "light"
+    }
+  },
+  "render": {
+    "height": 300,
+    "resolution_percent": 50,
+    "resolution_x": 800,
+    "resolution_y": 600,
+    "width": 400
+  },
+  "saved_version": [
+    4,
+    5,
+    90
+  ],
+  "scene": "Observatory",
+  "view_layer": "Survey"
+}

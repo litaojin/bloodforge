@@ -29,7 +29,7 @@ Coordinates are right-handed, Z up, metres. The shared time base is seconds plus
 
 ## Direct Blender file input
 
-Use the installed `bloodforge` or substitute `bin/bloodforge` after `make`. The native SDNA reader opens 64-bit little-endian Blender 5.2 files, raw or Zstandard-compressed, read-only. No GLB conversion is required. Older Blender files and gzip are unsupported.
+Use the installed `bloodforge` or substitute `bin/bloodforge` after `make`. `stage inspect` opens 64-bit little-endian Blender 4.5 LTS (`BLENDER-v405`) and Blender 5.2 files, raw or Zstandard-compressed, read-only. Rendering still requires 5.2. No GLB conversion is required. Other Blender file versions, 32-bit or big-endian files, and gzip are unsupported.
 
 ```sh
 bloodforge stage inspect /path/to/scene.blend
@@ -40,7 +40,7 @@ bloodforge stage video /path/to/animated.blend --color --width 640 -o preview.mp
 bloodforge stage video /path/to/animated.blend --lit-color --backend egl --width 640 -o lit.mp4
 ```
 
-- **Inspect** returns JSON with `scope: "saved_scene_inventory"`: saved active scene, camera, resolution, frame range, and object inventory. It does not decode geometry or evaluate animation.
+- **Inspect** returns JSON with `scope: "saved_scene_inventory"`: saved active scene and view layer, camera, resolution, current frame and frame range, and object and mesh data inventory. It does not decode geometry, evaluate animation, or open external libraries.
 - **Snapshot** renders the saved frame. Select `--clay` for base meshes and supported static round POLY curves, or `--color` for base meshes with opaque unlit base colors and supported packed sRGB PNG/JPEG textures. Color prefers the saved Eevee or Cycles material output over `All`; for other engines it checks `All` only.
 - **Beauty** path-traces a saved `.blend` frame in-process on the CPU. It supports basic Principled materials, packed base-color textures, and saved point, sun, and area lights. It reports approximations, not Cycles parity. `--spp`, `--depth`, `--threads`, and `--exposure` control still rendering. There is no `--look` or `--denoise`; for a path-traced sequence, use `stage finals` below, not `stage video`.
 - **Stills** use the saved active perspective camera and dimensions by default. `--camera NAME` selects a different saved perspective camera. If only `--width` or `--height` is set, the other dimension follows the saved aspect ratio. They do not evaluate modifiers, arbitrary shaders, constraints, or general animation.
