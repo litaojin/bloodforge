@@ -24,6 +24,28 @@ priv const MOD_WEIGHTED_NORMAL: i64 = 54
 priv const MOD_RENDER: i64 = 2
 priv const BEVEL_WORK_LIMIT: u64 = 300000000
 
+// Keep saved labels on one terminal line on the CI-pinned Blood 0.0.25.
+priv fn blend_bevel_label(name: str) -> str {
+    let label = ""
+    for ch in std.text.chars(name) {
+        let cp: u32 = ch
+        if cp == 0 { label.push("\\0") }
+        else if cp == 9 { label.push("\\t") }
+        else if cp == 10 { label.push("\\n") }
+        else if cp == 13 { label.push("\\r") }
+        else if cp < 32 || cp == 127 {
+            label.push("\\x")
+            std.text.push_hex_u64(mut label, cp.to_u64(), 2)
+        } else if (cp >= 128 && cp <= 159) || cp == 0x061C || cp == 0x200E || cp == 0x200F ||
+                  (cp >= 0x2028 && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069) {
+            label.push("\\u{")
+            std.text.push_hex_u64(mut label, cp.to_u64(), 4)
+            label.push("}")
+        } else { std.text.push_char(mut label, ch) }
+    }
+    label
+}
+
 priv fn blend_bevel_options(data: [u8], ctx: BlendContext, row: BlendRecord)
     -> Option<BlendBevel> fails { StageError } {
     let d = ctx.dna
@@ -57,7 +79,7 @@ priv fn blend_static_bevel(data: [u8], ctx: BlendContext, object: BlendBlock, me
     let keys = if ctx.blocks.version is .V45 { blend_pointer(data, d, row, "key")? != 0 }
                else { (blend_pointer(data, d, row, "key") ?? 0) != 0 }
     if addr == 0 && !keys { return .None }
-    let name = std.text.escape_term_hazards(blend_id_name(data, d, ob, "OB")?)
+    let name = blend_bevel_label(blend_id_name(data, d, ob, "OB")?)
     let settings: Option<BlendBevel> = .None
     let reason = if keys { "shape keys" } else { "" }
     let weighted = false
@@ -81,7 +103,7 @@ priv fn blend_static_bevel(data: [u8], ctx: BlendContext, object: BlendBlock, me
         } else if t == MOD_WEIGHTED_NORMAL && seen && kind == "WeightedNormalModifierData" {
             weighted = true
         } else if reason.is_empty() {
-            let modifier_name = std.text.escape_term_hazards(blend_name(data, d, base, "")?)
+            let modifier_name = blend_bevel_label(blend_name(data, d, base, "")?)
             reason = "unsupported modifier stack ($modifier_name)"
         }
     }

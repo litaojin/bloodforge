@@ -47,6 +47,17 @@ class StaticBevelTests(unittest.TestCase):
         _, log = self.run_mutation(raw)
         self.assertIn(r'bloodforge stage: Unsupported\x1bStack: unsupported modifier stack '
                       r'(Upstream\nSolidify) not evaluated; using base mesh', log.splitlines())
+        unicode_label = 'Upstream\u2028Solidié'.encode() + b'\0'
+        original = b'Upstream\nSolidify\0'
+        # Keep the NUL within the fixed-width DNA field without shifting offsets.
+        self.assertLessEqual(len(unicode_label), 64)
+        at = raw.index(original)
+        end = at + len(unicode_label)
+        self.assertFalse(any(raw[at+len(original):end]))
+        raw = raw[:at] + unicode_label + raw[end:]
+        _, log = self.run_mutation(raw)
+        self.assertIn(r'bloodforge stage: Unsupported\x1bStack: unsupported modifier stack '
+                      r'(Upstream\u{2028}Solidié) not evaluated; using base mesh', log.splitlines())
 
     def test_disconnected_vertex_fans_fall_back_to_the_complete_base_mesh(self):
         base, _ = self.run_mutation(saved_scene(detached_fan=True))
