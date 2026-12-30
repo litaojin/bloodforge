@@ -1,0 +1,10 @@
+namespace bloodforge
+
+test "partial POLY path clips end rings rather than scaling all control points" {
+    let points: Vec<[f32; 3]> = [[0.0,0.0,0.0],[0.0,1.0,0.0],[2.0,0.0,0.0],[2.0,1.0,0.0],[6.0,0.0,0.0],[6.0,1.0,0.0]]
+    let result = blend_trim_points45(points, 2, 0.25, 0.75)
+    assert result[0][0] == 1.0 && result[1][1] == 1.0
+    assert result[2][0] == 2.0 && result[4][0] == 4.0
+    let empty = blend_trim_points45(points, 2, 0.25, 0.25)
+    assert empty[0] == empty[4] && empty[1] == empty[5]
+}

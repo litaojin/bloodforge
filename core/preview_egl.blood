@@ -5,12 +5,14 @@ priv struct BlendEglTrack {
     poses: Vec<StageMatrix>
 }
 
-priv fn blend_egl_stage(mut state: BlendVideoRender, frames: u64) needs { BeautyCpu } fails { StageError } {
+priv struct BlendEglTint { index: u32, rgb: Vec<u32> }
+
+priv fn blend_egl_stage(mut state: BlendVideoRender, frames: u64) needs { BeautyCpu, PreviewTextureRead } fails { StageError } {
     let total: u64 = 0
     let instanced = false
     for mesh in state.prepared {
         total += mesh.triangles.len()
-        if !mesh.poses.is_empty() { instanced = true }
+        if !mesh.poses.is_empty() || mesh.shape.is_some() || !mesh.tint.is_empty() { instanced = true }
     }
     if total > state.triangles_left/frames { fail blend_video_error("EGL video triangle work limit exceeded") }
     // The EGL shader and depth pass select the model path for the entire scene.
@@ -29,6 +31,12 @@ priv fn blend_egl_stage(mut state: BlendVideoRender, frames: u64) needs { Beauty
             for p in mesh.positions { world.push(preview_vertex(mesh.matrix, [p[0], p[1], p[2]])?) }
         }
         let points = if instanced { mesh.positions.view_of() } else { world.view_of() }
+        if !mesh.tint.is_empty() {
+            let rgb: Vec<u32> = []
+            for color in mesh.tint { rgb.push(PreviewTextureRead.linear_rgb(color)) }
+            if BeautyCpu.egl_tint(state.egl, index.to_u32(), rgb[0]) == 0 { fail blend_video_error("EGL tint staging failed") }
+            state.tints.push(BlendEglTint { index: index.to_u32(), rgb: move rgb })
+        }
         for tri in mesh.triangles {
             let a = points[tri.vertices[0].to_u64()]
             let b = points[tri.vertices[1].to_u64()]
@@ -38,12 +46,36 @@ priv fn blend_egl_stage(mut state: BlendVideoRender, frames: u64) needs { Beauty
             let vertices: [f64; 15] = [a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2],
                                        uv[0][0], uv[0][1], uv[1][0], uv[1][1], uv[2][0], uv[2][1]]
             // Project models tint textures. Blender image bindings replace Base Color.
-            let rgb = if instanced && tri.textured != 0 { 0xffffff } else { tri.rgb }
+            let rgb = if !mesh.tint.is_empty() || (instanced && tri.textured != 0) { 0xffffff } else { tri.rgb }
             if BeautyCpu.egl_triangle(state.egl, state.handle, vertices, rgb, tri.textured) == 0 {
                 fail blend_video_error("unable to stage EGL geometry or texture within preview limits")
             }
         }
+        if !mesh.triangles.is_empty() && mesh.shape is .Some(shape) {
+            if mesh.triangles.len() > 1000000 { fail blend_video_error("morph corner budget exceeded") }
+            let corners = Vec.with_capacity<u32>(mesh.triangles.len()*3)
+            for tri in mesh.triangles { for corner in tri.vertices { corners.push(corner) } }
+            let run = BlendMorphRun { index: index.to_u32(), shape: shape.clone(), corners: move corners }
+            blend_morph_submit(state.egl, run, mesh.positions)?
+            state.morphs.push(move run)
+        }
     }
+}
+
+priv struct BlendMorphRun {
+    index: u32
+    shape: BlendShapes45
+    corners: Vec<u32>
+}
+
+priv fn blend_morph_submit(egl: u64, run: BlendMorphRun, points: Vec<[f64; 4]>) needs { BeautyCpu } fails { StageError } {
+    let xyz = Vec.with_capacity<f64>(run.corners.len()*3)
+    for corner in run.corners {
+        let i = corner.to_u64()
+        if i >= points.len() { fail blend_video_error("invalid morph vertex reference") }
+        for j in 0..3 { xyz.push(points[i][j]) }
+    }
+    if BeautyCpu.egl_morph(egl, run.index, xyz) == 0 { fail blend_video_error("EGL deformation buffer update failed") }
 }
 
 priv fn egl_preview_frame(egl: u64, optics: PreviewCamera, view: StageMatrix, width: u64, height: u64)

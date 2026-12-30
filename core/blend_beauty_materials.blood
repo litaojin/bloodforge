@@ -161,7 +161,7 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                     blend_float(data, ctx.dna, m, "b") ?? 0.8]
             rough = blend_float(data, ctx.dna, m, "roughness") ?? 0.5
             metal = blend_float(data, ctx.dna, m, "metallic") ?? 0.0
-            if blend_integer(data, ctx.dna, m, "use_nodes")? != 0 {
+            if !scene.workbench_diffuse && blend_integer(data, ctx.dna, m, "use_nodes")? != 0 {
                 let .Some(btree) = blend_owned(ctx, b, blend_pointer(data, ctx.dna, m, "nodetree")?) else {
                     scene.fallback_shaders += 1
                     return BeautyMaterial { plain: beauty_register(scene, base, emission, rough, metal, 0)?, base_linear: base }
@@ -176,6 +176,7 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                     if beauty_node(data, ctx, node, "ShaderNodeBsdfPrincipled")? {
                         scene.principled += 1
                         let ports = beauty_ports(data, ctx, graph, node)?
+                        let viewport = base
                         base = beauty_color(data, ctx, graph, ports, "Base Color", base)?
                         rough = beauty_scalar(data, ctx, graph, ports, "Roughness", rough)?
                         metal = beauty_scalar(data, ctx, graph, ports, "Metallic", metal)?
@@ -184,7 +185,14 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                         for i in 0..3 { emission[i] = tint[i]*power }
                         if blend_graph_edge(data, ctx, graph, node.address, "Base Color")?.is_some() {
                             tex = beauty_texture(data, ctx, graph, node, mut scene)?
-                            if tex == 0 { scene.fallback_colors += 1 }
+                            if tex == 0 {
+                                scene.fallback_colors += 1
+                                // A connected ramp replaces the socket default. Use the
+                                // authored display swatch rather than an unused gray.
+                                if scene.preview_emission && blend_graph_source(data, ctx, graph, node.address, "Base Color")? is .Some(source) {
+                                    if beauty_node(data, ctx, source, "ShaderNodeValToRGB")? { base = viewport }
+                                }
+                            }
                         }
                         let partial = volume || blend_graph_edge(data, ctx, graph, output, "Displacement")?.is_some() ||
                             beauty_scalar(data, ctx, graph, ports, "Alpha", 1.0)? < 1.0 ||
@@ -199,6 +207,13 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                             if blend_graph_edge(data, ctx, graph, node.address, key)?.is_some() { partial = true }
                         }
                         if partial { scene.partial_shaders += 1 }
+                    } else if scene.preview_emission && beauty_node(data, ctx, node, "ShaderNodeEmission")? &&
+                              blend_graph_edge(data, ctx, graph, node.address, "Color")?.is_none() &&
+                              blend_graph_edge(data, ctx, graph, node.address, "Strength")?.is_none() {
+                        let ports = beauty_ports(data, ctx, graph, node)?
+                        let tint = beauty_color(data, ctx, graph, ports, "Color", base)?
+                        let strength = beauty_scalar(data, ctx, graph, ports, "Strength", 1.0)?
+                        for i in 0..3 { base[i] = std.num.clamp(tint[i]*strength, 0.0, 1.0) }
                     } else { scene.fallback_shaders += 1 }
                 } else {
                     // A deliberately disconnected material output has no surface.

@@ -189,11 +189,11 @@ priv fn blend_draw_poly_spline(data: [u8], s: BlendPolySpline, profile: [[f64; 2
     else if s.capped { blend_draw_curve_cap(mut raster, camera, prev.projected, sides, true)? }
 }
 
-priv fn blend_curve_object_issue(data: [u8], dna: BlendDna, object: BlendRecord) -> str fails { StageError } {
+priv fn blend_curve_object_issue(data: [u8], dna: BlendDna, object: BlendRecord, sampled: bool = false) -> str fails { StageError } {
     if blend_list(data, dna, object, "modifiers")?.first != 0 { return "object modifiers" }
     if blend_list(data, dna, object, "constraints")?.first != 0 { return "object constraints" }
-    if blend_pointer(data, dna, object, "adt")? != 0 { return "object animation or drivers" }
-    if blend_pointer(data, dna, object, "parent")? != 0 || blend_pointer(data, dna, object, "track")? != 0 {
+    if !sampled && blend_pointer(data, dna, object, "adt")? != 0 { return "object animation or drivers" }
+    if (!sampled && blend_pointer(data, dna, object, "parent")? != 0) || blend_pointer(data, dna, object, "track")? != 0 {
         return "parented or tracked curve transforms"
     }
     // Both versions use the same OB_DUPLI bits (vertex, collection, face, particle).
@@ -204,7 +204,7 @@ priv fn blend_curve_object_issue(data: [u8], dna: BlendDna, object: BlendRecord)
     ""
 }
 
-priv fn blend_curve_profile_issue(data: [u8], dna: BlendDna, row: BlendRecord, flags: i64) -> str fails { StageError } {
+priv fn blend_curve_profile_issue(data: [u8], dna: BlendDna, row: BlendRecord, flags: i64, trim: bool = false) -> str fails { StageError } {
     if (flags & BLEND_CURVE_3D) == 0 { return "expected a 3D curve" }
     if (flags & BLEND_CURVE_PARTIAL_PROFILE) != 0 || blend_integer(data, dna, row, "bevel_mode")? != 0 ||
        blend_float(data, dna, row, "ext2")? <= 0.0 || blend_pointer(data, dna, row, "bevobj")? != 0 {
@@ -213,12 +213,12 @@ priv fn blend_curve_profile_issue(data: [u8], dna: BlendDna, row: BlendRecord, f
     // SDNA keeps the legacy on-disk names ext1, ext2 and width.
     if blend_float(data, dna, row, "ext1")? != 0.0 || blend_float(data, dna, row, "width")? != 1.0 ||
        blend_pointer(data, dna, row, "taperobj")? != 0 { return "extrusion, offset, or taper" }
-    if blend_float(data, dna, row, "bevfac1")? != 0.0 || blend_float(data, dna, row, "bevfac2")? != 1.0 {
+    if !trim && (blend_float(data, dna, row, "bevfac1")? != 0.0 || blend_float(data, dna, row, "bevfac2")? != 1.0) {
         return "trimmed bevel factors"
     }
     if blend_integer(data, dna, row, "twist_mode")? != BLEND_CURVE_MINIMUM_TWIST ||
        blend_float(data, dna, row, "twist_smooth")? != 0.0 { return "expected unsmoothed minimum twist" }
-    if blend_pointer(data, dna, row, "adt")? != 0 || blend_pointer(data, dna, row, "key")? != 0 {
+    if (!trim && blend_pointer(data, dna, row, "adt")? != 0) || blend_pointer(data, dna, row, "key")? != 0 {
         return "curve animation, drivers, or shape keys"
     }
     ""
@@ -237,7 +237,7 @@ priv fn blend_curve_triangles(s: BlendPolySpline, sides: u64) -> u64 {
 }
 
 priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row: BlendRecord, sides: u64, flags: i64,
-                           mut splines: Vec<BlendPolySpline>, mut work_left: u64, mut geometry_left: u64) -> str fails { StageError } {
+                           mut splines: Vec<BlendPolySpline>, mut work_left: u64, mut geometry_left: u64, video: bool = false) -> str fails { StageError } {
     let list = blend_list(data, ctx.dna, row, "nurb")?
     let seen: Set<u64> = Set.new()
     let addr = list.first
@@ -255,9 +255,8 @@ priv fn blend_prepare_poly(data: [u8], ctx: BlendContext, curve: BlendBlock, row
         let u = blend_integer(data, ctx.dna, nu, "flagu")?
         let cyclic = (u & 1) != 0
         let capped = !cyclic && (flags & BLEND_CURVE_FILL_CAPS) != 0
-        // Share the on-disk Curve/Nurb/BPoint schema and normalized sweep,
-        // without widening the supported profile on either input version.
-        if ctx.blocks.version is .V45 {
+        // Keep the legacy still profile separate from the video ring cache.
+        if ctx.blocks.version is .V45 && !video {
             if cyclic || capped { return "expected open, uncapped POLY splines in Blender 4.5" }
         } else if ctx.blocks.version is .V52 && !cyclic && !capped { return "open splines must have end caps" }
         let n = blend_integer(data, ctx.dna, nu, "pntsu")?

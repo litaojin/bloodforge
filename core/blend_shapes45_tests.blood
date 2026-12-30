@@ -1,0 +1,159 @@
+namespace bloodforge
+
+test "relative shape keys use a common basis and signed weights in mesh order" {
+    let shape = BlendShapes45 { frames: 2, blocks: [
+        BlendShapeBlock45 { points: [[1.0,2.0,3.0], [0.0,0.0,0.0]], weights: [] },
+        BlendShapeBlock45 { points: [[3.0,4.0,5.0], [2.0,0.0,0.0]], weights: [0.5] },
+        BlendShapeBlock45 { points: [[2.0,2.0,1.0], [0.0,3.0,0.0]], weights: [0.0,-1.0] },
+    ] }
+    assert !blend_shape_static45(shape)
+    let a = blend_shape_points45(shape, 0)?
+    let b = blend_shape_points45(shape, 1)?
+    assert a.len() == 2 && a[0][0] == 2.0 && a[0][2] == 4.0
+    assert b[0][0] == 1.0 && b[0][1] == 3.0 && b[0][2] == 6.0
+    assert b[1][0] == 1.0 && b[1][1] == -3.0 && b[1][3] == 0.0
+    assert (try blend_shape_points45(shape, 2)).is_err()
+}
+test "shape weights sample absolute frames and collapse constant trims" {
+    let curve = BlendCameraCurve { channel: 1, keys: [
+        BlendCameraKey { frame: 20.0, value: -1.0, left: [19.0,-1.0], right: [21.0,-1.0], interpolation: .Linear },
+        BlendCameraKey { frame: 24.0, value: 1.0, left: [23.0,1.0], right: [25.0,1.0], interpolation: .Constant },
+    ] }
+    let w = blend_shape_weights45(curve, 21, 3, -1.0, 1.0)?
+    assert w.len() == 3 && w[0] == -0.5 && w[1] == 0.0 && w[2] == 0.5
+    let held = blend_shape_weights45(curve, 24, 10, -1.0, 1.0)?
+    assert held.len() == 1 && held[0] == 1.0
+    assert (try blend_shape_weights45(curve, 21, 3, 0.0, 1.0)).is_err()
+}
+
+// Extend the public 4.5 fixture's saved SDNA with a one-vertex shape pair.
+priv fn test_shape_block45(mut data: Vec<u8>, mut ctx: BlendContext, name: str, address: u64, owner: u64)
+    -> BlendBlock fails { StageError } {
+    let schema: u64 = 0
+    let length: u64 = 12
+    if name != "" {
+        for i in 1..ctx.dna.structs.len() {
+            let kind = ctx.dna.structs[i].data_type
+            if ctx.dna.types[kind] == name {
+                schema = i
+                length = ctx.dna.lengths[kind]
+                break
+            }
+        }
+        if schema == 0 { fail blend_video_error("missing test schema $name") }
+    }
+    let code = if name == "Key" { BLEND_SHAPE_ID45 } else { BLEND_DATA }
+    let b = BlendBlock { code, index: ctx.blocks.rows.len(), at: data.len(), len: length,
+                         address, struct_index: schema, count: 1, owner }
+    for _ in 0..length { data.push(0) }
+    ctx.blocks.rows.push(b)
+    b
+}
+
+test "Blender 4.5 reads local static shapes and rejects invalid references and buffers" {
+    provide { std.sys.Host } {
+        let data = blend_read("tests/fixtures/blender45-still.blend")?
+        let ctx = blend_context(data, true)?
+        let mesh = ctx.blocks.rows[0]
+        for b in ctx.blocks.rows {
+            if b.code == BLEND_ME {
+                mesh = b
+                break
+            }
+        }
+        let key = test_shape_block45(mut data, mut ctx, "Key", 1, 0)?
+        let a = test_shape_block45(mut data, mut ctx, "KeyBlock", 2, key.index)?
+        let b = test_shape_block45(mut data, mut ctx, "KeyBlock", 3, key.index)?
+        let base = test_shape_block45(mut data, mut ctx, "", 4, key.index)?
+        let target = test_shape_block45(mut data, mut ctx, "", 5, key.index)?
+        ctx.index = blend_index(ctx.blocks, ctx.dna)?
+        let dna = ctx.dna
+        let me = blend_record(dna, mesh, "Mesh")?
+        let k = blend_record(dna, key, "Key")?
+        let list = blend_embedded(dna, k, "block", "ListBase")?
+        std.bytes.store_u64_le_slice(mut data, blend_member(dna, me, "key")?.at, key.address)
+        std.bytes.store_u32_le_slice(mut data, blend_member(dna, me, "totvert")?.at, 1)
+        std.bytes.store_u64_le_slice(mut data, blend_member(dna, k, "from")?.at, mesh.address)
+        std.bytes.store_u64_le_slice(mut data, blend_member(dna, k, "refkey")?.at, a.address)
+        std.bytes.store_u64_le_slice(mut data, blend_member(dna, list, "first")?.at, a.address)
+        std.bytes.store_u64_le_slice(mut data, blend_member(dna, list, "last")?.at, b.address)
+        std.bytes.store_u32_le_slice(mut data, blend_member(dna, k, "totkey")?.at, 2)
+        std.bytes.store_u32_le_slice(mut data, blend_member(dna, k, "elemsize")?.at, 12)
+        std.bytes.store_u16_le_slice(mut data, blend_member(dna, k, "elemstr")?.at, 0x0403)
+        let mode = blend_member(dna, k, "type")?.at
+        data[mode] = 1
+        let ref = blend_record(dna, a, "KeyBlock")?
+        let dest = blend_record(dna, b, "KeyBlock")?
+        std.bytes.store_u64_le_slice(mut data, blend_member(dna, ref, "next")?.at, b.address)
+        std.bytes.store_u64_le_slice(mut data, blend_member(dna, dest, "prev")?.at, a.address)
+        for row in [ref, dest] {
+            let first = row.at == ref.at
+            data[blend_member(dna, row, "name")?.at] = if first { 65 } else { 66 }
+            std.bytes.store_u32_le_slice(mut data, blend_member(dna, row, "totelem")?.at, 1)
+            std.bytes.store_u32_le_slice(mut data, blend_member(dna, row, "slidermax")?.at, std.f32.to_bits(1.0))
+            std.bytes.store_u64_le_slice(mut data, blend_member(dna, row, "data")?.at,
+                                         if first { base.address } else { target.address })
+        }
+        std.bytes.store_u32_le_slice(mut data, blend_member(dna, dest, "curval")?.at, std.f32.to_bits(0.5))
+        std.bytes.store_u32_le_slice(mut data, base.at, std.f32.to_bits(2.0))
+        std.bytes.store_u32_le_slice(mut data, target.at, std.f32.to_bits(8.0))
+        let shape = blend_shapes45(data, ctx, mesh, 20, 3)?
+        assert blend_shape_static45(shape)
+        assert blend_shape_points45(shape, 2)?[0][0] == 5.0
+        assert (try blend_shapes45(data, ctx, mesh, 20, std.u64.MAX)).is_err()
+        data[mode] = 0
+        assert (try blend_shapes45(data, ctx, mesh, 20, 3)).is_err()
+        data[mode] = 1
+        let relative = blend_member(dna, dest, "relative")?.at
+        data[relative] = 1
+        assert (try blend_shapes45(data, ctx, mesh, 20, 3)).is_err()
+        data[relative] = 0
+        std.bytes.store_u32_le_slice(mut data, target.at, 0x7fc00000)
+        assert (try blend_shapes45(data, ctx, mesh, 20, 3)).is_err()
+        std.bytes.store_u32_le_slice(mut data, target.at, 0)
+        ctx.blocks.rows[target.index].owner = mesh.index
+        ctx.index = blend_index(ctx.blocks, dna)?
+        assert (try blend_shapes45(data, ctx, mesh, 20, 3)).is_err()
+    }
+}
+// Reuse the fixture's real animation layout, not hard-coded slot or RNA offsets.
+test "shape curves resolve their own slot type and bind by exact scalar path" {
+    provide { std.sys.Host } {
+        let data = blend_read("tests/fixtures/blender45-still.blend")?
+        let ctx = blend_context(data, true)?
+        let dna = ctx.dna
+        let (_, scene, _) = blend_saved_scene(data, ctx)?
+        let camera = blend_id(data, ctx, blend_pointer(data, dna, scene, "camera")?, BLEND_OB, "camera")?
+        let row = blend_record(dna, camera, "Object")?
+        let addr = blend_pointer(data, dna, row, "adt")?
+        let adt = blend_record(dna, blend_owned_required(ctx, camera, addr, "adt")?, "AnimData")?
+        let handle = blend_integer(data, dna, adt, "slot_handle")?
+        let action = blend_direct_key_action(data, ctx, adt, "Object")?
+        let act = blend_record(dna, action, "bAction")?
+        let slot = blend_slot_item45(data, ctx, action, act, handle, false)?
+        let strip = blend_single_action_item(data, ctx, action, act, "strip_keyframe_data_array",
+                                             "strip_keyframe_data_array_num", "ActionStripKeyframeData")?
+        let bag = blend_slot_item45(data, ctx, action, strip, handle, true)?
+        let ptrs = blend_action_ptrs(data, ctx, action, bag, "fcurve_array", 3)?
+        let fc = blend_action_item(data, ctx, action, ptrs, 0, "FCurve")?
+        let path = blend_owned_required(ctx, action, blend_pointer(data, dna, fc, "rna_path")?, "path")?
+        let paths: Vec<str> = ["key_blocks[\"Basis\"].value", "key_blocks[\"A\"].value", "key_blocks[\"AB\"].value"]
+        ctx.blocks.rows[path.index].at = data.len()
+        ctx.blocks.rows[path.index].len = paths[2].len() + 1
+        for j in 0..paths[2].len() { data.push(paths[2].byte(j)) }
+        data.push(0)
+        std.bytes.store_u32_le_slice(mut data, blend_member(dna, bag, "fcurve_array_num")?.at, 1)
+        ctx.blocks.rows[ptrs.index].len = 8
+        assert (try blend_shape_curves45(data, ctx, camera, row, paths)).is_err()
+        std.bytes.store_u16_le_slice(mut data, blend_member(dna, slot, "idtype")?.at, BLEND_SHAPE_ID45.to_u16())
+        let curves = blend_shape_curves45(data, ctx, camera, row, paths)?
+        assert curves.len() == 1 && curves[0].channel == 2
+        assert std.f64.abs(blend_camera_value(curves[0].keys, 23.0) - 0.1) < 0.000001
+        let axis = blend_member(dna, fc, "array_index")?.at
+        std.bytes.store_u32_le_slice(mut data, axis, 1)
+        assert (try blend_shape_curves45(data, ctx, camera, row, paths)).is_err()
+        std.bytes.store_u32_le_slice(mut data, axis, 0)
+        data[ctx.blocks.rows[path.index].at] = 0
+        assert (try blend_shape_curves45(data, ctx, camera, row, paths)).is_err()
+    }
+}

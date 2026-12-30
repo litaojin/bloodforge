@@ -60,13 +60,13 @@ priv fn blend_single_action_item(data: [u8], ctx: BlendContext, action: BlendBlo
 @derive(Copy)
 priv enum BlendTransformTarget { Camera, ParentLocation, ParentQuaternion }
 
-priv fn blend_transform_curve(data: [u8], ctx: BlendContext, action: BlendBlock, row: BlendRecord, target: BlendTransformTarget)
-    -> BlendCameraCurve fails { StageError } {
+priv fn blend_validate_fcurve(data: [u8], ctx: BlendContext, action: BlendBlock, row: BlendRecord,
+                               subject: str, discrete: bool) fails { StageError } {
     let dna = ctx.dna
-    let subject = if target is .Camera { "camera" } else { "EMPTY" }
     let flags = blend_integer(data, dna, row, "flag")?
-    // Blender 5.2 selection/visibility/active bits only. Reject special evaluation flags.
-    if flags < 0 || flags > 7 || blend_integer(data, dna, row, "extend")? != 0 ||
+    // Only UI bits, plus FCURVE_INT_VALUES and FCURVE_DISCRETE_VALUES for visibility.
+    let base: i64 = if discrete { 6144 } else { 0 }
+    if flags < base || flags > base + 7 || blend_integer(data, dna, row, "extend")? != 0 ||
        blend_pointer(data, dna, row, "driver")? != 0 || blend_pointer(data, dna, row, "fpt")? != 0 ||
        blend_list(data, dna, row, "modifiers")?.first != 0 {
         fail blend_video_error("unsupported $subject F-curve flags, driver, sampled points, modifier or extrapolation")
@@ -79,6 +79,13 @@ priv fn blend_transform_curve(data: [u8], ctx: BlendContext, action: BlendBlock,
             fail blend_video_error("muted $subject action groups are not supported")
         }
     }
+}
+
+priv fn blend_transform_curve(data: [u8], ctx: BlendContext, action: BlendBlock, row: BlendRecord, target: BlendTransformTarget)
+    -> BlendCameraCurve fails { StageError } {
+    let dna = ctx.dna
+    let subject = if target is .Camera { "camera" } else { "EMPTY" }
+    blend_validate_fcurve(data, ctx, action, row, subject, false)?
     let path = blend_owned_required(ctx, action, blend_pointer(data, dna, row, "rna_path")?, "$subject F-curve path")?
     let axis = blend_integer(data, dna, row, "array_index")?
     if axis < 0 || axis >= 4 || path.struct_index != 0 || path.count != 1 {
@@ -94,6 +101,12 @@ priv fn blend_transform_curve(data: [u8], ctx: BlendContext, action: BlendBlock,
         if !(target is .Camera) { fail blend_video_error("unsupported EMPTY transform channel or rotation mode") }
         fail blend_video_error("$subject F-curves may target only location and rotation_euler")
     }
+    blend_key_curve(data, ctx, action, row, subject, channel)?
+}
+
+priv fn blend_key_curve(data: [u8], ctx: BlendContext, action: BlendBlock, row: BlendRecord, subject: str,
+                        channel: u64) -> BlendCameraCurve fails { StageError } {
+    let dna = ctx.dna
     let count = blend_integer(data, dna, row, "totvert")?
     let block = blend_owned_required(ctx, action, blend_pointer(data, dna, row, "bezt")?, "$subject keyframes")?
     if count < 1 || count > 4096 || count.to_u64() != block.count {
@@ -166,13 +179,9 @@ priv fn blend_camera_motion(data: [u8], ctx: BlendContext, object: BlendBlock) -
     BlendCameraMotion { base: [loc[0], loc[1], loc[2], rot[0], rot[1], rot[2]], curves: move curves }
 }
 
-priv fn blend_transform_curves(data: [u8], ctx: BlendContext, object: BlendBlock, row: BlendRecord,
-                               target: BlendTransformTarget) -> Vec<BlendCameraCurve> fails { StageError } {
+priv fn blend_direct_key_action(data: [u8], ctx: BlendContext, adt: BlendRecord, subject: str)
+    -> BlendBlock fails { StageError } {
     let dna = ctx.dna
-    let subject = if target is .Camera { "camera" } else { "EMPTY" }
-    let adt_addr = blend_pointer(data, dna, row, "adt")?
-    if adt_addr == 0 { fail blend_video_error("$subject has no direct transform action") }
-    let adt = blend_record(dna, blend_owned_required(ctx, object, adt_addr, "$subject AnimData")?, "AnimData")?
     if blend_list(data, dna, adt, "nla_tracks")?.first != 0 || blend_pointer(data, dna, adt, "tmpact")? != 0 ||
        blend_pointer(data, dna, adt, "act_track")? != 0 || blend_pointer(data, dna, adt, "actstrip")? != 0 ||
        blend_list(data, dna, adt, "drivers")?.first != 0 || blend_list(data, dna, adt, "overrides")?.first != 0 ||
@@ -195,6 +204,18 @@ priv fn blend_transform_curves(data: [u8], ctx: BlendContext, object: BlendBlock
        blend_float_bits(data, dna, strip, "frame_end")? != 0x7f800000 || blend_float(data, dna, strip, "frame_offset")? != 0.0 {
         fail blend_video_error("$subject action needs an unbounded, unshifted keyframe strip")
     }
+    action
+}
+
+priv fn blend_transform_curves(data: [u8], ctx: BlendContext, object: BlendBlock, row: BlendRecord,
+                               target: BlendTransformTarget) -> Vec<BlendCameraCurve> fails { StageError } {
+    let dna = ctx.dna
+    let subject = if target is .Camera { "camera" } else { "EMPTY" }
+    let adt_addr = blend_pointer(data, dna, row, "adt")?
+    if adt_addr == 0 { fail blend_video_error("$subject has no direct transform action") }
+    let adt = blend_record(dna, blend_owned_required(ctx, object, adt_addr, "$subject AnimData")?, "AnimData")?
+    let action = blend_direct_key_action(data, ctx, adt, subject)?
+    let act = blend_record(dna, action, "bAction")?
     let slot = blend_single_action_item(data, ctx, action, act, "slot_array", "slot_array_num", "ActionSlot")?
     let strip_data = blend_single_action_item(data, ctx, action, act, "strip_keyframe_data_array",
                                               "strip_keyframe_data_array_num", "ActionStripKeyframeData")?

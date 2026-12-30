@@ -12,12 +12,17 @@ from test_blend_video import BIN, FIXTURES, FFMPEG, FFPROBE
 
 
 def sdna_member(data, typename, member):
-    """Return the payload offsets for a member in this known 5.2 test fixture."""
-    assert data.startswith(b'BLENDER17-01v0502')
-    at, blocks = 17, []
+    """Return member offsets for the tracked raw 4.5 and 5.2 fixtures."""
+    legacy = data.startswith(b'BLENDER-v405')
+    assert legacy or data.startswith(b'BLENDER17-01v0502')
+    at, blocks = (12 if legacy else 17), []
     while at < len(data):
-        code, schema, _, size, count = struct.unpack_from('<4siQqq', data, at)
-        at += 32
+        if legacy:
+            code, size, _, schema, count = struct.unpack_from('<4siQii', data, at)
+            at += 24
+        else:
+            code, schema, _, size, count = struct.unpack_from('<4siQqq', data, at)
+            at += 32
         if code == b'DNA1':
             dna = data[at:at+size]
         else:

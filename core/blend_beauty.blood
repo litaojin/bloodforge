@@ -15,6 +15,8 @@ extern service BeautyCpu {
     fn render_linear(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, threads: u32, mut rows: [u8]) -> u32 = "bf_beauty_render_linear";
     fn egl_open(backend: u32, w: u32, h: u32) -> u64 = "bf_egl_open";
     fn egl_close(egl: u64) = "bf_egl_close";
+    fn egl_tint(egl: u64, index: u32, rgb: u32) -> u32 = "bf_egl_tint";
+    fn egl_morph(egl: u64, index: u32, xyz: [f64]) -> u32 = "bf_egl_morph";
     fn egl_model(egl: u64, index: u32, rows: [f64]) -> u32 = "bf_egl_model";
     fn egl_sun(egl: u64, values: [f64]) -> u32 = "bf_egl_sun";
     fn egl_point(egl: u64, values: [f64]) -> u32 = "bf_egl_point";
@@ -51,6 +53,8 @@ priv struct BeautyMaterial {
 }
 
 priv struct BlendBeauty {
+    preview_emission: bool = false
+    workbench_diffuse: bool = false
     handle: u64 = 0
     material_output: BlendOutputPolicy = .Cycles
     materials: Map<u64, BeautyMaterial> = Map.new()

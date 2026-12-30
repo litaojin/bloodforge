@@ -29,7 +29,9 @@ Coordinates are right-handed, Z up, metres. The shared time base is seconds plus
 
 ## Direct Blender file input
 
-Use the installed `bloodforge` or substitute `bin/bloodforge` after `make`. `stage inspect`, `stage snapshot --clay` / `--color`, and `stage beauty` open 64-bit little-endian Blender 4.5 LTS (`BLENDER-v405`) and Blender 5.2 files, raw or Zstandard-compressed, read-only. Video, aligned control passes and finals still require 5.2. No GLB conversion is required. Other Blender file versions, 32-bit or big-endian files, and gzip are unsupported.
+Use the installed `bloodforge` or substitute `bin/bloodforge` after `make`. `stage inspect`, `stage snapshot --clay` / `--color`, and `stage beauty` open 64-bit little-endian Blender 4.5 LTS (`BLENDER-v405`) and Blender 5.2 files, raw or Zstandard-compressed, read-only. Source builds also support bounded video previews from 4.5 and 5.3; 4.5 excludes Layout, aligned control passes and finals. No GLB conversion is required. 32-bit or big-endian files and gzip are unsupported.
+
+For a trusted Blender 4.5 scene, run `bin/bloodforge stage video scene.blend --lit-color --backend egl --extended-work --timings --width 320 --height 180 -o review.mp4` (choose even dimensions matching the saved aspect). The 4.5 EGL extended profile allows 600 million cumulative camera triangles. It samples direct action slots, camera cuts, location, scale, XYZ or quaternion rotation, boolean render visibility and perspective lens keys. Limited subsets cover rigid bone children, one relative Basis shape-key mesh, uncapped POLY end-factor animation and single-slot Workbench diffuse-color keys. Lighting is fixed, text is omitted and unsupported modifiers can fall back to the base mesh with diagnostics. The timeline must already have a camera. Preview output is not a final render.
 
 ```sh
 bloodforge stage inspect /path/to/scene.blend

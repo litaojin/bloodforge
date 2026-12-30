@@ -72,7 +72,8 @@ priv fn blend_bevel_options(data: [u8], ctx: BlendContext, row: BlendRecord)
 }
 
 priv fn blend_bevel_plan(data: [u8], ctx: BlendContext, object: BlendBlock, ob: BlendRecord,
-                         stack: BlendList, keys: bool, name: str) -> BlendBevelPlan fails { StageError } {
+                         stack: BlendList, keys: bool, name: str, validated_transforms: bool = false)
+    -> BlendBevelPlan fails { StageError } {
     let d = ctx.dna
     let addr = stack.first
     let settings: Option<BlendBevel> = .None
@@ -102,7 +103,10 @@ priv fn blend_bevel_plan(data: [u8], ctx: BlendContext, object: BlendBlock, ob: 
             reason = "unsupported modifier stack ($modifier_name)"
         }
     }
-    if seen && reason.is_empty() && blend_pointer(data, d, ob, "adt")? != 0 {
+    // A validated transform track changes the model matrix, not the local
+    // bevel. Stills and strict video retain their original ADT rejection.
+    if seen && reason.is_empty() && !(validated_transforms && ctx.blocks.version is .V45) &&
+       blend_pointer(data, d, ob, "adt")? != 0 {
         reason = "object animation/drivers"
     }
     BlendBevelPlan { settings, weighted, reason: move reason }
@@ -158,7 +162,7 @@ priv fn blend_bake_bevel(data: [u8], ctx: BlendContext, mesh: BlendBlock, a: Ble
     match result {
         0 => return .None,
         1 => {
-            if video { fail blend_video_error("$name: Bevel with unsupported mesh topology") }
+            if video && !(ctx.blocks.version is .V45) { fail blend_video_error("$name: Bevel with unsupported mesh topology") }
             std.sys.Stdio.eprintln("bloodforge stage: $name: Bevel with unsupported mesh topology not evaluated; using base mesh")
             return .None
         },

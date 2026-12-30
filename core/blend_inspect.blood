@@ -151,6 +151,7 @@ priv fn blend_list(data: [u8], dna: BlendDna, row: BlendRecord, name: str) -> Bl
 priv struct BlendLink {
     address: u64
     flags: Option<i64> = .None
+    base: Option<BlendRecord> = .None
 }
 
 priv fn blend_links(data: [u8], ctx: BlendContext, list: BlendList, owner: u64, kind: str,
@@ -184,7 +185,7 @@ priv fn blend_links_with_budget(data: [u8], ctx: BlendContext, list: BlendList, 
         }
         let address = if target.is_empty() { addr } else { blend_pointer(data, ctx.dna, row, target)? }
         let saved: Option<i64> = if flags { .Some(blend_integer(data, ctx.dna, row, "flag")?) } else { .None }
-        rows.push(BlendLink { address, flags: saved })
+        rows.push(BlendLink { address, flags: saved, base: if flags { .Some(row) } else { .None } })
         prev = addr
         addr = blend_pointer(data, ctx.dna, row, "next")?
     }

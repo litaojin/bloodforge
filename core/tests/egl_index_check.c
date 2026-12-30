@@ -59,7 +59,37 @@ static void check_scene(int reuse) {
     bf_egl_close(id);
 }
 
+static void check_morph(void) {
+    const uint64_t id=bf_egl_open(2,80,64);
+    assert(id);
+    const double model[]={1,0,0,0, 0,1,0,0, 0,0,1,0};
+    const double tri[15]={-1,-1,0, 1,-1,0, 0,1,0};
+    const double cam[]={1,0,0,0, 0,1,0,0, 0,0,-1,3, .1,10,1./3,1./3,0,0};
+    byte pixels[80*64*3];
+    const byte *center=pixels+3*(32*80+40);
+    assert(bf_egl_model(id,0,model,12));
+    assert(bf_egl_triangle(id,0,tri,15,0xffffff,0));
+    assert(bf_egl_tint(id,0,0xff0000));
+    assert(!bf_egl_morph(id,1,tri,9));
+    assert(bf_egl_morph(id,0,tri,9));
+    assert(bf_egl_model(id,1,model,12));
+    assert(bf_egl_triangle(id,0,tri,15,0x00ff00,0));
+    assert(bf_egl_upload(id));
+    assert(bf_egl_render(id,cam,18,pixels,sizeof pixels));
+    assert(center[0]>100 && center[1]==0);
+    assert(bf_egl_tint(id,0,0x0000ff));
+    assert(bf_egl_render(id,cam,18,pixels,sizeof pixels));
+    assert(center[2]>100 && center[0]==0);
+    const double shifted[]={2,-1,0, 4,-1,0, 3,1,0};
+    assert(!bf_egl_morph(id,0,shifted,8));
+    assert(bf_egl_morph(id,0,shifted,9));
+    assert(bf_egl_render(id,cam,18,pixels,sizeof pixels));
+    assert(center[1]>100 && center[0]==0);
+    bf_egl_close(id);
+}
+
 int main(void) {
+    check_morph();
     check_scene(1);
     check_scene(0);
     return 0;
