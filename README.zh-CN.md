@@ -54,7 +54,7 @@ bloodforge stage beauty /path/to/scene.blend --width 800 --spp 24 -o native.png
 
 从源码构建的版本还可从受支持的 `.blend` 视频时间线导出[逐帧对齐的线性深度](stage/README.md#aligned-linear-depth-source-build)、[摄影机空间法线](stage/README.md#aligned-camera-space-normals-source-build)和[物体 ID](stage/README.md#aligned-object-ids-source-build)，无需 FFmpeg。这三种数据通道会[跳过受支持的静态直连 Glass BSDF 面](stage/README.md#data-pass-surface-policy)，其余面保留为基础网格几何。
 
-对支持的静态 `.blend` 场景及已保存的摄影机运镜，源码构建版的 [`stage finals`](stage/README.md#resumable-path-traced-finals-source-build) 可试跑首、中、末帧估时，输出线性 EXR 序列，并在续跑时保留已验证的帧。
+对于带有已保存的摄影机切换或直接网格位移关键帧、且满足渲染限制的 Blender 5.2 `.blend` 场景，源码构建版的 [`stage finals`](stage/README.md#resumable-path-traced-finals-source-build) 可试跑首、中、末帧估时，输出线性 EXR 序列，并在恢复时保留已校验的帧。
 
 ## 兼容范围与限制
 

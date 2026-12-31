@@ -54,7 +54,7 @@ Use the installed binary (or `bin/bloodforge` after `make`). Stills use the save
 
 Source builds also export [aligned linear depth](stage/README.md#aligned-linear-depth-source-build), [camera-space normals](stage/README.md#aligned-camera-space-normals-source-build), and [object IDs](stage/README.md#aligned-object-ids-source-build) from supported `.blend` video timelines without FFmpeg. These passes [see through supported static, directly connected Glass BSDF faces](stage/README.md#data-pass-surface-policy) and otherwise retain the saved base geometry.
 
-For a supported static `.blend` scene with saved camera motion, source builds also offer [`stage finals`](stage/README.md#resumable-path-traced-finals-source-build): time first/middle/last frames, render linear EXRs, and resume without replacing verified frames.
+For supported Blender 5.2 `.blend` scenes with saved camera cuts or direct mesh location keys, source builds also offer [`stage finals`](stage/README.md#resumable-path-traced-finals-source-build): time first/middle/last frames, render linear EXRs, and resume without replacing verified frames.
 
 ## Compatibility and limits
 
