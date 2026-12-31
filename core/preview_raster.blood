@@ -399,11 +399,20 @@ priv fn preview_face_surface(a: [f64; 4], b: [f64; 4], c: [f64; 4], color: Optio
 
 priv fn preview_frame(doc: std.json.DocNode, project: StageProject, camera: PreviewCamera, width: u64, height: u64, time: f64)
     -> PreviewFrame needs { PreviewTextureRead } fails { StageError } {
+    let raster = preview_raster(width, height)
+    draw_project(mut raster, doc, project, camera, time)?
+    move raster.frame
+}
+
+priv fn draw_project(mut raster: PreviewRaster, doc: std.json.DocNode, project: StageProject, camera: PreviewCamera, time: f64,
+                     numeric: bool = false) needs { PreviewTextureRead } fails { StageError } {
     let indices = project.indices
     let stage = project_preview_world(doc, project, time)?
+    if numeric { check_data_camera(stage.matrices[camera.index])? }
     let view = preview_view(stage.matrices[camera.index])?
-    let raster = preview_raster(width, height)
-    for mesh in project.meshes.objects {
+    for i in 0..project.meshes.objects.len() {
+        let mesh = project.meshes.objects[i]
+        if !raster.object_ids.is_empty() { raster.draw_object_id = (i+1).to_u32() }
         let .Some(index) = indices.lookup(mesh.name) else { fail StageError { reason: "mesh has no stage node" } }
         let model_view = compose(view, stage.matrices[index])
         let mesh_basis = basis(mesh)
@@ -415,7 +424,6 @@ priv fn preview_frame(doc: std.json.DocNode, project: StageProject, camera: Prev
             preview_face(mut raster, camera, projected[face[0]], projected[face[1]], projected[face[2]])?
         }
     }
-    raster.frame
 }
 
 priv fn preview_raster(width: u64, height: u64) -> PreviewRaster {
@@ -427,6 +435,18 @@ priv fn preview_raster(width: u64, height: u64) -> PreviewRaster {
     }
     PreviewRaster { frame: PreviewFrame { width, height, rgb: move rgb },
                     depth: Vec.filled<f64>(width * height, 0.0) }
+}
+
+priv fn video_raster_buffers(options: PreviewOptions, remaining: u64) -> PreviewRaster {
+    let raster = if options.data_pass == .CameraNormals {
+        preview_normal_raster(options.width, options.height)
+    } else { preview_raster(options.width, options.height) }
+    if options.data_pass == .ObjectIds {
+        raster.object_ids = Vec.filled<u32>(options.width * options.height, 0)
+    }
+    raster.sample_limit = std.num.min(PREVIEW_CANDIDATE_PIXELS, remaining)
+    raster.measure = options.timings
+    move raster
 }
 
 priv fn preview_normal_raster(width: u64, height: u64) -> PreviewRaster {

@@ -17,9 +17,8 @@ priv fn blend_depth_unit_scale(data: [u8], dna: BlendDna, scene: BlendRecord) ->
     scale
 }
 
-priv fn blend_data_manifest(input: BlendVideoInput, timeline: BlendVideoTimeline, options: PreviewOptions,
-                            fps: u64, frames: u64, frame_bytes: u64) -> std.bytes.Bytes fails { StageError } {
-    let w = std.json.Writer.new()
+// Shared v1 envelope; source adapters supply object and camera records.
+priv fn begin_data_manifest(mut w: std.json.Writer, options: PreviewOptions, fps: u64) {
     let normals = options.data_pass == .CameraNormals
     let object_ids = options.data_pass == .ObjectIds
     w.begin_object()
@@ -45,6 +44,18 @@ priv fn blend_data_manifest(input: BlendVideoInput, timeline: BlendVideoTimeline
         w.field_u64("background", 0)
         w.field_str("encoding", "u32le")
         w.field_str("row_order", "top-to-bottom")
+    } else {
+        w.field_str("units", "m")
+        w.field_str("axis", "camera_-Z")
+        w.field_u64("background", 0)
+    }
+}
+
+priv fn blend_data_manifest(input: BlendVideoInput, timeline: BlendVideoTimeline, options: PreviewOptions,
+                            fps: u64, frames: u64, frame_bytes: u64) -> std.bytes.Bytes fails { StageError } {
+    let w = std.json.Writer.new()
+    begin_data_manifest(mut w, options, fps)
+    if options.data_pass == .ObjectIds {
         w.key("objects")
         w.begin_array()
         let dna = input.ctx.dna
@@ -56,10 +67,7 @@ priv fn blend_data_manifest(input: BlendVideoInput, timeline: BlendVideoTimeline
             w.end_object()
         }
         w.end_array()
-    } else {
-        w.field_str("units", "m")
-        w.field_str("axis", "camera_-Z")
-        w.field_u64("background", 0)
+    } else if options.data_pass == .LinearDepth {
         w.field_f64("meters_per_blender_unit", timeline.meters_per_unit)
     }
     w.field_u64("frame_bytes", frame_bytes)
@@ -83,56 +91,69 @@ priv fn blend_data_manifest(input: BlendVideoInput, timeline: BlendVideoTimeline
     std.json.Writer.finish_bytes(move w)
 }
 
-priv fn write_blend_data(staging: std.sys.AtomicFile, manifest: std.bytes.Bytes, pfm: [u8], magic: str,
-                         timeline: BlendVideoTimeline, options: PreviewOptions, frames: u64, channels: u64,
-                         mut state: BlendVideoRender)
-    needs { std.sys.Fs, std.sys.Stdio, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+priv fn write_data_header(staging: std.sys.AtomicFile, manifest: std.bytes.Bytes, magic: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
     let header = std.bytes.Bytes.new()
     header.push_str(magic)
     header.push_u32_le(manifest.len().to_u32())
     std.sys.AtomicFile.write_all(staging, header.view_of())?
     std.sys.AtomicFile.write_all(staging, manifest.view_of())?
-    let row = std.bytes.Bytes.with_capacity(4*channels*options.width)
+}
+
+priv fn write_data_frame(staging: std.sys.AtomicFile, layout: DataLayout, options: PreviewOptions, raster: PreviewRaster, near_m: f64)
+    needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
+    let row = std.bytes.Bytes.with_capacity(4*layout.channels*options.width)
     let object_ids = options.data_pass == .ObjectIds
-    for i in 0..frames {
-        let (camera, view) = blend_video_pose(timeline, i)?
-        let raster = blend_video_raster(camera, view, options, i, mut state)?
-        // preview_screen stores near/Z, not 1/Z. Invert the winning
-        // interpolated value with this frame's near plane in metres.
-        let near_m = camera.near * timeline.meters_per_unit
-        if !object_ids { std.sys.AtomicFile.write_all(staging, pfm)? }
-        for j in 0..options.height {
-            // Raw integer frames keep raster order. PFM stores bottom-first rows.
-            let at = (if object_ids { j } else { options.height - 1 - j }) * options.width
-            row.clear()
-            if object_ids {
-                for x in 0..options.width { row.push_u32_le(raster.object_ids[at+x]) }
-            } else if options.data_pass == .CameraNormals {
-                for x in 0..options.width {
-                    for component in raster.normals[at+x] { row.push_u32_le(std.f32.to_bits(component)) }
-                }
-            } else {
-                for x in 0..options.width {
-                    let inverse_z = raster.depth[at+x] // near/Z, or zero for no winner
-                    let bits: u32 = 0
-                    if inverse_z != 0.0 {
-                        let meters = (near_m / inverse_z).to_f32()
-                        if !std.f32.is_finite(meters) || meters <= 0.0 {
-                            fail blend_video_error("linear depth is outside positive finite binary32 range")
-                        }
-                        bits = std.f32.to_bits(meters)
-                    }
-                    row.push_u32_le(bits)
-                }
+    // preview_screen stores near/Z, not 1/Z. Invert the winning
+    // interpolated value with this frame's near plane in metres.
+    if !object_ids { std.sys.AtomicFile.write_all(staging, layout.pfm.view_of())? }
+    for j in 0..options.height {
+        // Raw integer frames keep raster order. PFM stores bottom-first rows.
+        let at = (if object_ids { j } else { options.height - 1 - j }) * options.width
+        row.clear()
+        if object_ids {
+            for x in 0..options.width { row.push_u32_le(raster.object_ids[at+x]) }
+        } else if options.data_pass == .CameraNormals {
+            for x in 0..options.width {
+                for component in raster.normals[at+x] { row.push_u32_le(std.f32.to_bits(component)) }
             }
-            std.sys.AtomicFile.write_all(staging, row.view_of())?
+        } else {
+            for x in 0..options.width {
+                let inverse_z = raster.depth[at+x] // near/Z, or zero for no winner
+                let bits: u32 = 0
+                if inverse_z != 0.0 {
+                    let meters = (near_m / inverse_z).to_f32()
+                    if !std.f32.is_finite(meters) || meters <= 0.0 {
+                        fail data_output_error(options, "linear depth is outside positive finite binary32 range")
+                    }
+                    bits = std.f32.to_bits(meters)
+                }
+                row.push_u32_le(bits)
+            }
         }
+        std.sys.AtomicFile.write_all(staging, row.view_of())?
     }
 }
 
-priv fn publish_blend_data_pass(move input: BlendVideoInput, timeline: BlendVideoTimeline, options: PreviewOptions,
-                               fps: u64, frames: u64)
-    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+priv fn write_blend_data(staging: std.sys.AtomicFile, manifest: std.bytes.Bytes, layout: DataLayout,
+                         timeline: BlendVideoTimeline, options: PreviewOptions, frames: u64, mut state: BlendVideoRender)
+    needs { std.sys.Fs, std.sys.Stdio, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    write_data_header(staging, manifest, layout.magic)?
+    for i in 0..frames {
+        let (camera, view) = blend_video_pose(timeline, i)?
+        let raster = blend_video_raster(camera, view, options, i, mut state)?
+        write_data_frame(staging, layout, options, raster, camera.near * timeline.meters_per_unit)?
+    }
+}
+
+priv struct DataLayout {
+    magic: str
+    pfm: Vec<u8>
+    channels: u64
+    frame_bytes: u64
+}
+
+priv fn data_layout(options: PreviewOptions) -> DataLayout {
     let normals = options.data_pass == .CameraNormals
     let object_ids = options.data_pass == .ObjectIds
     let magic = if object_ids { BLEND_OBJECT_IDS_MAGIC } else if normals { BLEND_NORMALS_MAGIC } else { BLEND_DEPTH_MAGIC }
@@ -140,32 +161,51 @@ priv fn publish_blend_data_pass(move input: BlendVideoInput, timeline: BlendVide
     let channels: u64 = if normals { 3 } else { 1 }
     let pfm = if object_ids { [] } else { std.bytes.of_str("$pfm_type\n${options.width} ${options.height}\n-1.0\n") }
     let frame_bytes = pfm.len() + 4 * channels * options.width * options.height
-    let manifest = blend_data_manifest(input, timeline, options, fps, frames, frame_bytes)?
-    // All dimensions and frame counts have already gone through the MP4
-    // path's bounds. Charge the exact on-disk bytes before staging or drawing.
-    let file_bytes = magic.len() + 4 + manifest.len() + frame_bytes*frames
+    DataLayout { magic, pfm: move pfm, channels, frame_bytes }
+}
+
+priv fn data_output_error(options: PreviewOptions, reason: str) -> StageError {
+    if options.shots { StageError { reason: reason.clone() } } else { blend_video_error(reason) }
+}
+
+priv fn check_data_size(layout: DataLayout, manifest: std.bytes.Bytes, frames: u64, options: PreviewOptions) fails { StageError } {
+    let normals = options.data_pass == .CameraNormals
+    let object_ids = options.data_pass == .ObjectIds
+    let file_bytes = layout.magic.len() + 4 + manifest.len() + layout.frame_bytes*frames
     if file_bytes > BLEND_DATA_MAX_BYTES {
         let label = if object_ids { "object IDs" } else if normals { "camera normals" } else { "linear depth" }
-        fail blend_video_error("$label output exceeds 512 MiB; reduce the time span or resolution")
+        fail data_output_error(options, "$label output exceeds 512 MiB; reduce the time span or resolution")
     }
-    let admission = BlendVideoAdmission {}
-    let state = BlendVideoRender { handle: 0, prepared: blend_prepare_video_geometry(move input, false, true, 0, mut admission)? }
-    let staging = std.sys.AtomicFile.create(options.output, 384)?
-    write_blend_data(staging, manifest, pfm, magic, timeline, options, frames, channels, mut state) catch {
-        err => {
-            std.sys.AtomicFile.abort(move staging)
-            fail err
-        }
-    }
+}
+
+priv fn publish_data_file(move staging: std.sys.AtomicFile, output: str)
+    needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
     // A delayed write error can surface at close; do not publish before it succeeds.
     let (source, fd) = std.sys.AtomicFile.into_parts(move staging)
     defer { let _ = try std.sys.Fs.remove_os(source) }
     std.sys.Fs.close(move fd)?
-    let output = options.output
     std.sys.Fs.link_os(source, std.path.OsPath.from_str(output)) catch {
         err => {
             if err.kind == .Exists { fail StageError { reason: "output already exists: $output" } }
             fail err
         }
     }
+}
+
+priv fn publish_blend_data_pass(move input: BlendVideoInput, timeline: BlendVideoTimeline, options: PreviewOptions,
+                               fps: u64, frames: u64)
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    let layout = data_layout(options)
+    let manifest = blend_data_manifest(input, timeline, options, fps, frames, layout.frame_bytes)?
+    check_data_size(layout, manifest, frames, options)?
+    let admission = BlendVideoAdmission {}
+    let state = BlendVideoRender { handle: 0, prepared: blend_prepare_video_geometry(move input, false, true, 0, mut admission)? }
+    let staging = std.sys.AtomicFile.create(options.output, 384)?
+    write_blend_data(staging, manifest, layout, timeline, options, frames, mut state) catch {
+        err => {
+            std.sys.AtomicFile.abort(move staging)
+            fail err
+        }
+    }
+    publish_data_file(move staging, options.output)?
 }

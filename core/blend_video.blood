@@ -922,14 +922,7 @@ priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i
 
 priv fn blend_video_raster(camera: PreviewCamera, view: StageMatrix, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
     -> PreviewRaster needs { PreviewTextureRead, std.sys.Stdio } fails { StageError } {
-    let raster = if options.data_pass == .CameraNormals {
-        preview_normal_raster(options.width, options.height)
-    } else { preview_raster(options.width, options.height) }
-    if options.data_pass == .ObjectIds {
-        raster.object_ids = Vec.filled<u32>(options.width * options.height, 0)
-    }
-    raster.sample_limit = std.num.min(PREVIEW_CANDIDATE_PIXELS, state.candidates_left)
-    raster.measure = options.timings
+    let raster = video_raster_buffers(options, state.candidates_left)
     blend_video_draw_frame(i, camera, view, options.color, mut state, mut raster) catch {
         err => {
             blend_video_work(raster, i, false)

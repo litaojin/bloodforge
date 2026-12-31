@@ -65,13 +65,13 @@ priv fn safe_asset(base: str, relative: str) -> str needs { std.sys.Fs }
     resolved
 }
 
-priv fn project_meshes(doc: std.json.DocNode, base: str, review: bool) -> Scene needs { std.sys.Fs }
+priv fn project_meshes(doc: std.json.DocNode, base: str, bounded: bool) -> Scene needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed } {
     if doc.get("geometry").is_none() { return Scene { objects: [] } }
     let path = safe_asset(base, required_string(doc, "geometry", "project")?)?
     if !path.ends_with(".bf") { fail StageError { reason: "geometry must reference a .bf script" } }
-    let source = if review { std.sys.Fs.read_regular_bounded(path, 1048576)?.to_str()? } else { std.sys.Fs.read_text(path)? }
-    parse_meshes(source, if review { 1000000 } else { std.u64.MAX }) catch {
+    let source = if bounded { std.sys.Fs.read_regular_bounded(path, 1048576)?.to_str()? } else { std.sys.Fs.read_text(path)? }
+    parse_meshes(source, if bounded { 1000000 } else { std.u64.MAX }) catch {
         ScriptError { line, reason } => fail StageError { reason: "$path: line $line: $reason" }
     }
 }
@@ -253,7 +253,7 @@ priv fn load_stage_project(doc: std.json.DocNode, path: str) -> StageProject nee
     load_stage_inputs(doc, path, false)?
 }
 
-priv fn load_stage_inputs(doc: std.json.DocNode, path: str, review: bool) -> StageProject needs { std.sys.Fs }
+priv fn load_stage_inputs(doc: std.json.DocNode, path: str, bounded: bool) -> StageProject needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed } {
     timeline_fields(doc, ["version", "fps", "duration", "geometry", "nodes", "materials", "textures", "tracks", "shots", "events"], "project")?
     let .Some(version) = doc.get("version") else { fail StageError { reason: "expected project version 1" } }
@@ -269,7 +269,7 @@ priv fn load_stage_inputs(doc: std.json.DocNode, path: str, review: bool) -> Sta
     let base = std.path.parent(absolute) catch { NotFound { .. } => "/" }
     let textures = project_textures(doc, base)?
     let materials = project_materials(doc, textures)?
-    let meshes = project_meshes(doc, base, review)?
+    let meshes = project_meshes(doc, base, bounded)?
     let nodes = project_nodes(doc, meshes, mut materials)?
     let indices: Map<str, u64> = Map.new()
     for i in 0..nodes.len() { indices.insert(nodes[i].name.clone(), i) }
