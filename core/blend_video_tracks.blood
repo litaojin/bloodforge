@@ -15,6 +15,35 @@ priv struct BlendTrackCache {
     frames: u64
 }
 
+// Preserve the saved linear transform and unkeyed location components.
+priv fn blend_mesh_location_frames(data: [u8], ctx: BlendContext, ob: BlendBlock, row: BlendRecord,
+                                   matrix: StageMatrix, first: i64, frames: u64, mut keys: u64)
+    -> Vec<StageMatrix> fails { StageError } {
+    let curves = blend_transform_curves(data, ctx, ob, row, .MeshLocation)?
+    for curve in curves {
+        if curve.keys.len() > keys { fail blend_video_error("mesh location key budget exceeded") }
+        keys -= curve.keys.len()
+    }
+    let loc = blend_float_array(data, ctx.dna, row, "loc", 3)?
+    let delta = blend_float_array(data, ctx.dna, row, "dloc", 3)?
+    let poses: Vec<StageMatrix> = Vec.with_capacity(frames)
+    for i in 0..frames {
+        let pose = matrix.clone()
+        let position = [loc[0].to_f32(), loc[1].to_f32(), loc[2].to_f32()]
+        for curve in curves {
+            position[curve.channel] = blend_camera_value(curve.keys, (first+i.to_i64()).to_f64(), true).to_f32()
+        }
+        for axis in 0..3 {
+            // Blender adds Object.loc and Object.dloc in binary32.
+            let value = (position[axis]+delta[axis].to_f32()).to_f64()
+            if !std.f64.is_finite(value) { fail blend_video_error("non-finite mesh translation") }
+            pose.rows[axis][3] = value
+        }
+        poses.push(move pose)
+    }
+    move poses
+}
+
 priv fn blend_track45(data: [u8], ctx: BlendContext, ob: BlendBlock, depth: u64,
                       mut cache: BlendTrackCache) fails { StageError } {
     if cache.tracks.contains(ob.index) { return }

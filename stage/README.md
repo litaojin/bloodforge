@@ -53,6 +53,10 @@ bloodforge stage video /path/to/animated.blend --lit-color --backend egl --width
 
 Strict hardware EGL passed the [fixed Autumn performance benchmark](../PLAN.md#m1c--pass-the-autumn-gate--完成秋林验收) on NVIDIA GB10 and RTX 4090: 1280×720 at 24 fps, all 120 frames independently decoded on each host. This used a derived scene with baked geometry and an authored camera move; it does not establish video compatibility with the unmodified `.blend`, support on other hardware, or a ranking of the two GPUs.
 
+**Blender 5.2 LTS mesh motion (source builds).** CPU `stage video --color` samples saved `location` keys on render-visible, local, unparented meshes without modifiers or constraints. Each animated mesh needs one direct action with one slot, one layer and an unshifted, unbounded keyframe strip. Integer-frame Constant, Linear and Bézier keys are supported; unkeyed axes and the saved static rotation, scale and delta transforms are preserved. Saved camera cuts still apply. Other mesh animation, including rotation, scale and visibility keys, drivers and NLA, is rejected without publishing. This does not extend Clay, EGL, aligned data passes or finals.
+
+**Blender 5.2 LTS 网格位移动画（源码构建）。** CPU `stage video --color` 可读取本地、渲染可见、无父级、修改器或约束的网格位置关键帧。每个动画网格须使用一个直接动作，且仅有一个槽、一层及一段无时间偏移、无范围限制的关键帧条带。支持整数帧的常量、线性和贝塞尔插值；保留未设关键帧的轴，以及保存的静态旋转、缩放和增量变换。保存的硬切照常生效。旋转、缩放或可见性动画、驱动器和 NLA 等不受支持，遇到时明确拒绝且不出片。此功能不适用于白模、EGL、对齐数据通道或终稿。
+
 **Static round POLY curves.**
 
 `snapshot --clay` with a saved perspective camera reads local, unparented legacy Blender 3D Curve objects with POLY splines. On **Blender 4.5 LTS**, raw and Zstandard saves must have open splines with no caps. **Blender 5.2** continues to support closed or capped-open splines instead. Both profiles require a positive full round bevel (resolution 0–32), unsmoothed Minimum twist, unit point radii and zero tilt. Modifiers, constraints, animation or drivers, custom bevel objects or profiles, trim, taper, extrusion, offset, and coincident points or undefined tangents are outside the subset.

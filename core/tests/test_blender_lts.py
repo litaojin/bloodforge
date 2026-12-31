@@ -29,12 +29,12 @@ def digest(path):
 
 class BlenderLTS(unittest.TestCase):
     def test_45_still_cut_and_object_motion(self):
-        self.check_release('BLENDER45_LTS', '4.5.18', b'BLENDER-v405', object_motion=True)
+        self.check_release('BLENDER45_LTS', '4.5.18', b'BLENDER-v405')
 
-    def test_52_still_cut_and_explicit_object_motion_refusal(self):
-        self.check_release('BLENDER52_LTS', '5.2.6', b'BLENDER17-01v0502', object_motion=False)
+    def test_52_still_cut_and_mesh_location_keys(self):
+        self.check_release('BLENDER52_LTS', '5.2.6', b'BLENDER17-01v0502')
 
-    def check_release(self, executable_env, version, header, *, object_motion):
+    def check_release(self, executable_env, version, header):
         executable = os.environ.get(executable_env)
         if not executable:
             self.skipTest(f'set {executable_env} to Blender {version}')
@@ -51,7 +51,8 @@ class BlenderLTS(unittest.TestCase):
                 '--', folder, version, env=env)
             oracle = json.loads((folder / 'oracle.json').read_text())
             self.assertEqual(oracle['version'], version)
-            for kind in ('still', 'cut', 'motion'):
+            is_52 = version.startswith('5.2.')
+            for kind in ('still', 'cut', 'motion') + (('rotation', 'precision', 'linear') if is_52 else ()):
                 with self.subTest(scene=kind):
                     results = []
                     for encoding in ('raw', 'zstd'):
@@ -59,15 +60,14 @@ class BlenderLTS(unittest.TestCase):
                             src = folder / f'{kind}-{encoding}.blend'
                             before = digest(src)
                             try:
-                                result = self.check_save(src, header, encoding, kind,
-                                                         version, object_motion, oracle)
+                                result = self.check_save(src, header, encoding, kind, version, oracle)
                                 results.append(result)
                             finally:
                                 self.assertEqual(digest(src), before, 'input changed')
                     if len(results) == 2:
                         self.assertEqual(results[0], results[1], 'raw and Zstandard differ')
 
-    def check_save(self, src, header, encoding, kind, version, object_motion, oracle):
+    def check_save(self, src, header, encoding, kind, version, oracle):
         with src.open('rb') as f:
             prefix = f.read(len(header))
         if encoding == 'zstd':
@@ -82,21 +82,42 @@ class BlenderLTS(unittest.TestCase):
         self.assertEqual(inventory['counts']['mesh_objects'], 1)
         self.assertEqual(inventory['counts']['cameras'], 1 if kind == 'still' else 2)
         self.assertEqual(inventory['frame'], {'current': 1, 'start': 1, 'end': 6, 'fps': 24})
+        if kind == 'rotation':
+            self.check_refusal(src, ['--color'], 'Blender 5.2 mesh animation supports only location keys')
+            return inventory, None
         still = kind == 'still'
         expected = oracle['samples'][src.name]
-        self.check_projection(src.name, expected, kind)
+        if kind == 'precision':
+            self.assertEqual(len(expected), 6)
+            self.assertTrue(all(s['bounds'] == expected[0]['bounds'] for s in expected))
+        elif kind == 'linear':
+            expected = expected[1:2]
+            self.assertEqual([s['frame'] for s in expected], [2])
+            left, _, right, _ = expected[0]['bounds']
+            self.assertAlmostEqual((left + right) / 2, WIDTH / 2, delta=.01)
+        else:
+            self.check_projection(src.name, expected, kind)
         output = src.with_suffix('.png' if still else '.mp4')
         args = [BIN, 'stage', 'snapshot' if still else 'video', src, '--color',
                 '--width', str(WIDTH), '--height', str(HEIGHT), '-o', output]
-        if kind == 'motion' and not object_motion:
-            result = sp.run(args, capture_output=True, text=True, timeout=30)
-            self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn('static mesh scenes cannot have object animation outside the cameras',
-                          result.stderr)
-            self.assertFalse(output.exists(), 'rejected job published an output')
-            return inventory, None
+        if kind == 'linear':
+            args += ['--time', str(1/24), '--end', str(2/24)]
         run(*args)
+        if kind == 'motion' and version.startswith('5.2.'):
+            window = src.with_suffix('.window.mp4')
+            run(*args[:-1], window, '--time', '0.041666666666666664', '--end', '0.125')
+            self.check_pixels(window, expected[1:3], False)
+            for mode in (['--clay'], ['--lit-color', '--backend', 'egl-software']):
+                self.check_refusal(src, mode, 'static mesh scenes cannot have object animation')
         return inventory, self.check_pixels(output, expected, still)
+
+    def check_refusal(self, src, mode, diagnostic):
+        output = src.with_suffix('.refused.mp4')
+        result = sp.run([BIN, 'stage', 'video', src, *mode, '-o', output],
+                        capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(diagnostic, result.stderr)
+        self.assertFalse(output.exists(), 'rejected job published an output')
 
     def check_projection(self, name, expected, kind):
         still = kind == 'still'
