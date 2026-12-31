@@ -66,7 +66,7 @@ priv fn project_egl_lights(egl: u64, lights: ProjectEglLights, stage: StageWorld
 
 priv fn project_preview_world(doc: std.json.DocNode, project: StageProject, time: f64) -> StageWorld fails { StageError } {
     let nodes = project.nodes.clone()
-    let _ = animate(doc, project.indices, mut nodes, project.duration, time)?
+    let _ = animate(doc, project.indices, mut nodes, project.timeline, time)?
     world_matrices(nodes, project.indices)?
 }
 

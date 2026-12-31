@@ -102,10 +102,12 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | 透视裁剪、深度缓冲光栅化和白模面着色。 |
 | [`core/preview_video.blood`](../core/preview_video.blood) | 采样时间线，将 RGB 帧送入 FFmpeg 编码为 H.264 MP4。 |
 | [`core/stage_output.blood`](../core/stage_output.blood) | 发布暂存产物且不替换已有文件。 |
+| [`core/stage_events.blood`](../core/stage_events.blood) | 将命名事件和帧偏移解析为经过校验的动画关键帧。 |
 | [`core/stage_transform.blood`](../core/stage_transform.blood) | 原生变换矩阵、相机朝向和关键帧插值。 |
 | [`core/stage_validation.blood`](../core/stage_validation.blood) | 校验原生场景的摄影机、灯光、贴图、材质和网格绑定。 |
 | [`core/main_tests.blood`](../core/main_tests.blood) | 用 Blood 编写的原生几何测试。 |
 | [`core/tests/test_core.py`](../core/tests/test_core.py) | 运行编译后的程序，检查面绕序、拓扑、变换和非法输入。 |
+| [`core/tests/test_events.py`](../core/tests/test_events.py) | 验证逐帧检查、事件驱动接触、裁剪时钟及非法引用拒绝。 |
 | [`core/tests/test_stage.py`](../core/tests/test_stage.py) | 原生 Stage 子进程测试，覆盖非法工程和不安全的资产路径。 |
 | [`core/tests/test_launcher.py`](../core/tests/test_launcher.py) | 验证 Shell 启动脚本与原生 CLI，无需 Python 运行时。 |
 | [`glb-animation.glb`](../core/tests/fixtures/glb-animation.glb), [`glb-animation.oracle.json`](../core/tests/fixtures/glb-animation.oracle.json) | 用于独立验证 GLB 动画读取和采样的参考数据。 |

@@ -128,30 +128,21 @@ priv fn node_transform(row: std.json.DocNode, name: str) -> StageTransform fails
 }
 
 // Validate every key, but retain only the two keys bracketing the requested time.
-priv fn sample_track(row: std.json.DocNode, path: str, label: str, duration: f64, time: f64) -> [f64; 4]
+priv fn sample_track(row: std.json.DocNode, path: str, label: str, times: Vec<f64>, time: f64) -> [f64; 4]
     fails { StageError } {
     let interpolation = if row.get("interpolation").is_some() { required_string(row, "interpolation", label)? } else { "LINEAR" }
     if interpolation != "LINEAR" && interpolation != "STEP" {
         fail StageError { reason: "$label: interpolation must be LINEAR or STEP" }
     }
-    let .Some(times) = row.get("times") else { fail StageError { reason: "$label: missing times" } }
     let .Some(values) = row.get("values") else { fail StageError { reason: "$label: missing values" } }
-    if !times.is_array() || !values.is_array() || times.len() == 0 || times.len() != values.len() {
-        fail StageError { reason: "$label: expected matching nonempty key arrays" }
-    }
     let size: u64 = if path == "rotation" { 4 } else { 3 }
-    let ti = times.elems()
     let vi = values.elems()
     let previous: f64 = -1.0
     let left_at: f64 = -1.0
     let right_at: f64 = -1.0
     let left: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
     let right = left
-    while ti.next(times) is .Some(raw_at) {
-        let at = finite_number(raw_at, label)?
-        if at < 0.0 || at > duration || at <= previous {
-            fail StageError { reason: "$label: key times must strictly increase within the duration" }
-        }
+    for at in times {
         let .Some(raw_value) = vi.next(values) else { fail StageError { reason: "$label: missing key value" } }
         let value = vector(raw_value, size, label)?
         if path == "rotation" { value = normalize(value)? }

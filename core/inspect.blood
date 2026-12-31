@@ -112,10 +112,10 @@ priv fn project_nodes(doc: std.json.DocNode, meshes: Scene, mut materials: Map<s
     result
 }
 
-priv fn animate(doc: std.json.DocNode, indices: Map<str, u64>, mut nodes: Vec<StageNode>, duration: f64, time: f64) -> u64
+priv fn animate(doc: std.json.DocNode, indices: Map<str, u64>, mut nodes: Vec<StageNode>, timeline: StageTimeline, time: f64) -> u64
     fails { StageError } {
     let .Some(rows) = doc.get("tracks") else { return 0 }
-    if !rows.is_array() { fail StageError { reason: "project tracks: expected an array" } }
+    let track: u64 = 0
     let seen: Set<u64> = Set.new()
     let elems = rows.elems()
     while elems.next(rows) is .Some(row) {
@@ -130,7 +130,8 @@ priv fn animate(doc: std.json.DocNode, indices: Map<str, u64>, mut nodes: Vec<St
             _ => fail StageError { reason: "invalid track path: $path" },
         }
         if !seen.insert(3*index+channel) { fail StageError { reason: "duplicate track: $label" } }
-        let value = sample_track(row, path, label, duration, time)?
+        let value = sample_track(row, path, label, timeline.keys[track], time)?
+        track += 1
         if channel == 0 { nodes[index].transform.translation = value }
         if channel == 1 { nodes[index].transform.rotation = value }
         if channel == 2 { nodes[index].transform.scale = value }
@@ -197,7 +198,7 @@ priv fn scene_frame(time: f64, fps: u64) -> u64 fails { StageError } {
     let scaled = time * fps.to_f64()
     let frame = std.f64.round(scaled)
     if time < 0.0 || time > 120.0 || std.f64.abs(scaled - frame) > 1e-9 {
-        fail StageError { reason: "shots require duration and trim times on integer scene frames" }
+        fail StageError { reason: "duration and trims must land on integer scene frames" }
     }
     frame.to_u64()
 }
@@ -237,6 +238,7 @@ priv fn project_shots(doc: std.json.DocNode, nodes: Vec<StageNode>, indices: Map
 
 priv struct StageProject {
     shots: Vec<StageShot>
+    timeline: StageTimeline
     fps: u64
     duration: f64
     base: str
@@ -248,7 +250,7 @@ priv struct StageProject {
 
 priv fn load_stage_project(doc: std.json.DocNode, path: str) -> StageProject needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed } {
-    check_fields(doc, ["version", "fps", "duration", "geometry", "nodes", "materials", "textures", "tracks", "shots"], "project")?
+    timeline_fields(doc, ["version", "fps", "duration", "geometry", "nodes", "materials", "textures", "tracks", "shots", "events"], "project")?
     let .Some(version) = doc.get("version") else { fail StageError { reason: "expected project version 1" } }
     if (version.as_f64() ?? 0.0) != 1.0 { fail StageError { reason: "expected project version 1" } }
     let fps: u64 = 24
@@ -267,11 +269,50 @@ priv fn load_stage_project(doc: std.json.DocNode, path: str) -> StageProject nee
     let indices: Map<str, u64> = Map.new()
     for i in 0..nodes.len() { indices.insert(nodes[i].name.clone(), i) }
     let shots = project_shots(doc, nodes, indices, duration, fps)?
-    StageProject { shots: move shots, fps, duration, base: move base, textures: move textures, meshes: move meshes,
+    let timeline = project_timeline(doc, duration, fps)?
+    StageProject { timeline: move timeline, shots: move shots, fps, duration, base: move base, textures: move textures, meshes: move meshes,
                    nodes: move nodes, indices: move indices }
 }
 
-priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
+priv fn write_frame_pose(mut w: std.json.Writer, frame: u64, shots: Vec<StageShot>, nodes: Vec<StageNode>,
+                         world: StageWorld, events: Map<str, u64>) fails { StageError } {
+    w.field_u64("frame", frame)
+    if shots.is_empty() {
+        w.key("active_shot")
+        w.null()
+        w.key("active_camera")
+        w.null()
+    }
+    for shot in shots {
+        if frame >= shot.start && frame < shot.end {
+            w.field_str("active_shot", shot.id)
+            w.field_str("active_camera", nodes[shot.camera].name)
+            break
+        }
+    }
+    w.key("events")
+    w.begin_object()
+    events.for_each { id, at => w.field_u64(id, at) }
+    w.end_object()
+    w.key("world_transforms")
+    w.begin_object()
+    for index in world.order {
+        w.key(nodes[index].name)
+        w.begin_array()
+        for row in world.matrices[index].rows {
+            w.begin_array()
+            for value in row {
+                if !std.f64.is_finite(value) { fail StageError { reason: "non-finite world transform" } }
+                w.f64(value)
+            }
+            w.end_array()
+        }
+        w.end_array()
+    }
+    w.end_object()
+}
+
+priv fn inspect_project(path: str, seconds: f64, frame: Option<u64>) -> str needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let source = std.sys.Fs.read_text(path)?
     let parsed = std.json.Doc.parse(source)?
@@ -279,6 +320,12 @@ priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
     let project = load_stage_project(doc, path)?
     let fps = project.fps
     let duration = project.duration
+    let time = seconds
+    if frame is .Some(index) {
+        let total = scene_frame(duration, fps)?
+        if index >= total { fail StageError { reason: "frame must be in [0, $total)" } }
+        time = index.to_f64()/fps.to_f64()
+    }
     if !std.f64.is_finite(time) || time < 0.0 || time > duration {
         fail StageError { reason: "time must be finite and within the scene duration" }
     }
@@ -286,7 +333,7 @@ priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
     let textures = project.textures
     let nodes = project.nodes
     let indices = project.indices
-    let tracks = animate(doc, indices, mut nodes, duration, time)?
+    let tracks = animate(doc, indices, mut nodes, project.timeline, time)?
     let world = world_matrices(nodes, indices)?
     let w = std.json.Writer.new()
     w.begin_object()
@@ -310,6 +357,7 @@ priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
     for texture in textures { w.str(texture) }
     w.end_array()
     w.field_u64("tracks", tracks)
+    if frame is .Some(index) { write_frame_pose(mut w, index, project.shots, nodes, world, project.timeline.events)? }
     w.key("positions")
     w.begin_object()
     for index in world.order {
@@ -328,8 +376,8 @@ priv fn inspect_project(path: str, time: f64) -> str needs { std.sys.Fs }
 }
 
 priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    if argv.len() != 3 && (argv.len() != 5 || argv[3] != "--time") {
-        std.sys.Stdio.eprintln("usage: bloodforge stage inspect SCENE.bfs.json|SCENE.glb|SCENE.blend [--time SECONDS]")
+    if argv.len() != 3 && (argv.len() != 5 || (argv[3] != "--time" && argv[3] != "--frame")) {
+        std.sys.Stdio.eprintln("usage: bloodforge stage inspect SCENE.bfs.json|SCENE.glb|SCENE.blend [--time SECONDS | --frame N (project only)]")
         return 2
     }
     let path = argv[2]
@@ -341,7 +389,15 @@ priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
         return 1
     }
     let time: f64 = 0.0
-    if argv.len() == 5 {
+    let frame: Option<u64> = .None
+    if argv.len() == 5 && argv[3] == "--frame" {
+        let index = std.num.parse_u64(argv[4]) ?? std.u64.MAX
+        if is_glb || is_blend || index == std.u64.MAX {
+            std.sys.Stdio.eprintln("bloodforge stage: --frame requires a project and a nonnegative integer frame")
+            return 2
+        }
+        frame = .Some(index)
+    } else if argv.len() == 5 {
         time = std.num.parse_f64(argv[4]) catch {
             std.Malformed { .. } => {
                 std.sys.Stdio.eprintln("bloodforge stage: invalid time")
@@ -349,7 +405,7 @@ priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
             }
         }
     }
-    let output = inspect_stage_input(path, time, is_glb, is_blend) catch {
+    let output = inspect_stage_input(path, time, frame, is_glb, is_blend) catch {
         StageError { reason } => {
             std.sys.Stdio.eprintln("bloodforge stage: $reason")
             return 1
@@ -377,9 +433,9 @@ priv fn stage_inspect(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } 
     0
 }
 
-priv fn inspect_stage_input(path: str, time: f64, is_glb: bool, is_blend: bool) -> str needs { std.sys.Fs }
+priv fn inspect_stage_input(path: str, time: f64, frame: Option<u64>, is_glb: bool, is_blend: bool) -> str needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
     if is_blend { return inspect_blend(path, time)? }
     if is_glb { return inspect_glb(path, time)? }
-    inspect_project(path, time)?
+    inspect_project(path, time, frame)?
 }

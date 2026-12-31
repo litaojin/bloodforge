@@ -1,0 +1,107 @@
+namespace bloodforge
+
+// Resolve once, before opening an encoder. Keys stay in track order; all
+// consumers sample the same seconds, including legacy off-grid time queries.
+priv struct StageTimeline {
+    events: Map<str, u64>
+    keys: Vec<Vec<f64>>
+    has_frames: bool
+}
+
+// DocNode.get takes the last occurrence. Ambiguous clocks must not depend on member order.
+priv fn timeline_fields(row: std.json.DocNode, allowed: [str], label: str) fails { StageError } {
+    check_fields(row, allowed, label)?
+    let seen: Set<str> = Set.new()
+    let fields = row.fields()
+    while fields.next(row) is .Some(field) {
+        let name = field.key_str()
+        if !seen.insert(name.clone()) { fail StageError { reason: "$label: duplicate field $name" } }
+    }
+}
+
+priv fn project_events(doc: std.json.DocNode, duration: f64, fps: u64) -> Map<str, u64> fails { StageError } {
+    let events: Map<str, u64> = Map.new()
+    let .Some(rows) = doc.get("events") else { return events }
+    if !rows.is_array() { fail StageError { reason: "events: expected an array" } }
+    let total = scene_frame(duration, fps)?
+    let elems = rows.elems()
+    while elems.next(rows) is .Some(row) {
+        let label = "events[${events.len()}]"
+        timeline_fields(row, ["id", "frame"], label)?
+        let id = required_string(row, "id", label)?
+        if !valid_name(id) { fail StageError { reason: "$label: invalid event id" } }
+        if events.contains(id) { fail StageError { reason: "$label: duplicate event id $id" } }
+        let .Some(value) = row.get("frame") else { fail StageError { reason: "$label: missing frame" } }
+        let frame = value.as_u64() ?? std.u64.MAX
+        if frame >= total { fail StageError { reason: "$label: expected integer frame in [0, $total)" } }
+        events.insert(move id, frame)
+    }
+    events
+}
+
+priv fn resolve_frame(key: std.json.DocNode, events: Map<str, u64>, total: u64, label: str) -> u64 fails { StageError } {
+    if key.is_object() {
+        timeline_fields(key, ["event", "offset"], label)?
+        let id = required_string(key, "event", label)?
+        if !valid_name(id) { fail StageError { reason: "$label: invalid event id" } }
+        let .Some(frame) = events.lookup(id) else { fail StageError { reason: "$label: unknown event $id" } }
+        let .Some(value) = key.get("offset") else { fail StageError { reason: "$label: missing event offset" } }
+        let .Some(offset) = value.as_i64() else { fail StageError { reason: "$label: expected signed integer offset" } }
+        // Bound before adding; even the most negative i64 must not be negated.
+        if offset < -frame.to_i64() || offset >= (total - frame).to_i64() {
+            fail StageError { reason: "$label: offset from $id resolves outside [0, $total)" }
+        }
+        return (frame.to_i64() + offset).to_u64()
+    }
+    let frame = key.as_u64() ?? std.u64.MAX
+    if frame >= total { fail StageError { reason: "$label: expected integer frame in [0, $total) or event with offset" } }
+    frame
+}
+
+priv fn track_keys(row: std.json.DocNode, frames: bool, events: Map<str, u64>, duration: f64, fps: u64,
+                   label: str) -> Vec<f64> fails { StageError } {
+    if frames {
+        timeline_fields(row, ["node", "path", "frames", "times", "values", "interpolation"], label)?
+    }
+    if frames == row.get("times").is_some() {
+        fail StageError { reason: "$label: supply exactly one of times or frames" }
+    }
+    let field = if frames { "frames" } else { "times" }
+    let .Some(raw) = row.get(field) else { fail StageError { reason: "$label: missing $field" } }
+    if !raw.is_array() || raw.len() == 0 { fail StageError { reason: "$label.$field: expected nonempty array" } }
+    let .Some(values) = row.get("values") else { fail StageError { reason: "$label.$field: missing values" } }
+    if !values.is_array() || raw.len() != values.len() {
+        fail StageError { reason: "$label.$field: expected matching nonempty key arrays" }
+    }
+    let total = if frames { scene_frame(duration, fps)? } else { 0 }
+    let times: Vec<f64> = []
+    let entries = raw.elems()
+    let previous: f64 = -1.0
+    while entries.next(raw) is .Some(key) {
+        let at = if frames {
+            resolve_frame(key, events, total, "$label.frames[${times.len()}]")?.to_f64()/fps.to_f64()
+        } else { finite_number(key, label)? }
+        if at < 0.0 || at <= previous || (!frames && at > duration) {
+            fail StageError { reason: "$label.$field: key times must strictly increase within the duration" }
+        }
+        times.push(at)
+        previous = at
+    }
+    times
+}
+
+priv fn project_timeline(doc: std.json.DocNode, duration: f64, fps: u64) -> StageTimeline fails { StageError } {
+    let events = project_events(doc, duration, fps)?
+    let keys: Vec<Vec<f64>> = []
+    let has_frames = false
+    if doc.get("tracks") is .Some(rows) {
+        if !rows.is_array() { fail StageError { reason: "project tracks: expected an array" } }
+        let elems = rows.elems()
+        while elems.next(rows) is .Some(row) {
+            let frames = row.get("frames").is_some()
+            if frames { has_frames = true }
+            keys.push(track_keys(row, frames, events, duration, fps, "tracks[${keys.len()}]")?)
+        }
+    }
+    StageTimeline { has_frames, events: move events, keys: move keys }
+}
