@@ -318,6 +318,8 @@ class BlendFinalsTests(unittest.TestCase):
             self.assertEqual((w, h), (128, 96))
             self.assertEqual(tags['bfSavedFrame'], ('int', struct.pack('<i', sample['frame'])))
             self.assertEqual(tags['bfClipIndex'], ('int', struct.pack('<i', i)))
+            # Job ID from the original Blender-only renderer on this exact trim.
+            self.assertEqual(tags['bfJob'], ('string', b'620dda267e62e05838d82d67231bd9067c369d8d8e8867833c0f4a3208b06d08'))
             # Fit an unweighted centroid of fully covered red interior pixels;
             # half-pixel tolerance would ignore sampling at the silhouettes.
             red = [(j%w+.5, j//w+.5) for j, (r, g, b) in enumerate(rgb) if r > .8 and r > max(g, b)*8]

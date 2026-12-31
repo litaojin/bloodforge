@@ -55,26 +55,26 @@ priv fn finals_exr_header(w: u64, h: u64, aspect: f32, job: str, frame: i64, ind
     out
 }
 
-priv fn finals_validate_frame(path: str, w: u64, h: u64, aspect: f32, job: str, frame: i64, i: u64, header_len: u64)
+priv fn finals_validate_frame(project: bool, path: str, w: u64, h: u64, aspect: f32, job: str, frame: i64, i: u64, header_len: u64)
     -> bool needs { std.sys.Fs } fails { StageError } {
     let total = header_len+(8+12*w)*h
     let file = std.sys.Fs.read_regular_bounded_nofollow(path, total) catch {
         err => {
             if err.kind == .NotFound { return false }
-            fail finals_error("invalid completed frame (cannot read regular EXR): $path")
+            fail job_error(project, "invalid completed frame (cannot read regular EXR): $path")
         },
     }
     let raw = file.view_of()
-    if raw.len() != total { fail finals_error("invalid completed frame (wrong EXR length): $path") }
+    if raw.len() != total { fail job_error(project, "invalid completed frame (wrong EXR length): $path") }
     let hash = std.enc.hex_str(std.hash.blake3(raw[header_len..total]))
     let expected = finals_exr_header(w, h, aspect, job, frame, i, hash)
     if raw[0..header_len] != expected.view_of() {
-        fail finals_error("invalid completed frame (header, job, index or checksum): $path")
+        fail job_error(project, "invalid completed frame (header, job, index or checksum): $path")
     }
     true
 }
 
-priv fn finals_publish(output: str, header: [u8], rows: [u8])
+priv fn finals_publish(project: bool, output: str, header: [u8], rows: [u8])
     needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
     let staging = std.sys.AtomicFile.create(output, 384)?
     try {
@@ -91,7 +91,7 @@ priv fn finals_publish(output: str, header: [u8], rows: [u8])
     std.sys.Fs.close(move fd)?
     std.sys.Fs.link_os(source, std.path.OsPath.from_str(output)) catch {
         err => {
-            if err.kind == .Exists { fail finals_error("output already exists: $output") }
+            if err.kind == .Exists { fail job_error(project, "output already exists: $output") }
             fail err
         },
     }

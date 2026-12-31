@@ -111,6 +111,12 @@ bloodforge stage finals "$shot" --time .5 --end 2.25 --width 160 --height 96 --s
 bloodforge stage finals "$shot" --time .5 --end 2.25 --width 160 --height 96 --spp 4 --depth 2 --resume -o finals
 ```
 
+**仅源码版，不含 v0.8.0**：[工程终稿](../stage/README.md#project-finals-source-build) 在 CPU 上按镜头表、事件关键帧和父子层级采样。只用刚性机位、不透明纯色材质与固定棚拍光照；拒绝纹理和灯光节点。起止秒数须对齐整帧，不含结束帧。将 `--probe` 换成 `-o night-job` 开始渲染，中断后换成 `--resume -o night-job`，不要改动工程或 `.bf` 文件的任何字节。
+
+```sh
+bloodforge stage finals examples/night-shift/night.bfs.json --shots --width 320 --height 180 --spp 4 --depth 2 --threads 4 --probe
+```
+
 ## 命令速查
 
 | 要做什么 | 命令 | 输出 |

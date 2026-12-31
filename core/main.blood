@@ -329,7 +329,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         return stage_blend_beauty(argv)
     }
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "finals" {
-        return stage_blend_finals(argv)
+        return stage_finals(argv)
     }
     if argv.len() != 1 {
         std.sys.Stdio.eprintln("usage: bloodforge INPUT.bf | bloodforge stage <inspect|review|export|snapshot|video|preflight|beauty|finals> ...")

@@ -111,6 +111,12 @@ If interrupted, wait for the writer to stop and resume with the same executable,
 bloodforge stage finals "$shot" --time .5 --end 2.25 --width 160 --height 96 --spp 4 --depth 2 --resume -o finals
 ```
 
+**Source build only, not v0.8.0:** [Project finals](../stage/README.md#project-finals-source-build) follow the native shot list, event keys and parent animation on CPU. Use rigid cameras, opaque solid colors and fixed studio lighting; textures and light nodes are rejected. Both trims are frame-aligned seconds, end exclusive. Replace `--probe` with `-o night-job` to render, or `--resume -o night-job` after interruption. Keep both the project and `.bf` bytes unchanged.
+
+```sh
+bloodforge stage finals examples/night-shift/night.bfs.json --shots --width 320 --height 180 --spp 4 --depth 2 --threads 4 --probe
+```
+
 ## Command reference
 
 | Task | Command | Result |

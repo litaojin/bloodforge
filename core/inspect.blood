@@ -65,12 +65,13 @@ priv fn safe_asset(base: str, relative: str) -> str needs { std.sys.Fs }
     resolved
 }
 
-priv fn project_meshes(doc: std.json.DocNode, base: str, bounded: bool) -> Scene needs { std.sys.Fs }
+priv fn project_meshes(doc: std.json.DocNode, base: str, bounded: bool, mut digest: [u8; 32]) -> Scene needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed } {
     if doc.get("geometry").is_none() { return Scene { objects: [] } }
     let path = safe_asset(base, required_string(doc, "geometry", "project")?)?
     if !path.ends_with(".bf") { fail StageError { reason: "geometry must reference a .bf script" } }
     let source = if bounded { std.sys.Fs.read_regular_bounded(path, 1048576)?.to_str()? } else { std.sys.Fs.read_text(path)? }
+    if bounded { digest = std.hash.blake3(source) }
     parse_meshes(source, if bounded { 1000000 } else { std.u64.MAX }) catch {
         ScriptError { line, reason } => fail StageError { reason: "$path: line $line: $reason" }
     }
@@ -237,6 +238,7 @@ priv fn project_shots(doc: std.json.DocNode, nodes: Vec<StageNode>, indices: Map
 }
 
 priv struct StageProject {
+    geometry_digest: [u8; 32] = [0; 32] // bounded inputs only
     shots: Vec<StageShot>
     timeline: StageTimeline
     fps: u64
@@ -269,13 +271,14 @@ priv fn load_stage_inputs(doc: std.json.DocNode, path: str, bounded: bool) -> St
     let base = std.path.parent(absolute) catch { NotFound { .. } => "/" }
     let textures = project_textures(doc, base)?
     let materials = project_materials(doc, textures)?
-    let meshes = project_meshes(doc, base, bounded)?
+    let geometry_digest: [u8; 32] = [0; 32]
+    let meshes = project_meshes(doc, base, bounded, mut geometry_digest)?
     let nodes = project_nodes(doc, meshes, mut materials)?
     let indices: Map<str, u64> = Map.new()
     for i in 0..nodes.len() { indices.insert(nodes[i].name.clone(), i) }
     let shots = project_shots(doc, nodes, indices, duration, fps)?
     let timeline = project_timeline(doc, duration, fps)?
-    StageProject { timeline: move timeline, shots: move shots, fps, duration, base: move base, textures: move textures, meshes: move meshes,
+    StageProject { geometry_digest, timeline: move timeline, shots: move shots, fps, duration, base: move base, textures: move textures, meshes: move meshes,
                    nodes: move nodes, indices: move indices }
 }
 

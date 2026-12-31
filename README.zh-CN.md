@@ -29,6 +29,7 @@ BloodForge 是面向视频制作的脚本式 3D 搭景和预演工具。几何�
 - 源码版支持 `stage video --shots` 按[原生镜头表](stage/README.md)切镜（不含 v0.8.0）。
 - [《夜班》](stage/README.md#night-shift)：用原生工程生成三镜短片，比较两次独立重拍（源码版）。
 - 源码版按同一镜头表导出 [CPU 深度、相机空间法线与对象 ID](stage/README.md#project-numeric-passes-source-build)，无需 FFmpeg。
+- 源码版可用 `stage finals PROJECT.bfs.json --shots` [按镜头表做 CPU 路径追踪](stage/README.md#project-finals-source-build)，续跑线性 EXR 序列时保留已校验的帧。仅支持不透明纯色材质和固定棚拍光照。
 - 源码版支持[事件关键帧](stage/README.md#event-keys-source-build)，可用 `stage inspect PROJECT.bfs.json --frame 108` 检查工程姿态。
 - 为 `.bfs.json` 工程渲染白模预览，为受支持的 `.blend` 渲染白模或无光照彩色预览，也可用内置 CPU 路径追踪器渲染 Blender 单帧。[秋林书房示例](examples/autumn/README.md)说明如何直接使用私有 `.blend` 场景。
 
