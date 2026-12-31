@@ -59,6 +59,49 @@ Each track uses either `times` (seconds) or `frames`; different tracks may use d
 
 `--frame` is project-only and exclusive with `--time`. It adds `frame`, `active_shot` and `active_camera` (ID and node name, both null without shots), `events` (ID → frame), and `world_transforms` (node name → three affine rows, implicit fourth row `[0,0,0,1]`). The first three columns include orientation and scale; the last column matches `positions`. Default inspection and `--time` retain the old report.
 
+### Director review (source build)
+
+Keep the clean, full-length shot-list video. `stage review` reads only a native project and a notes file; it writes one sidecar to stdout without rendering or starting an encoder. Edit the notes and repeat. Use the same scene revision and frame-zero video in your player; no video identity check or trim remapping is performed.
+
+For a 24 fps test, save `props.bf`:
+
+```text
+box TableTop 1.66 0.9 0.125
+move TableTop 0 0 -0.0625
+cylinder Foot 0.132 0.044 32
+```
+
+Save `edit.bfs.json` beside it:
+
+```json
+{"version":1,"fps":24,"duration":6,"geometry":"props.bf",
+ "nodes":[{"name":"Wide","camera":{},"translation":[0,-3,1],"look_at":[0,0,0]}],
+ "shots":[{"id":"entry","camera":"Wide","start":0,"end":144}],
+ "events":[{"id":"cup_lands","frame":108}],
+ "tracks":[{"node":"Foot","path":"translation","frames":[0,108],"values":[[0,0,1],[0,0,0.022]]}]}
+```
+
+Save `notes.json`:
+
+```json
+{"version":1,"framing":{"entry":"全景"},
+ "cues":[{"start":0,"end":{"event":"cup_lands","offset":0},"action":"放下杯子","check":"运动方向"},
+         {"start":108,"end":144,"action":"松手","check":"杯底贴桌"}],
+ "contact":{"event":"cup_lands","object":"Foot","surface":"TableTop"}}
+```
+
+```sh
+bloodforge stage review edit.bfs.json --notes notes.json --format json > review.json
+bloodforge stage review edit.bfs.json --notes notes.json --format srt > review.srt
+bloodforge stage review edit.bfs.json --notes notes.json --format ass --debug > debug.ass
+```
+
+- Supply exactly one `framing` label per shot and contiguous, nonempty `[start,end)` cues spanning the full edit. An endpoint is an integer frame or one event plus a signed integer offset. Only the final end may equal the frame count. Use plain single-line UTF-8, no controls, angle brackets, braces or backslashes. Maximum display columns: framing 16, shot/camera/event 24 each, object/surface 32 each, action/check 72 each (256 bytes per field).
+- One upright box or cylinder over a level box aligned to world X/Y. For every integer frame, transform the real vertices (including `.bf` transforms and sampled parents). `gap_m` = lowest object Z minus highest surface Z. The first fully contained XY footprint within ±1e-8 m of zero after a positive gap above tolerance is the observed landing. `passed` requires that frame to match the event, all earlier gaps to exceed tolerance and contact to hold through the end. No continuous collision test or general physics. Move **only** the second track key to 110 for `delta_frames: 2`; raise its Z to 0.023 for a miss.
+- JSON v1 reports `expected_frame`, nullable `actual_frame` and `delta_frames` (actual − expected), and `frames` with zero-based scene and local clocks, shot, camera, intent, containment, signed gap and countdown (expected − frame). Debug adds the world bottom bounds centre and its displacement from the previous sample in metres (no step at frame zero). A mismatch is data, exit 0. Usage errors exit 2; invalid inputs exit 1 before stdout.
+- SRT uses nearest milliseconds. ASS floors absolute boundaries to centiseconds at 1280×720. Install Noto Sans CJK SC or a suitable player fallback for Chinese. White is intent, green a measured pass from contact onward, red a failed check. No fonts are embedded.
+- Limits: 4 MiB scene, 1 MiB each notes and geometry, one million mesh vertices, 512 MiB scene bytes × frames, five million (nodes + track keys + contact vertices) × frames. Existing Stage duration and fps limits apply.
+
 ## Direct Blender file input
 
 Use the installed `bloodforge` or substitute `bin/bloodforge` after `make`. `stage inspect`, `stage snapshot --clay` / `--color`, and `stage beauty` open 64-bit little-endian Blender 4.5 LTS (`BLENDER-v405`) and Blender 5.2 files, raw or Zstandard-compressed, read-only. Source builds also support bounded video previews from 4.5 and 5.3; 4.5 excludes Layout and aligned control passes. See [finals](#resumable-path-traced-finals-source-build) for its narrower geometry and animation limits. No GLB conversion is required. 32-bit or big-endian files and gzip are unsupported.

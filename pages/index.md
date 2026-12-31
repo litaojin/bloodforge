@@ -145,6 +145,25 @@ bloodforge stage inspect out/room.glb --time 1.5
 
 源码版用 `bloodforge stage inspect PROJECT.bfs.json --frame 108` 替代 `--time`，在 `positions` 之外查看镜头 ID、机位名（无镜头表时两者均为 null）、事件帧和 3×4 世界变换矩阵。按[事件关键帧示例](../stage/README.md#event-keys-source-build)声明顶层 `"events":[{"id":"cup_lands","frame":108}]`，在需要的轨道上用 `frames` 替代 `times`，每项为整数帧或单层引用（如 `{"event":"cup_lands","offset":-1}`，即第 107 帧）。事件 ID 唯一，偏移为有符号整数，解算后的键须严格递增。时长须对应整帧，事件、键和检查帧均在 `[0, duration × fps)` 内。切点仍须写整数；含帧轨道的工程不能导出 GLB。
 
+### 导演审片（源码版）
+
+保留干净整片，不重新渲染。使用带镜头表的原生工程和[配套样例及限制](../stage/README.md#director-review-source-build)。`notes.json` 版本 1 的 `framing` 按镜头 ID 逐一填写景别；`cues` 用连续半开区间 `[start,end)` 覆盖整片，填写 `action` 和 `check`，端点可写整数帧或事件加一层整数偏移。`contact` 指定一个事件、接触物和承托面。例如 144 帧、事件在第 108 帧：
+
+```json
+{"version":1,"framing":{"entry":"全景"},
+ "cues":[{"start":0,"end":{"event":"cup_lands","offset":0},"action":"放下杯子","check":"运动方向"},
+         {"start":108,"end":144,"action":"松手","check":"杯底贴桌"}],
+ "contact":{"event":"cup_lands","object":"Foot","surface":"TableTop"}}
+```
+
+```sh
+bloodforge stage review edit.bfs.json --notes notes.json --format json > review.json
+bloodforge stage review edit.bfs.json --notes notes.json --format srt > review.srt
+bloodforge stage review edit.bfs.json --notes notes.json --format ass --debug > debug.ass
+```
+
+任选 JSON、可编辑 SRT 或带样式 ASS；末尾加 `--debug` 显示世界坐标、逐帧位移和有符号间隙。仅支持竖直箱体或圆柱落在水平、轴对齐的箱体上，投影须完全落在台面内。从上方接近后首次接触为 `actual_frame`，须与 `expected_frame` 一致并持续到片尾。`delta_frames` 为实测减预期，延迟为正，未落地时实测和差值均为 null。看 `passed` 而非退出码。用支持中文字体的播放器在未裁剪原片上加载 ASS，白色为意图，绿色为实测通过，红色为不符。
+
 ## 常见问题
 
 - **找不到命令**：检查架构和安装路径，或用解压后的程序绝对路径运行；不要误用源码启动脚本。

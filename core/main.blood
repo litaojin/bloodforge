@@ -1,6 +1,7 @@
 namespace bloodforge
 
 priv struct Mesh {
+    primitive: str = ""
     name: str
     vertices: Vec<[f64; 3]>
     faces: Vec<[u64; 3]>
@@ -264,6 +265,11 @@ priv fn primitive(cmd: str, name: str, args: Vec<str>, line: u64) -> Mesh fails 
 }
 
 priv fn parse(source: str) -> Scene fails { ScriptError } {
+    parse_meshes(source, std.u64.MAX)?
+}
+
+priv fn parse_meshes(source: str, vertex_limit: u64) -> Scene fails { ScriptError } {
+    let remaining = vertex_limit
     let objects: Vec<Mesh> = []
     let indices: Map<str, u64> = Map.new()
     let line: u64 = 0
@@ -281,6 +287,9 @@ priv fn parse(source: str) -> Scene fails { ScriptError } {
         if cmd == "box" || cmd == "sphere" || cmd == "cylinder" {
             if index.is_some() { fail ScriptError { line, reason: "duplicate object: $name" } }
             let obj = primitive(cmd, name, args, line)?
+            if obj.vertices.len() > remaining { fail ScriptError { line, reason: "geometry vertex limit exceeded" } }
+            remaining -= obj.vertices.len()
+            obj.primitive = cmd.clone()
             indices.insert(name.clone(), objects.len())
             objects.push(move obj)
             continue
@@ -304,6 +313,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "inspect" {
         return stage_inspect(argv)
     }
+    if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "review" {
+        return stage_review(argv)
+    }
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "preflight" {
         return stage_blend_video_preflight(argv)
     }
@@ -320,7 +332,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         return stage_blend_finals(argv)
     }
     if argv.len() != 1 {
-        std.sys.Stdio.eprintln("usage: bloodforge INPUT.bf | bloodforge stage <inspect|export|snapshot|video|preflight|beauty|finals> ...")
+        std.sys.Stdio.eprintln("usage: bloodforge INPUT.bf | bloodforge stage <inspect|review|export|snapshot|video|preflight|beauty|finals> ...")
         return 2
     }
     let path = argv[0]
