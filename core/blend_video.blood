@@ -32,6 +32,7 @@ priv struct BlendVideoInput {
     material_output: BlendOutputPolicy
     omitted_fonts: u64 = 0
     allow_folded_quad: bool = false
+    reject_folded_quad: bool = false
 }
 
 priv struct BlendVideoTimeline {
@@ -276,9 +277,9 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
     let shape_seen = false
     let legacy = allow_preview_geometry && ctx.blocks.version is .V45
     let parent_preview = legacy || (allow_preview_geometry && ctx.blocks.version is .V53)
-    // Clay, Color and lit Color share these samples. Preview geometry excludes
-    // Layout, aligned data passes and finals.
-    let mesh_location = allow_preview_geometry && ctx.blocks.version is .V52
+    // Data passes share the location samples, not extended preview geometry
+    // (curves, bevels, other versions' tracks) or preview material handling.
+    let mesh_location = ctx.blocks.version is .V52 && (allow_preview_geometry || options.data_pass != .Off)
     let seen: Set<u64> = Set.new()
     let materials: Set<u64> = Set.new()
     let geometry: u64 = 0
@@ -663,7 +664,14 @@ priv fn blend_cache_video_topology(source: BlendVideoInput, item: BlendVideoObje
                 if ctx.blocks.version is .V45 { return .None }
                 fail blend_video_error("generated Bevel face exceeds video topology limits")
             }
-            if !source.allow_folded_quad || first-start != 4 || !blend_video_folded_quad(positions, refs, mut tess) {
+            let folded = (source.allow_folded_quad || source.reject_folded_quad) && first-start == 4 &&
+                         blend_video_folded_quad(positions, refs, mut tess)
+            if folded && source.reject_folded_quad {
+                let row = blend_record(ctx.dna, item.object, "Object")?
+                let name = blend_bevel_label(blend_id_name(data, ctx.dna, row, "OB")?)
+                fail blend_video_error("object \"$name\", face $i: folded quad requires preview-only tessellation; triangulate it before exporting moving data passes")
+            }
+            if !folded {
                 if item.morph { fail blend_video_error("cannot tessellate shape key Basis face $i") }
                 continue
             }
@@ -972,7 +980,17 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
             fail err
         }
     }
-    let input = BlendVideoInput { first: first_frame, frames, object_color, diffuse, data: move data, ctx: move ctx, objects: move objects, material_output, omitted_fonts: fonts, allow_folded_quad: extended_geometry }
+    // The 5.2 location-key slice is newly admitted for data passes. A stationary
+    // opaque sibling can disagree with preview just as much as the moving mesh.
+    let reject_folded_quad = false
+    if options.data_pass != .Off && ctx.blocks.version is .V52 {
+        for item in objects {
+            if !item.poses.is_empty() { reject_folded_quad = true; break }
+        }
+    }
+    let input = BlendVideoInput { first: first_frame, frames, object_color, diffuse, data: move data, ctx: move ctx,
+                                  objects: move objects, material_output, omitted_fonts: fonts,
+                                  allow_folded_quad: extended_geometry, reject_folded_quad }
     let timeline = BlendVideoTimeline { cameras: move cameras, cuts: move cuts, first_frame, meters_per_unit, pixel_aspect: xasp/yasp }
     (move input, move timeline, fps.to_u64(), frames)
 }
