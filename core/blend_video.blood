@@ -276,8 +276,9 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
     let shape_seen = false
     let legacy = allow_preview_geometry && ctx.blocks.version is .V45
     let parent_preview = legacy || (allow_preview_geometry && ctx.blocks.version is .V53)
-    // Color and lit Color share these samples; EGL stages them as model poses.
-    let mesh_location = allow_preview_geometry && ctx.blocks.version is .V52 && options.color
+    // Clay, Color and lit Color share these samples. Preview geometry excludes
+    // Layout, aligned data passes and finals.
+    let mesh_location = allow_preview_geometry && ctx.blocks.version is .V52
     let seen: Set<u64> = Set.new()
     let materials: Set<u64> = Set.new()
     let geometry: u64 = 0

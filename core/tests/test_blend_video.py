@@ -399,7 +399,8 @@ class BlendVideoTests(unittest.TestCase):
 
     def test_unsupported_authored_features_fail_before_encoder(self):
         for name, diagnostic in [('lens', 'Camera data'),
-                                 ('parent', 'unparented'), ('nla', 'NLA'), ('mesh', 'static mesh'),
+                                 ('parent', 'unparented'), ('nla', 'NLA'),
+                                 ('mesh', 'animated meshes must be render-visible'),
                                  ('fractional', 'whole-frame camera keys')]:
             with self.subTest(name=name):
                 result = self.run_video(name, env={'PATH': '/nonexistent'})

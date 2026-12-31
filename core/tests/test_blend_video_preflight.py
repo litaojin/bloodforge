@@ -226,12 +226,15 @@ class BlendVideoPreflight(unittest.TestCase):
             ('static', clay, (), None, None),
             ('cut', color, trim, None, None),
             ('cut', lit, trim, None, None),
-            ('cut', clay, trim, 'static mesh scenes cannot have object animation', ('Caster', 'Caster Position', None)),
+            ('cut', clay, trim, None, None),
+            ('rotation', clay, trim, 'supports only location keys', ('Caster', 'Caster Position', None)),
             ('rotation', color, trim, 'supports only location keys', ('Caster', 'Caster Position', None)),
             ('rotation', lit, trim, 'supports only location keys', ('Caster', 'Caster Position', None)),
             ('modifier', color, trim, 'unsupported modifier stack', ('Receiver', None, 'Saved Subdivision')),
             ('modifier', lit, trim, 'unsupported modifier stack', ('Receiver', None, 'Saved Subdivision')),
             ('animated-modifier', color, trim, 'animated meshes must have no modifiers',
+             ('Caster', 'Caster Position', 'Animated Subdivision')),
+            ('animated-modifier', clay, trim, 'animated meshes must have no modifiers',
              ('Caster', 'Caster Position', 'Animated Subdivision')),
         )
         for kind, mode, window, diagnostic, context in scene_cases:
