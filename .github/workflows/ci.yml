@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg zstd
           probe=$(mktemp "$RUNNER_TEMP/ffmpeg-check.XXXXXX")
           trap 'rm -f "$probe"' EXIT
           ffmpeg -nostdin -hide_banner -loglevel error -y -f lavfi -i color=size=16x16 \
@@ -42,6 +42,25 @@ jobs:
           codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
             -of default=noprint_wrappers=1:nokey=1 "$probe")
           test "$codec" = h264
+      - name: Install checksum-pinned Blender LTS fixture authors
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          install_blender() {
+            local series="$1" version="$2" digest="$3" variable="$4" archive
+            archive="blender-$version-linux-x64.tar.xz"
+            curl -fsSL --retry 3 --max-time 120 \
+              "https://download.blender.org/release/Blender$series/$archive" -o "$archive"
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+            tar -xJf "$archive"
+            rm "$archive"
+            local blender="$RUNNER_TEMP/blender-$version-linux-x64/blender"
+            test -x "$blender"
+            printf '%s=%s\n' "$variable" "$blender" >> "$GITHUB_ENV"
+          }
+          install_blender 4.5 4.5.18 1109ac2261edee8d1074283ddefc6f150a7590e1d6c73ac00144ce64cc81ffad BLENDER45_LTS
+          install_blender 5.2 5.2.6 cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e BLENDER52_LTS
       - name: Verify native runtime
         shell: bash
         run: |
@@ -53,4 +72,5 @@ jobs:
             printf 'Expected Blood %s, got %s\n' "$BLOOD_CI_VERSION" "$version" >&2
             exit 1
           fi
+          test -x "$BLENDER45_LTS" && test -x "$BLENDER52_LTS" || exit 1
           make test
