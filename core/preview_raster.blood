@@ -408,7 +408,7 @@ priv fn draw_project(mut raster: PreviewRaster, doc: std.json.DocNode, project: 
                      numeric: bool = false) needs { PreviewTextureRead } fails { StageError } {
     let indices = project.indices
     let stage = project_preview_world(doc, project, time)?
-    if numeric { check_data_camera(stage.matrices[camera.index])? }
+    if numeric { check_rigid_camera(stage.matrices[camera.index], "project data")? }
     let view = preview_view(stage.matrices[camera.index])?
     for i in 0..project.meshes.objects.len() {
         let mesh = project.meshes.objects[i]

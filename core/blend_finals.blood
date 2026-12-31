@@ -13,7 +13,12 @@ priv struct FinalsMotion {
 }
 
 priv fn finals_error(reason: str) -> StageError {
-    StageError { reason: "native .blend finals: $reason" }
+    job_error(false, reason)
+}
+
+priv fn job_error(project: bool, reason: str) -> StageError {
+    let kind = if project { "project" } else { ".blend" }
+    StageError { reason: "native $kind finals: $reason" }
 }
 
 priv fn finals_set_frame(handle: u64, i: u64, mut motion: FinalsMotion) needs { BeautyCpu } fails { StageError } {
@@ -175,9 +180,24 @@ priv fn finals_camera(timeline: BlendVideoTimeline, i: u64) -> (PreviewCamera, S
     (blend_video_optics(camera, sample), world)
 }
 
-priv fn finals_render_rows(handle: u64, camera: [f64; 47], options: BeautyOptions,
-                           i: u64, mut motion: FinalsMotion) -> Vec<u8> needs { BeautyCpu } fails { StageError } {
-    finals_set_frame(handle, i, mut motion)?
+priv enum FinalsSource {
+    Blend { handle: u64, cameras: Vec<[f64; 47]> },
+    Project(ProjectFinals),
+}
+
+priv fn finals_render_rows(source: FinalsSource, options: BeautyOptions, i: u64, mut motion: FinalsMotion)
+    -> Vec<u8> needs { BeautyCpu } fails { StageError } {
+    match source {
+        .Blend { handle, cameras } => {
+            finals_set_frame(handle, i, mut motion)?
+            finals_trace(handle, cameras[i], options)?
+        },
+        .Project(plan) => project_final_frame(plan, options, i, true)?,
+    }
+}
+
+priv fn finals_trace(handle: u64, camera: [f64; 47], options: BeautyOptions)
+    -> Vec<u8> needs { BeautyCpu } fails { StageError } {
     let w = options.preview.width
     let h = options.preview.height
     let bytes = (8+12*w)*h
@@ -185,7 +205,7 @@ priv fn finals_render_rows(handle: u64, camera: [f64; 47], options: BeautyOption
     let tuning = options.tuning
     if BeautyCpu.render_linear(handle, camera, w.to_u32(), h.to_u32(), tuning.spp.to_u32(), tuning.depth.to_u32(),
                                tuning.threads.to_u32(), mut rows.items.slice_mut(0, bytes)) == 0 {
-        fail finals_error("could not build the BVH or render within numeric/memory limits")
+        fail job_error(options.preview.shots, "could not build the BVH or render within numeric/memory limits")
     }
     rows
 }
@@ -197,17 +217,16 @@ priv fn finals_frame_path(output: str, i: u64) -> str {
     std.path.join(output, "frame-$zeroes$digits.exr")
 }
 
-priv fn finals_probe(handle: u64, cameras: Vec<[f64; 47]>, options: BeautyOptions,
+priv fn finals_probe(source: FinalsSource, frames: u64, options: BeautyOptions,
                      first: i64, fps: u64, prepare_ns: u64, mut motion: FinalsMotion)
     needs { BeautyCpu, std.sys.Stdio } fails { StageError, std.sys.IoError } {
     let probes: Vec<str> = []
-    let frames = cameras.len()
     let last = frames-1
     let ns_sum: u64 = 0
     for i in 0..frames {
         if i != 0 && i != last/2 && i != last { continue }
         let start = std.perf.now_ns()
-        let _ = finals_render_rows(handle, cameras[i], options, i, mut motion)?
+        let _ = finals_render_rows(source, options, i, mut motion)?
         let elapsed = std.perf.now_ns()-start
         ns_sum += elapsed
         let frame = first+i.to_i64()
@@ -227,14 +246,9 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     let admission = BlendVideoAdmission {}
     let (source, timeline, fps, frames) = prepare_blend_video(move data, mut options.preview, mut admission, true)?
     let legacy = source.ctx.blocks.version is .V45
-    let w = options.preview.width
-    let h = options.preview.height
     let aspect = timeline.pixel_aspect.to_f32()
     if aspect <= 0.0 || !std.f32.is_finite(aspect) { fail finals_error("pixel aspect is outside EXR numeric limits") }
-    if w*h > 16000000 || w*h*options.tuning.spp*options.tuning.depth > 1000000000/frames ||
-       ((12*w+16)*h+1024)*frames > 512*1024*1024 {
-        fail finals_error("work limit exceeded; reduce time span, resolution, spp or depth")
-    }
+    finals_budget(options, frames)?
     let tracks: u64 = 0
     let visibility = false
     for item in source.objects {
@@ -267,27 +281,6 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     // resumed job has already published it. Later frames only refit bounds.
     finals_set_frame(handle, 0, mut motion)?
     if BeautyCpu.prepare(handle) == 0 { fail finals_error("unable to build beauty BVH within memory limits") }
-    if options.probe {
-        finals_probe(handle, cameras, options, first, fps, std.perf.now_ns()-start, mut motion)?
-        return
-    }
-    let output = options.preview.output
-    let flavor = std.path.host_flavor()
-    let leaf = std.path.file_name_view_in(flavor, output) ?? ""
-    if std.path.is_sep_in(flavor, output.byte(output.len()-1)) || leaf.is_empty() || leaf == "." || leaf == ".." {
-        fail finals_error("output must name a directory without a trailing separator")
-    }
-    if !options.resume { std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_str(output), 448)? }
-    if std.sys.Fs.lstat(output)?.kind != .Dir { fail finals_error("output must be a real directory") }
-    let record_path = std.path.join(output, "job.txt")
-    if options.resume {
-        let checkpoint = std.sys.Fs.lstat(record_path) catch {
-            std.sys.IoError { .. } => fail finals_error("missing or invalid job checkpoint: $record_path"),
-        }
-        if checkpoint.kind != .File { fail finals_error("missing or invalid job checkpoint: $record_path") }
-    }
-    let .Some(lock) = std.sys.Fs.try_lock_path(record_path)? else { fail finals_error("job directory is busy") }
-    defer std.sys.Fs.Lock.release(move lock)
     let source_id = std.enc.hex_str(source_hash)
     // Keep unaffected checkpoint/EXR bytes, but never mix corrected and
     // pre-correction geometry when a legacy mesh scale product rounded.
@@ -295,6 +288,46 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
                    else if visibility { "cpu-bvh-45-visibility-1" }
                    else if legacy { if tracks == 0 { "cpu-bvh-45-camera-1" } else { "cpu-bvh-45-location-1" } }
                    else if tracks == 0 { "cpu-bvh-2" } else { "cpu-bvh-4" }
+    let input = FinalsSource.Blend { handle, cameras: move cameras }
+    finals_job(input, options, first, fps, frames, aspect, source_id, renderer, std.perf.now_ns()-start, mut motion)?
+}
+
+priv fn finals_budget(options: BeautyOptions, frames: u64) fails { StageError } {
+    let w = options.preview.width
+    let h = options.preview.height
+    if w*h > 16000000 || w*h*options.tuning.spp*options.tuning.depth > 1000000000/frames ||
+       ((12*w+16)*h+1024)*frames > 512*1024*1024 {
+        fail job_error(options.preview.shots, "work limit exceeded; reduce time span, resolution, spp or depth")
+    }
+}
+
+priv fn finals_job(source: FinalsSource, options: BeautyOptions, first: i64, fps: u64, frames: u64,
+                   aspect: f32, source_id: str, renderer: str, prepare_ns: u64, mut motion: FinalsMotion)
+    needs { BeautyCpu, std.sys.Fs, std.sys.Stdio } fails { StageError, std.sys.IoError } {
+    let w = options.preview.width
+    let h = options.preview.height
+    let project = options.preview.shots
+    if options.probe {
+        finals_probe(source, frames, options, first, fps, prepare_ns, mut motion)?
+        return
+    }
+    let output = options.preview.output
+    let flavor = std.path.host_flavor()
+    let leaf = std.path.file_name_view_in(flavor, output) ?? ""
+    if std.path.is_sep_in(flavor, output.byte(output.len()-1)) || leaf.is_empty() || leaf == "." || leaf == ".." {
+        fail job_error(project, "output must name a directory without a trailing separator")
+    }
+    if !options.resume { std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_str(output), 448)? }
+    if std.sys.Fs.lstat(output)?.kind != .Dir { fail job_error(project, "output must be a real directory") }
+    let record_path = std.path.join(output, "job.txt")
+    if options.resume {
+        let checkpoint = std.sys.Fs.lstat(record_path) catch {
+            std.sys.IoError { .. } => fail job_error(project, "missing or invalid job checkpoint: $record_path"),
+        }
+        if checkpoint.kind != .File { fail job_error(project, "missing or invalid job checkpoint: $record_path") }
+    }
+    let .Some(lock) = std.sys.Fs.try_lock_path(record_path)? else { fail job_error(project, "job directory is busy") }
+    defer std.sys.Fs.Lock.release(move lock)
     let record = "bloodforge-finals=1\nrenderer=$renderer\nformat=$FINALS_FORMAT\nsource-blake3=$source_id\nwidth=$w\nheight=$h\nfps=$fps\nfirst=$first\nframes=$frames\nspp=${options.tuning.spp}\ndepth=${options.tuning.depth}\n"
     let record_bytes = std.bytes.of_str(record)
     let job = std.enc.hex_str(std.hash.blake3(record_bytes))
@@ -302,39 +335,51 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     let complete = Vec.filled<bool>(frames, false)
     if options.resume {
         let saved = std.sys.Fs.read_regular_bounded_nofollow(record_path, 1024) catch {
-            std.sys.IoError { .. } => fail finals_error("missing or invalid job checkpoint: $record_path"),
+            std.sys.IoError { .. } => fail job_error(project, "missing or invalid job checkpoint: $record_path"),
         }
-        if saved.view_of() != record_bytes.view_of() { fail finals_error("job mismatch: source, render settings or format/renderer revision changed") }
+        if saved.view_of() != record_bytes.view_of() { fail job_error(project, "job mismatch: source, render settings or format/renderer revision changed") }
         // Preflight every expected destination before writing any missing frame.
         for i in 0..frames {
-            complete[i] = finals_validate_frame(finals_frame_path(output, i), w, h, aspect, job, first+i.to_i64(), i, header_len)?
+            complete[i] = finals_validate_frame(project, finals_frame_path(output, i), w, h, aspect, job, first+i.to_i64(), i, header_len)?
         }
     } else {
-        finals_publish(record_path, record_bytes, [])?
+        finals_publish(project, record_path, record_bytes, [])?
     }
     for i in 0..frames {
         if complete[i] { continue }
-        let rows = finals_render_rows(handle, cameras[i], options, i, mut motion)?
+        let rows = finals_render_rows(source, options, i, mut motion)?
         let hash = std.enc.hex_str(std.hash.blake3(rows))
         let header = finals_exr_header(w, h, aspect, job, first+i.to_i64(), i, hash)
-        finals_publish(finals_frame_path(output, i), header.view_of(), rows.view_of())?
+        finals_publish(project, finals_frame_path(output, i), header.view_of(), rows.view_of())?
     }
 }
 
-priv fn stage_blend_finals(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } {
+priv fn render_finals(path: str, mut options: BeautyOptions)
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    if options.preview.shots {
+        render_project_finals(path, options) catch {
+            std.Malformed { .. } => fail job_error(true, "invalid UTF-8"),
+            std.json.Bad { .. } => fail job_error(true, "invalid project JSON"),
+            _ => ?,
+        }
+    } else { render_blend_finals(path, mut options)? }
+}
+
+priv fn stage_finals(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } {
     if argv.len() < 3 {
-        std.sys.Stdio.eprintln("usage: bloodforge stage finals FILE.blend [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--spp N] [--depth N] [--threads N] (--probe | [--resume] -o DIRECTORY)")
+        std.sys.Stdio.eprintln("usage: bloodforge stage finals (FILE.blend | PROJECT.bfs.json --shots) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--spp N] [--depth N] [--threads N] (--probe | [--resume] -o DIRECTORY)")
         return 2
     }
     let path = argv[2]
-    if !std.text.lower(path).ends_with(".blend") {
-        std.sys.Stdio.eprintln("bloodforge stage: native finals input must be a .blend file")
+    let project = std.text.lower(path).ends_with(".bfs.json")
+    if !project && !std.text.lower(path).ends_with(".blend") {
+        std.sys.Stdio.eprintln("bloodforge stage: native finals input must be a .blend file or .bfs.json project")
         return 2
     }
-    let options = beauty_options(argv, true) catch {
+    let options = beauty_options(argv, true, project) catch {
         StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage: $reason"); return 2 }
     }
-    render_blend_finals(path, mut options) catch {
+    render_finals(path, mut options) catch {
         StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage: $reason"); return 1 },
         std.sys.IoError { path: failed_path, kind } => {
             std.sys.Stdio.eprintln("bloodforge stage: finals I/O error ($kind): $failed_path")

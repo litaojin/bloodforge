@@ -29,6 +29,7 @@ Set up BloodForge from https://github.com/litaojin/bloodforge and load its produ
 - Source builds support [native shot lists](stage/README.md) with `stage video --shots` (not v0.8.0).
 - [Night Shift](stage/README.md#night-shift): author a three-shot short and compare two independent retakes (source build).
 - Source builds export [CPU depth, camera normals and object IDs](stage/README.md#project-numeric-passes-source-build) for the same shot list, without FFmpeg.
+- Source builds also [path-trace the shot list on CPU](stage/README.md#project-finals-source-build) with `stage finals PROJECT.bfs.json --shots`. Resume linear EXRs without replacing verified frames. Opaque solids and fixed studio lighting only.
 - In source builds, [key motion to events](stage/README.md#event-keys-source-build) and inspect a project pose with `stage inspect PROJECT.bfs.json --frame 108`.
 - Render clay previews from `.bfs.json` projects, clay or unlit color previews from supported `.blend` files, and path-traced Blender stills with the built-in CPU renderer. See the [Autumn example](examples/autumn/README.md) for direct `.blend` usage with a private scene.
 

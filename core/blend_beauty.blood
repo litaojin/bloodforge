@@ -86,7 +86,7 @@ priv struct BlendBeauty {
     unsupported_world: bool = false
 }
 
-priv fn beauty_options(argv: Vec<str>, finals: bool) -> BeautyOptions fails { StageError } {
+priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> BeautyOptions fails { StageError } {
     let result = BeautyOptions { preview: PreviewOptions {}, tuning: BeautyTuning {} }
     let seen: Set<str> = Set.new()
     let i: u64 = 3
@@ -108,16 +108,18 @@ priv fn beauty_options(argv: Vec<str>, finals: bool) -> BeautyOptions fails { St
             }
         }
         if !seen.insert(flag.clone()) { fail StageError { reason: "duplicate option: $flag" } }
-        if finals && (flag == "--resume" || flag == "--probe") {
+        if finals && (flag == "--resume" || flag == "--probe" || (project && flag == "--shots")) {
+            result.preview.shots = flag == "--shots" || result.preview.shots
             if attached.is_some() { fail StageError { reason: "$flag does not take a value" } }
             result.resume = flag == "--resume" || result.resume
             result.probe = flag == "--probe" || result.probe
             i += 1
             continue
         }
-        if flag != "--camera" && flag != "--width" && flag != "--height" && flag != "--time" &&
+        if (project || flag != "--camera") && flag != "--width" && flag != "--height" && flag != "--time" &&
            flag != "--spp" && flag != "--depth" && flag != "--threads" && flag != "--output" &&
            !(flag == "--exposure" && !finals) && !(flag == "--end" && finals) {
+            if project { fail StageError { reason: "unsupported project finals option: $flag" } }
             fail StageError { reason: "unsupported native .blend beauty option: $flag" }
         }
         i += 1
@@ -129,8 +131,8 @@ priv fn beauty_options(argv: Vec<str>, finals: bool) -> BeautyOptions fails { St
         }
         if value.is_empty() { fail StageError { reason: "missing value for $flag" } }
         if flag == "--camera" { result.preview.camera = value.clone() }
-        if flag == "--width" { result.preview.width = blend_preview_dimension(value)? }
-        if flag == "--height" { result.preview.height = blend_preview_dimension(value)? }
+        if flag == "--width" { result.preview.width = if project { preview_dimension(value)? } else { blend_preview_dimension(value)? } }
+        if flag == "--height" { result.preview.height = if project { preview_dimension(value)? } else { blend_preview_dimension(value)? } }
         if flag == "--time" { result.preview.time = preview_seconds(value, flag)? }
         if flag == "--end" { result.preview.end = .Some(preview_seconds(value, flag)?) }
         if flag == "--spp" {
@@ -154,6 +156,10 @@ priv fn beauty_options(argv: Vec<str>, finals: bool) -> BeautyOptions fails { St
             result.tuning.exposure = n
         }
         if flag == "--output" { result.preview.output = value.clone() }
+    }
+    if project {
+        if !result.preview.shots { fail StageError { reason: "project finals requires --shots" } }
+        project_dimensions(mut result.preview, false)?
     }
     if result.probe {
         if result.resume || !result.preview.output.is_empty() {

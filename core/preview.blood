@@ -201,6 +201,11 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     let extension = std.path.extension(options.output) ?? ""
     if std.text.lower(extension) != expected { fail StageError { reason: "output must end in .$expected" } }
     if blend { return options }
+    project_dimensions(mut options, video)?
+    options
+}
+
+priv fn project_dimensions(mut options: PreviewOptions, video: bool) fails { StageError } {
     // Missing dimensions preserve the Stage preview's default 16:9 aspect.
     let even: u64 = if video { 2 } else { 1 }
     if options.width == 0 {
@@ -216,7 +221,6 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     if video && options.data_pass == .Off && (options.width % 2 != 0 || options.height % 2 != 0) {
         fail StageError { reason: "MP4 requires even width and height" }
     }
-    options
 }
 
 priv fn preview_camera(doc: std.json.DocNode, name: str, index: u64, width: u64, height: u64) -> PreviewCamera
@@ -308,21 +312,8 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
     if options.time > project.duration { fail StageError { reason: "time must be within the scene duration" } }
     if options.shots {
         let fps = project.fps
-        if project.shots.is_empty() { fail StageError { reason: "--shots requires a project shot list" } }
-        let first = scene_frame(options.time, fps)?
-        let stop = scene_frame(options.end ?? project.duration, fps)?
-        if stop <= first || stop > scene_frame(project.duration, fps)? {
-            fail StageError { reason: "shots: expected a nonempty trim within the scene" }
-        }
-        // At most 120 * 60 camera samples. Resolve optics once per selected shot.
-        let cameras: Vec<PreviewCamera> = []
-        for shot in project.shots {
-            if shot.end <= first || shot.start >= stop { continue }
-            let camera = preview_camera(doc, project.nodes[shot.camera].name, shot.camera, options.width, options.height)?
-            for frame in shot.start..shot.end {
-                if frame >= first && frame < stop { cameras.push(camera) }
-            }
-        }
+        let (first, cameras) = project_shot_cameras(doc, project, options)?
+        let stop = first+cameras.len()
         preview_timing("prepare", start_project, true, .None)
         if data_pass {
             // As for review, bound traversal of track keys and copied node labels.
@@ -425,4 +416,26 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
         }
     }
     0
+}
+
+priv fn project_shot_cameras(doc: std.json.DocNode, project: StageProject, options: PreviewOptions)
+    -> (u64, Vec<PreviewCamera>) fails { StageError } {
+    let fps = project.fps
+    if project.shots.is_empty() { fail StageError { reason: "--shots requires a project shot list" } }
+    let first = scene_frame(options.time, fps)?
+    let stop = scene_frame(options.end ?? project.duration, fps)?
+    if stop <= first || stop > scene_frame(project.duration, fps)? {
+        fail StageError { reason: "shots: expected a nonempty trim within the scene" }
+    }
+    // At most 120 * 60 camera samples. Resolve optics once per selected shot.
+    let cameras: Vec<PreviewCamera> = []
+    for shot in project.shots {
+        if shot.end <= first || shot.start >= stop { continue }
+        let camera = preview_camera(doc, project.nodes[shot.camera].name, shot.camera, options.width, options.height)?
+        for frame in shot.start..shot.end {
+            if frame >= first && frame < stop { cameras.push(camera) }
+        }
+    }
+    if cameras.len() != stop-first { fail StageError { reason: "incomplete shot coverage" } }
+    (first, move cameras)
 }

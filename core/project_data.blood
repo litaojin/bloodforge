@@ -22,13 +22,13 @@ priv fn check_project_data_work(project: StageProject, frames: u64, options: Pre
 
 // Preview deliberately inverts the full camera transform. In a scaled or
 // sheared camera basis that Z is not an axial distance in project metres.
-priv fn check_data_camera(world: StageMatrix) fails { StageError } {
+priv fn check_rigid_camera(world: StageMatrix, mode: str) fails { StageError } {
     for i in 0..3 {
         for j in i..3 {
             let expected = if i == j { 1.0 } else { 0.0 }
             let dot = preview_dot(world.rows[i], world.rows[j])
             if !std.f64.is_finite(dot) || std.f64.abs(dot-expected) > 1e-9 {
-                fail StageError { reason: "project data requires a rigid camera transform (including parents)" }
+                fail StageError { reason: "$mode requires a rigid camera transform (including parents)" }
             }
         }
     }

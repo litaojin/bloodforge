@@ -1,0 +1,156 @@
+namespace bloodforge
+
+// This plan owns the geometry and borrows the parsed project. Neither input
+// is reopened after admission, including on the second (tracing) pass.
+priv struct ProjectFinals {
+    doc: std.json.DocNode
+    project: StageProject
+    first: u64
+    cameras: Vec<PreviewCamera>
+    solids: Vec<ProjectSolid>
+}
+
+@derive(Copy)
+priv struct ProjectSolid {
+    color: [f64; 3]
+    roughness: f64 = 0.7
+    metallic: f64 = 0.0
+}
+
+priv fn project_solids(doc: std.json.DocNode, project: StageProject) -> Vec<ProjectSolid> fails { StageError } {
+    if !project.textures.is_empty() { fail job_error(true, "textures are not supported") }
+    for node in project.nodes {
+        if node.light { fail job_error(true, "authored lights are not supported; fixed studio lighting only") }
+    }
+    let palette: Map<str, ProjectSolid> = Map.new()
+    if doc.get("materials") is .Some(rows) {
+        let fields = rows.fields()
+        while fields.next(rows) is .Some(field) {
+            let name = field.key_str()
+            let .Some(row) = rows.get(name) else { fail job_error(true, "missing material") }
+            if row.get("texture").is_some() { fail job_error(true, "textures are not supported") }
+            let color: [f64; 3] = [1.0; 3]
+            if row.get("base_color") is .Some(value) {
+                let rgba = vector(value, 4, "base_color")?
+                if rgba[3] != 1.0 { fail job_error(true, "only opaque materials are supported") }
+                color = [rgba[0], rgba[1], rgba[2]]
+            }
+            let roughness = number_or(row, "roughness", 0.7, name)?
+            let metallic = number_or(row, "metallic", 0.0, name)?
+            palette.insert(move name, ProjectSolid { color, roughness, metallic })
+        }
+    }
+    let objects = project.meshes.objects
+    let indices: Map<str, u64> = Map.new()
+    for i in 0..objects.len() { indices.insert(objects[i].name.clone(), i) }
+    let bindings = glb_mesh_bindings(doc, project.meshes, indices)?
+    let solids: Vec<ProjectSolid> = []
+    for i in 0..objects.len() {
+        if bindings[i].material is .Some(name) {
+            let .Some(solid) = palette.lookup(name) else { fail job_error(true, "expected a declared solid material") }
+            solids.push(solid)
+        } else { solids.push(ProjectSolid { color: objects[i].color }) }
+    }
+    solids
+}
+
+priv fn project_final_camera(optics: PreviewCamera, matrix: StageMatrix, frame: u64) -> [f64; 47]
+    needs { BeautyCpu } fails { StageError } {
+    let _ = preview_view(matrix)?
+    check_rigid_camera(matrix, "project finals frame $frame")?
+    let m = matrix.rows
+    if preview_dot(m[0], cross(m[1], m[2])) <= 0.0 {
+        fail job_error(true, "frame $frame requires a right-handed camera")
+    }
+    let studio = BeautyWorld { lighting: BeautyEnvironment { low: [1.0; 3] },
+                               camera: BeautyEnvironment { low: [0.025, 0.035, 0.05] } }
+    let packet = beauty_camera_values(optics, matrix, 0.0, studio)
+    if BeautyCpu.validate_camera(packet) == 0 || optics.near.to_f32() <= 0.0 ||
+       optics.far.to_f32() <= optics.near.to_f32() || optics.half_x.to_f32() <= 0.0 || optics.half_y.to_f32() <= 0.0 {
+        fail job_error(true, "frame $frame camera is outside numeric limits")
+    }
+    packet
+}
+
+// Unlike Blender translation refits, animated affine transforms also change
+// triangle edges. Rebuild in geometry order, independent of prior frames.
+priv fn project_final_frame(plan: ProjectFinals, options: BeautyOptions, i: u64, trace: bool) -> Vec<u8>
+    needs { BeautyCpu } fails { StageError } {
+    let project = plan.project
+    let frame = plan.first+i
+    let stage = project_preview_world(plan.doc, project, project_frame_time(plan.first, i, project.fps))?
+    let optics = plan.cameras[i]
+    let camera = project_final_camera(optics, stage.matrices[optics.index], frame)?
+    let handle = BeautyCpu.create_finals(0)
+    if handle == 0 { fail job_error(true, "unable to allocate beauty scene") }
+    defer BeautyCpu.destroy(handle)
+    for j in 0..plan.solids.len() {
+        let mesh = project.meshes.objects[j]
+        let .Some(index) = project.indices.lookup(mesh.name) else { fail job_error(true, "missing mesh node") }
+        let solid = plan.solids[j]
+        let id = beauty_register(BlendBeauty { handle }, solid.color, [0.0; 3], solid.roughness, solid.metallic, 0)?
+        let points = Vec.with_capacity<[f64; 4]>(mesh.vertices.len())
+        for p in mesh.vertices { points.push(preview_vertex(stage.matrices[index], p)?) }
+        for face in mesh.faces {
+            let a = points[face[0]]
+            let b = points[face[1]]
+            let c = points[face[2]]
+            let data = [a[0],a[1],a[2], b[0],b[1],b[2], c[0],c[1],c[2], 0.0,0.0,0.0,0.0,0.0,0.0]
+            if BeautyCpu.triangle(handle, data, id) != 1 {
+                fail job_error(true, "frame $frame: degenerate triangle or geometry limit exceeded on ${mesh.name}")
+            }
+        }
+    }
+    if BeautyCpu.prepare(handle) == 0 { fail job_error(true, "frame $frame: unable to build beauty BVH") }
+    if trace { finals_trace(handle, camera, options)? } else { [] }
+}
+
+priv fn check_project_finals_work(project: StageProject, frames: u64, bytes: u64, options: BeautyOptions) fails { StageError } {
+    if frames == 0 || frames > 1800 || options.preview.width*options.preview.height > 400000000/frames {
+        fail job_error(true, "sequence work limit exceeded")
+    }
+    finals_budget(options, frames)?
+    let samples: u64 = 0
+    for keys in project.timeline.keys { samples += keys.len() }
+    if project.nodes.len() > 1000000/frames || samples > 5000000/frames || bytes > 536870912/frames {
+        fail job_error(true, "frame sampling limit exceeded")
+    }
+    let count: u64 = 0
+    for mesh in project.meshes.objects { count += mesh.faces.len() }
+    if count == 0 { fail job_error(true, "no renderable surface triangles") }
+    // Charge both full admission and a worst-case job with no retained frames.
+    if project.meshes.objects.len() > 32768 || count > 4000000 || count > 30000000/frames/2 {
+        fail job_error(true, "geometry rebuild work limit exceeded")
+    }
+}
+
+priv fn render_project_finals(path: str, options: BeautyOptions)
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let start = std.perf.now_ns()
+    let text = std.sys.Fs.read_regular_bounded(path, 4194304)?.to_str()?
+    let parsed = std.json.Doc.parse(text)?
+    let doc = parsed.root()
+    let project = load_stage_inputs(doc, path, true)?
+    let fps = project.fps
+    let (first, cameras) = project_shot_cameras(doc, project, options.preview)?
+    let frames = cameras.len()
+    check_project_finals_work(project, frames, text.len(), options)?
+    let solids = project_solids(doc, project)?
+    let hash = std.hash.Blake3.new()
+    hash.update("bloodforge-stage-finals-v1")
+    hash.update(std.hash.blake3(text))
+    hash.update(project.geometry_digest)
+    let source_id = std.enc.hex_str(hash.finish())
+    // Fold only the static .bf transform into each local point, once.
+    for mesh in mut project.meshes.objects {
+        let transform = basis(mesh)
+        let offset = mesh.translation
+        for p in mut mesh.vertices { p = world(transform, offset, p) }
+    }
+    let plan = ProjectFinals { doc, project: move project, first, cameras: move cameras, solids: move solids }
+    for i in 0..frames { let _ = project_final_frame(plan, options, i, false)? }
+    let input = FinalsSource.Project(move plan)
+    let motion = FinalsMotion { stride: 0, offsets: [], hidden: [] }
+    finals_job(input, options, first.to_i64(), fps, frames, 1.0, source_id, "cpu-stage-affine-solid-1",
+               std.perf.now_ns()-start, mut motion)?
+}

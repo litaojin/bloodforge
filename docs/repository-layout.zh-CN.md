@@ -101,6 +101,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/preview.blood`](../core/preview.blood) | 原生白模预览参数、场景准备及进程内 PNG 编码。 |
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | 透视裁剪、深度缓冲光栅化和白模面着色。 |
 | [`core/project_data.blood`](../core/project_data.blood), [`core/blend_depth.blood`](../core/blend_depth.blood) | 工程镜头表数值清单与工作量限制；共享 v1 文件写入和关闭检查。 |
+| [`core/project_finals.blood`](../core/project_finals.blood), [`core/blend_finals.blood`](../core/blend_finals.blood), [`core/finals_exr.blood`](../core/finals_exr.blood) | 逐帧烘焙工程仿射变换并做 CPU 路径追踪；与 Blender 共用作业、检查点和 EXR 发布流程。 |
 | [`core/preview_video.blood`](../core/preview_video.blood) | 采样时间线，将 RGB 帧送入 FFmpeg 编码为 H.264 MP4。 |
 | [`core/stage_output.blood`](../core/stage_output.blood) | 发布暂存产物且不替换已有文件。 |
 | [`core/stage_events.blood`](../core/stage_events.blood) | 将命名事件和帧偏移解析为经过校验的动画关键帧。 |
@@ -119,6 +120,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/tests/test_glb_write.py`](../core/tests/test_glb_write.py) | 测试原生 GLB 导出的内容、可移植性和输出安全性。 |
 | [`core/tests/test_preview.py`](../core/tests/test_preview.py) | 测试原生预览的裁剪、遮挡、编码和报错行为。 |
 | [`core/tests/test_project_passes.py`](../core/tests/test_project_passes.py) | 独立读回运动遮挡、裁剪法线、非零起点和切镜，检查拒绝与清理。 |
+| [`core/tests/test_project_finals.py`](../core/tests/test_project_finals.py) | 读回运动、切镜和裁剪，验证全帧准入、作业标识、真实中断与续跑。 |
 | [`core/tests/test_blend_inspect.py`](../core/tests/test_blend_inspect.py) | 验证原生 Blender 对象清单、压缩与未压缩结果一致性及错误输入。 |
 | [`core/tests/test_blend_color.py`](../core/tests/test_blend_color.py) | 验证保存帧底色、内嵌贴图、裁剪和遮挡。 |
 | [`core/tests/test_static_color.py`](../core/tests/test_static_color.py) | 使用独立的相机射线参考，比较不同版本保存文件的材质区域。 |
