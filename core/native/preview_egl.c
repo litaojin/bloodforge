@@ -117,6 +117,8 @@ typedef struct { float matrix[16], lo[3], hi[3], tint[3]; Vertex *morph; uint fi
 typedef struct {
     void *lib;
     EH display, context, surface;
+    char identity[1024];
+    int identity_len;
     int w, h, initialized, current, uploaded, matrix, textured;
     uint lit_program, depth_program;
     int light_matrix, depth_matrix, lit_model, lit_tint, depth_model, light_power, authored_light;
@@ -305,6 +307,14 @@ static void release_display(Egl *e) {
     e->current=e->initialized=0;
 }
 
+uint32_t bf_egl_identity(uint64_t id,uint8_t *out,size_t capacity) {
+    Egl *e=(Egl *)(uintptr_t)id;
+    if (!e || !out || e->identity_len<=0 || (size_t)e->identity_len>=sizeof e->identity ||
+        (size_t)e->identity_len>capacity) return 0;
+    memcpy(out,e->identity,(size_t)e->identity_len);
+    return (uint32_t)e->identity_len;
+}
+
 void bf_egl_close(uint64_t id) {
     Egl *e=(Egl *)(uintptr_t)id;
     if (!e) return;
@@ -391,6 +401,8 @@ uint64_t bf_egl_open(uint32_t backend,uint32_t w,uint32_t h) {
         failure="unable to allocate the EGL readback buffer";
         e->row=malloc((size_t)w*3);
         if (!e->row) goto fail;
+        e->identity_len=snprintf(e->identity,sizeof e->identity,"%u/%d.%d/%s%c%s%c%s",
+                                 backend,major,minor,version,0,renderer,0,node?node:"none");
         fprintf(stderr,"bloodforge stage: EGL %s %d.%d; OpenGL %s; renderer %s; DRM render node %s\n",
                 backend==1?"hardware":"software",major,minor,version,renderer,node?node:"none");
         return (uintptr_t)e;
@@ -911,6 +923,7 @@ uint64_t bf_egl_open(uint32_t backend,uint32_t w,uint32_t h) {
     return 0;
 }
 void bf_egl_close(uint64_t id) { (void)id; }
+uint32_t bf_egl_identity(uint64_t id,uint8_t *out,size_t n) { (void)id; (void)out; (void)n; return 0; }
 uint32_t bf_egl_point(uint64_t id,const double *values,size_t n) {
     (void)id; (void)values; (void)n; return 0;
 }

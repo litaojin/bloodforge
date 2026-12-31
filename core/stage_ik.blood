@@ -1,0 +1,248 @@
+namespace bloodforge
+
+// The bake is a pure track generator. Existing project readers, renderers and
+// event clocks never need to know that the keys came from a constraint.
+priv struct IkPose { upper: StageTransform, lower: StageTransform, normal: [f64; 4] }
+
+priv fn ik_origin(matrix: StageMatrix) -> [f64; 4] {
+    let m = matrix.rows
+    [m[0][3], m[1][3], m[2][3], 0.0]
+}
+
+priv fn ik_check_flex(sine: f64, cosine: f64, low: f64, high: f64) fails { StageError } {
+    let flex = std.f64.atan2(sine, cosine)*180.0/std.f64.PI
+    if !(flex > 0.0 && flex < 180.0) { fail StageError { reason: "singular bend" } }
+    if !(flex >= low-1e-9 && flex <= high+1e-9) {
+        fail StageError { reason: "flex outside limits" }
+    }
+}
+
+priv fn ik_pose(root: [f64; 4], goal: [f64; 4], pole: [f64; 4], a: f64, b: f64,
+                low: f64, high: f64) -> IkPose fails { StageError } {
+    let delta = preview_sub(goal, root)
+    let d = std.f64.sqrt(preview_dot(delta, delta))
+    let m = std.num.max(a, b)
+    let n = std.num.min(a, b)
+    // Factored Heron: subtract comparable sides first, leaving the smallest
+    // side for last. Decimal collinearity can round just inside either bound.
+    let outer = n - (d-m)
+    let inner = if d < n { d - (m-n) } else { n + (d-m) }
+    let margin = 8.0*std.f64.EPSILON*m
+    if !(inner > margin && outer > margin) {
+        fail StageError { reason: "unreachable or singular target" }
+    }
+    let area4 = std.f64.sqrt((m+n+d)*outer*(d+(m-n))*inner)
+    let height = area4/(2.0*d)
+    ik_check_flex(area4, (d-m)*(d+m)-n*n, low, high)?
+    let axis = normalize(delta)?
+    let offset = preview_sub(pole, root)
+    let normal = cross(axis, offset)
+    if !(preview_dot(normal, normal) > 1e-16*preview_dot(offset, offset)) {
+        fail StageError { reason: "degenerate pole" }
+    }
+    let bend = normalize(cross(normal, axis))?
+    // Project the shorter bone from its own endpoint, even when it is last.
+    let x = if d < n { ((n-m)*(n+m)+d*d)/(2.0*d) } else { ((d-m)*(d+m)+n*n)/(2.0*d) }
+    let foot = if a <= b { mix(root, axis, 1.0, x) } else { mix(goal, axis, 1.0, -x) }
+    let joint = mix(foot, bend, 1.0, height)
+    // A large world offset can round away part of the joint displacement.
+    let upper = preview_sub(joint, root)
+    let lower = preview_sub(goal, joint)
+    ik_check_segments(upper, lower, normal, a, b, low, high)?
+    // look_rotation aims -Z, so reverse its arguments for +Z bones.
+    IkPose {
+        normal,
+        upper: StageTransform { translation: root, rotation: look_rotation(joint, root)? },
+        lower: StageTransform { translation: joint, rotation: look_rotation(goal, joint)? }
+    }
+}
+
+priv fn ik_check_segments(upper: [f64; 4], lower: [f64; 4], normal: [f64; 4],
+                          a: f64, b: f64, low: f64, high: f64) fails { StageError } {
+    if !(std.f64.abs(preview_dot(upper, upper) - a*a) <= a*a*1e-8 &&
+         std.f64.abs(preview_dot(lower, lower) - b*b) <= b*b*1e-8) {
+        fail StageError { reason: "insufficient world precision for IK" }
+    }
+    // Length checks alone cannot detect a flattened or out-of-limit world pose.
+    let turn = cross(lower, upper)
+    if !(preview_dot(turn, normal) > 0.0) { fail StageError { reason: "singular or reversed bend" } }
+    ik_check_flex(std.f64.sqrt(preview_dot(turn, turn)), preview_dot(upper, lower), low, high)?
+}
+
+// Bound outputs are unit-scale roots. Compose a child exactly as inspect does:
+// adding the origin and subtracting it again is significant at large offsets.
+priv fn ik_segment(origin: [f64; 4], rotation: [f64; 4], length: f64) -> [f64; 4] fails { StageError } {
+    let bone = local_matrix(StageTransform { translation: origin, rotation })?
+    let tip = local_matrix(StageTransform { translation: [0.0, 0.0, length, 0.0] })?
+    preview_sub(ik_origin(compose(bone, tip)), ik_origin(bone))
+}
+
+// Reopen the actual output. Verify every timestamp is an exact key so the
+// sampler's non-interpolated branch can be replayed in one linear pass.
+priv fn ik_verify(rows: std.json.DocNode, project: StageProject, poses: Vec<IkPose>, start: u64,
+                  a: f64, b: f64, low: f64, high: f64) fails { StageError } {
+    let channels = baked_channels(rows, project, start)?
+    for i in 0..poses.len() {
+        let frame = start+i
+        let upper = ik_segment(channels[0][i], channels[1][i], a)?
+        let lower = ik_segment(channels[2][i], channels[3][i], b)?
+        ik_check_segments(upper, lower, poses[i].normal, a, b, low, high) catch {
+            StageError { reason } => fail StageError { reason: "frame $frame: $reason" }
+        }
+    }
+}
+
+priv fn baked_channels(rows: std.json.DocNode, project: StageProject, start: u64) -> Vec<Vec<[f64; 4]>> fails { StageError } {
+    let channels: Vec<Vec<[f64; 4]>> = []
+    let iter = rows.elems()
+    while iter.next(rows) is .Some(row) {
+        let path = required_string(row, "path", "baked track")?
+        let times = track_keys(row, false, project.timeline.events, project.duration, project.fps, path)?
+        let .Some(values) = row.get("values") else { fail StageError { reason: "missing baked values" } }
+        let keys = values.elems()
+        let samples: Vec<[f64; 4]> = []
+        while keys.next(values) is .Some(key) {
+            let frame = start + samples.len()
+            if times[samples.len()] != frame.to_f64()/project.fps.to_f64() {
+                fail StageError { reason: "frame $frame: baked key time mismatch" }
+            }
+            samples.push(sample_key(key, path, path)?)
+        }
+        channels.push(move samples)
+    }
+    channels
+}
+
+priv fn ik_tracks(poses: Vec<IkPose>, start: u64, fps: u64, upper: str, lower: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    let first: Vec<StageTransform> = []
+    let second: Vec<StageTransform> = []
+    for pose in poses {
+        first.push(pose.upper.clone())
+        second.push(pose.lower.clone())
+    }
+    write_pose_tracks(mut w, first, start, fps, upper)
+    write_pose_tracks(mut w, second, start, fps, lower)
+    w.end_array()
+    w.newline()
+    std.json.Writer.finish(move w)
+}
+
+priv fn write_pose_tracks(mut w: std.json.Writer, poses: Vec<StageTransform>, start: u64, fps: u64, name: str) {
+    for index in 0..2 {
+        let rotation = index % 2 == 1
+        w.begin_object()
+        w.field_str("node", name)
+        w.field_str("path", if rotation { "rotation" } else { "translation" })
+        w.key("times")
+        w.begin_array()
+        for i in 0..poses.len() { w.f64((start+i).to_f64()/fps.to_f64()) }
+        w.end_array()
+        w.key("values")
+        w.begin_array()
+        for bone in poses {
+            w.begin_array()
+            if rotation {
+                for value in bone.rotation { w.f64(value) }
+            } else {
+                for i in 0..3 { w.f64(bone.translation[i]) }
+            }
+            w.end_array()
+        }
+        w.end_array()
+        w.end_object()
+    }
+}
+
+priv fn ik_bind(doc: std.json.DocNode, project: StageProject, ids: Vec<u64>) fails { StageError } {
+    let nodes = project.nodes
+    if ids[3] == ids[4] { fail StageError { reason: "duplicate IK output" } }
+    for i in 3..5 {
+        let node = nodes[ids[i]]
+        let scale = node.transform.scale
+        if node.parent.is_some() || scale[0] != 1.0 || scale[1] != 1.0 || scale[2] != 1.0 {
+            fail StageError { reason: "IK outputs require root nodes with unit scale" }
+        }
+    }
+    if doc.get("tracks") is .Some(rows) {
+        let iter = rows.elems()
+        while iter.next(rows) is .Some(row) {
+            let name = required_string(row, "node", "track")?
+            if name == nodes[ids[3]].name || name == nodes[ids[4]].name {
+                fail StageError { reason: "IK output already tracked" }
+            }
+        }
+    }
+    // Reject feedback even through intermediate parents. Validate cycles first.
+    let _ = world_matrices(nodes, project.indices)?
+    for i in 0..3 {
+        let id = ids[i]
+        while true {
+            if id == ids[3] || id == ids[4] { fail StageError { reason: "IK input depends on output" } }
+            let .Some(parent) = nodes[id].parent else { break }
+            let .Some(next) = project.indices.lookup(parent) else { fail StageError { reason: "unknown parent" } }
+            id = next
+        }
+    }
+}
+
+priv fn ik_bake(args: Vec<str>) -> str needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = args[2]
+    if !std.text.lower(path).ends_with(".bfs.json") { fail StageError { reason: "expected .bfs.json" } }
+    let source = std.sys.Fs.read_text(path)?
+    let parsed = std.json.Doc.parse(source)?
+    let doc = parsed.root()
+    let project = load_stage_inputs(doc, path, true)?
+    let start = std.num.parse_u64(args[12]) ?? std.u64.MAX
+    let end = std.num.parse_u64(args[13]) ?? std.u64.MAX
+    if start >= end || end > scene_frame(project.duration, project.fps)? {
+        fail StageError { reason: "invalid absolute frame range" }
+    }
+    let ids: Vec<u64> = []
+    for i in 3..8 {
+        let .Some(id) = project.indices.lookup(args[i]) else { fail StageError { reason: "unknown IK node" } }
+        ids.push(id)
+    }
+    let a = std.num.parse_f64(args[8]) ?? 0.0
+    let b = std.num.parse_f64(args[9]) ?? 0.0
+    let low = std.num.parse_f64(args[10]) ?? -1.0
+    let high = std.num.parse_f64(args[11]) ?? -1.0
+    if !(a >= 0.0001 && a <= 1000.0 && b >= 0.0001 && b <= 1000.0 && low >= 0.0 && low <= high && high <= 180.0) {
+        fail StageError { reason: "invalid bone lengths or flex limits" }
+    }
+    ik_bind(doc, project, ids)?
+    let poses: Vec<IkPose> = []
+    for frame in start..end {
+        let world = project_preview_world(doc, project, frame.to_f64()/project.fps.to_f64())?
+        let root = ik_origin(world.matrices[ids[0]])
+        let goal = ik_origin(world.matrices[ids[1]])
+        let pole = ik_origin(world.matrices[ids[2]])
+        let pose = ik_pose(root, goal, pole, a, b, low, high) catch {
+            StageError { reason } => fail StageError { reason: "frame $frame: $reason" }
+        }
+        poses.push(move pose)
+    }
+    let output = ik_tracks(poses, start, project.fps, args[6], args[7])
+    let baked = std.json.Doc.parse(output)?
+    ik_verify(baked.root(), project, poses, start, a, b, low, high)?
+    output
+}
+
+priv fn stage_ik(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if argv.len() != 14 {
+        std.sys.Stdio.eprintln("usage: bloodforge stage ik SCENE.bfs.json ROOT GOAL POLE UPPER LOWER LENGTH_A LENGTH_B MIN_FLEX MAX_FLEX START END")
+        return 2
+    }
+    let output = ik_bake(argv) catch {
+        StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage ik: $reason"); return 1 }
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("unable to read project or asset"); return 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("invalid UTF-8"); return 1 }
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("invalid JSON"); return 1 }
+    }
+    std.sys.Stdio.write_out(output) catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("unable to write stdout"); return 1 }
+    }
+    0
+}

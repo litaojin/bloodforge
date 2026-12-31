@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased / 未发布
+## 0.10.0 — prerelease / 预发布版 · [#64](https://github.com/litaojin/bloodforge/issues/64)
+
+- Share `.bf` geometry across projects and model rims and handles with `torus` and `half_torus`. Animate camera translation and aim with `SMOOTHSTEP` or `SPLINE`, and key light color and intensity.
+- Bake two-bone motion with `stage ik` or lock a foot or prop with `stage attach`. Both print tracks; neither edits the project. Export `stage review` notes as JSON, SRT or ASS and check measured contact timing.
+- Reuse unchanged frames with `--shot-cache` for untextured hardware EGL shot lists. Project EXR finals support sRGB base-color maps and animated point and directional lights.
+- For a finals-only copy, `finals_look` controls indirect environment color and strength, exposure in stops before EXR output and an optional disk emitter in place of the point. Other project commands reject this field. Start a new job after changing it.
+
+- 多个工程可共享 `.bf` 几何；用 `torus` 和 `half_torus` 制作杯沿和把手。摄影机平移和朝向支持 `SMOOTHSTEP` 与 `SPLINE`，灯光颜色和强度可设关键帧。
+- `stage ik` 烘焙双骨动作，`stage attach` 锁定脚步或道具。两者只输出轨道，不改写工程。用 `stage review` 导出 JSON、SRT 或 ASS，核对实测接触时间。
+- 无贴图的硬件 EGL 镜头表可用 `--shot-cache` 复用未变帧。工程 EXR 终稿支持 sRGB 基色贴图和动画点光、方向光。
+- 在终稿专用副本中，`finals_look` 可设置间接环境光颜色和强度、EXR 输出前的曝光补偿，以及替代点光的圆盘光源。其他工程命令拒绝此字段。修改后另开作业。
+
+The [v0.10.0](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0) prerelease targets **Linux x86_64**. `bloodforge-v0.10.0-linux-x86_64.tar.gz` contains only `bloodforge`. No ARM build is promised; for older packages see [v0.9.0](https://github.com/litaojin/bloodforge/releases/tag/v0.9.0). FFmpeg is not bundled. CPU finals need no GPU. For experimental **single-GPU project finals** only, verify `bloodforge-v0.10.0-linux-x86_64-cuda-sm89.tar.gz` separately against its exact `SHA256SUMS` entry. Install its sole file, `bloodforge-cuda-v1.so`, beside the real CLI without replacing an existing file. Requires NVIDIA SM 8.9, a compatible driver, NVML and the CUDA 13 shared runtime.
+
+[v0.10.0](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0) 预发布版面向 **Linux x86_64**。`bloodforge-v0.10.0-linux-x86_64.tar.gz` 仅含 `bloodforge`。不承诺提供 ARM 构建；旧包见 [v0.9.0](https://github.com/litaojin/bloodforge/releases/tag/v0.9.0)。不捆绑 FFmpeg。 CPU 终稿无需 GPU。仅在试用**单卡工程终稿**时，才需按 `SHA256SUMS` 中对应文件名另行校验 `bloodforge-v0.10.0-linux-x86_64-cuda-sm89.tar.gz`，将唯一文件 `bloodforge-cuda-v1.so` 放在实际可执行文件旁，不覆盖已有文件。需要 NVIDIA SM 8.9、兼容驱动、NVML 和 CUDA 13 共享运行库。
+
+## Earlier development through v0.9.0 / 截至 v0.9.0 的开发记录
 
 - Saved-camera `stage snapshot --clay` renders a limited subset of Blender 4.5 LTS round-beveled 3D POLY curves with uncapped open ends, from raw and Zstandard saves. Other modes and the Blender 5.2 curve subset are unchanged. / `stage snapshot --clay` 使用保存的相机渲染 Blender 4.5 LTS 中圆形倒角、开放且无端盖的部分 3D POLY 曲线，支持未压缩与 Zstandard 保存文件。其他模式及 Blender 5.2 曲线支持范围不变。
 - Native `.blend` `stage snapshot --clay` accepts explicit `--fixed-camera` framing for camera-less static meshes. It does not modify inputs or replace saved cameras. / 原生 `.blend` 白模静帧可用 `--fixed-camera` 为无相机静态网格显式构图，不修改输入，也不替换保存的相机。
@@ -36,12 +52,12 @@
 - Added clay and color H.264 preview video for a single perspective camera in a static scene, with supported whole-frame Constant/Linear location and XYZ Euler keys. MP4 requires FFmpeg with `libx264`. Camera cuts and Bézier curves remain unsupported.
 - Local development uses the Blood compiler already on `PATH`, without a project toolchain pin.
 
-- Removed the retired `bpy` bridge, the `convert` command, and old Autumn conversion and rendering prototypes. The source checkout at that release still offered top-level `.bf` mesh export to OBJ, STL and JSON.
+- Removed the retired `bpy` bridge, the `convert` command, and old conversion and rendering prototypes. The source checkout at that release still offered top-level `.bf` mesh export to OBJ, STL and JSON.
 
 ## 0.4.0 — initial repository baseline
 
 - Blood-authored procedural geometry and a Blender-independent Stage scene/timeline.
 - Direct read-only `.blend` input: Blender 5.2/Zstandard fixture, native cameras, meshes, lights and basic material interpretation, with limitation reporting.
 - GLB exchange, CPU raster previews, standalone Mitsuba path tracing, and optional CPU OIDN.
-- Reproducible Autumn `layout`/`clay`/`color` comparison as an EGL example, not a general `--mode` CLI yet. Authored Autumn source and rendered media are not included.
-- Known gaps: Blender modifiers, animation and arbitrary shader graphs are not evaluated; no native `.blend` writer; software-raster preview did not meet the 30-second target on the Autumn fixture.
+- Reproducible `layout`/`clay`/`color` comparison as an EGL example, not a general `--mode` CLI yet.
+- Known gaps: Blender modifiers, animation and arbitrary shader graphs are not evaluated; no native `.blend` writer; software-raster preview did not meet the 30-second target on the benchmark fixture.

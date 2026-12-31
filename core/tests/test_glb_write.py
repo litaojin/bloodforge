@@ -166,6 +166,25 @@ class GLBWriteTests(unittest.TestCase):
                 self.assertFalse(result.stdout)
                 self.assertFalse(self.output.exists())
 
+    def test_refuses_spatial_camera_tracks(self):
+        for path, mode in [('translation', 'SPLINE'), ('look_at', 'LINEAR')]:
+            track = dict(node='Cam', path=path, interpolation=mode,
+                         times=[0, 1], values=[[1, 0, 0], [0, 1, 0]])
+            result = self.invoke(dict(nodes=[dict(name='Cam', camera={})], tracks=[track]))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('GLB export does not support', result.stderr)
+            self.assertFalse(result.stdout)
+            self.assertFalse(self.output.exists())
+
+    def test_refuses_native_camera_easing_without_publishing_a_glb(self):
+        track = dict(node='Cam', path='translation', interpolation='SMOOTHSTEP',
+                     times=[0, 1], values=[[0, 0, 0], [0, 1, 0]])
+        result = self.invoke(dict(nodes=[dict(name='Cam', camera={})], tracks=[track]))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('GLB export does not support SMOOTHSTEP', result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertFalse(self.output.exists())
+
     def test_embeds_texture_and_preserves_materials_and_top_left_uvs(self):
         from base64 import b64decode
         png = b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAF'

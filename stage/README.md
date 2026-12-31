@@ -1,6 +1,33 @@
 # Blender-free scene authoring and previs
 
+The v0.10.0 [CLI manual](../pages/cli.en.md) ([简体中文](../pages/index.md)) covers installation. In source-build examples, replace `bin/bloodforge` with the installed `bloodforge` and keep the example assets together.
+
 Stage runs in the native `bloodforge` executable. It does not require Python, Blender, or `bpy`. PNGs are encoded in-process; only MP4 needs FFmpeg with `libx264` on `PATH`. Create output directories first and choose unused output paths.
+
+## Rigid attachment / 脚锁与持物烘焙
+
+`bloodforge stage attach SCENE.bfs.json NODE PARENT|- REFERENCE|- START END`
+
+* `bloodforge stage attach film.bfs.json Boot0 Actor - 127 138` locks Boot0 in world space, compensating its existing parent Actor.
+* `bloodforge stage attach film.bfs.json Cup - Palm 414 535` carries a root Cup with Palm through frame 534. Frame 535 resumes the original authored motion. Author the landing and release to match; the bake does not smooth a discontinuity.
+
+In both space arguments, `-` always means world, never a node named `-`. PARENT must match NODE's direct parent (`-` only for a root); rename a literal `-` parent before baking. At START the bake records NODE's full rigid pose relative to REFERENCE (`-` for world). At each absolute integer frame in [START, END) it follows that reference with the same offset and orientation. Both chains must have unit scale and no scale tracks. NODE cannot be a camera, light, REFERENCE or an ancestor of REFERENCE. A wrong argument count exits 2; rejected input exits 1 without tracks.
+
+Success prints a JSON array of two full-scene tracks. **Replace**, do not append over, NODE's translation and rotation tracks in a copy. Other channels are untouched. Outside the interval this preserves sampled integer poses, not original key structure, event bindings or subframe interpolation. Re-bake after editing the driving motion. No live constraint, collision detection, support inference or limb solver; `stage ik` remains separate.
+
+第一个空间须与当前直属父节点相符，第二个为参考节点。两处的 `-` 始终表示世界，不查找同名节点。只有根节点可用 `-` 作为父空间；若直属父节点名为 `-`，须先改名。取起帧相对位置与朝向，在绝对帧左闭右开区间保持；结束帧恢复原表演，不自动衔接。输出为整段两条标准轨道，应在副本中**替换**目标平移和旋转轨，非追加重复轨。外段仅保证整数帧姿态，不保留事件绑定、原键或亚帧插值。两条父链均要求单位缩放、无缩放轨，不接受反馈或相机、灯光输出。改动作后须重烘焙，碰撞和关节需另验。
+
+## Two-bone track bake / 双骨轨道烘焙
+
+`bloodforge stage ik SCENE.bfs.json ROOT GOAL POLE UPPER LOWER LENGTH_A LENGTH_B MIN_FLEX MAX_FLEX START END`
+
+For example, `bloodforge stage ik arm.bfs.json Shoulder Target Pole Upper Lower .33 .32 12 145 264 576` samples the world positions of the first three named nodes on absolute scene frames [264,576). Pole is a point on the desired elbow side, not a direction. Upper and Lower must be distinct untracked, unit-scale scene roots, not ancestors of the controls. Attach rigid geometry along local +Z starting at zero. Lengths are metres [0.0001,1000]; limits are elbow flexion degrees [0,180], zero straight. Unreachable, straight, fully folded, axial-pole and out-of-limit poses fail rather than stretch. Exit 2 for wrong arity, 1 on bake failure, 0 prints four standard translation/rotation tracks as one JSON array. Append its elements to `tracks` in a copy of the source, then inspect or render. No file mutation, runtime constraint or automatic rebake. Integer samples only: interpolation does not enforce contact, keys hold outside the interval, roll follows the camera up convention (not twist-stabilized). Use a separate hand control for release. No collision avoidance.
+
+前三个节点为肩、腕目标、肘极点；后两个为互异、无父级、单位缩放、无轨道且不影响控制点的骨段。骨段自局部原点沿 +Z，长度单位米，肘屈曲限位单位度。按绝对场景帧左闭右开采样。把标准输出数组中的四条轨道追加到场景副本的 `tracks`；改目标后重新烘焙。不可达、奇异或越限拒绝整段。只保证采样帧，不含稳定扭转、避障或自动松手。
+
+The solver treats distances within `8 × f64 epsilon × max(A,B)` of either reach boundary as singular. Flex limits (tolerance `1e-9` degrees) apply to the triangle, the rounded elbow solution and the actual world segments obtained by sampling the output tracks and transforming fixed-length local +Z endpoints. Large world offsets may make a bend unrepresentable; move controls closer to the origin rather than stretching the bones.
+
+目标距离与任一可达边界之差不超过 `8 × f64 机器精度 × 较长骨长` 时按奇异处理。理论三角形、舍入后的肘点解，以及采样输出轨道并将局部 +Z 固定骨长端点变换到世界空间所得的实际骨段，均须通过屈曲限位（容差 `1e-9` 度）。世界偏移过大时请将控制点移近原点。
 
 ## BloodForge projects
 
@@ -17,7 +44,7 @@ bin/bloodforge stage export examples/room/room.bfs.json -o out/room.glb
 bin/bloodforge stage inspect out/room.glb --time 1.5
 ```
 
-Project snapshots require `--camera NAME`. For video choose either that single-camera override (ignores any validated cuts) or `--shots` (source build, not v0.8.0). To try the latter, copy the room directory and add this top-level member to the copy of `room.bfs.json`:
+Project snapshots require `--camera NAME`. For video choose either that single-camera override (ignores any validated cuts) or `--shots`. To try the latter, copy the room directory and add this top-level member to the copy of `room.bfs.json`:
 
 ```json
 "shots": [
@@ -32,11 +59,65 @@ Run `bin/bloodforge stage video COPY/room.bfs.json --clay --shots --time 1 --end
 
 The point light samples its world position, uses inverse-square falloff with a 0.1 m minimum distance and fades smoothly to zero at its optional `range` in metres. Its six 512×512 depth faces occupy 6 MiB of texture storage and redraw when mesh transforms or the sampled point position change, not when only the camera or directional light moves. Opaque occluders block only the point contribution, leaving ambient and directional lighting intact. These are hard preview shadows: casters inside the near plane are clipped, and depth bias can hide fine contact shadows far from the light. A point-shadow redraw can submit geometry once per cube face; this work is not charged to the existing camera-pass triangle limit. This does not change `.blend` lighting or either backend's explicit selection.
 
+### Project light tracks / 工程灯光轨道
+
+```json
+{"node":"Lamp","path":"light.intensity","frames":[0,{"event":"dark","offset":0}],"values":[6,0],"interpolation":"STEP"}
+```
+
+Use an existing light node and event. `light.intensity` takes finite nonnegative numbers; `light.color` takes linear RGB triples in [0,1]. Each track replaces its channel, holds the endpoint values outside the keys, and supports `times` or `frames`, default `LINEAR` or `STEP`. With light tracks, `stage inspect` adds `light_radiance` (all light names → sampled RGB × intensity). EGL lit video rejects these tracks on skipped lights. Changing directional radiance also refreshes its shadow map. Also supported by [project finals](#project-finals-source-build). No emissive material animation or GLB light animation export.
+
+将上例加入 `tracks`，预先声明灯节点 Lamp 与事件 dark。灯强为非负有限标量，灯色为 [0,1] 线性 RGB。各通道独立覆盖，首尾保持，沿用秒或帧键、线性或阶跃插值。含灯光轨道时 `inspect` 额外列出各灯的线性颜色乘强度。可用于 EGL 光照预览与下述工程终稿；EGL 不接受绑定在跳过灯上的轨道，方向光亮度变化也会重绘阴影。不含自发光材质动画及 GLB 灯光动画导出。
+
 `--layout` is a CPU video-only framing diagnostic for `.bfs.json` and mesh-only `.blend` scenes. It uses Clay shading and the same camera and timeline, then adds a one-pixel white safe-frame outline 10% in from each edge (rounded down) before encoding. The guide is visible in the resulting MP4; it does not crop, resize, or change scene visibility. Select `--layout` instead of `--clay`, `--color`, or `--lit-color`. Clean modes never draw the guide.
 
 A `.bfs.json` project is the editable source. Its `version` is `1`. `geometry` points to a `.bf` file relative to the project. Nodes named in the `.bf` become meshes automatically. A node record of the same name can assign a material, planar `uv_axes` (`xy`, `xz`, or `yz`), parent, or local transform without changing the Blood source. `textures` maps names to local PNG/JPEG assets. `materials` maps names to linear `base_color` RGBA plus optional `metallic`, `roughness`, and named base-color `texture`.
 
 Coordinates are right-handed, Z up, metres. The shared time base is seconds plus integer `fps`. Node translation and scale use XYZ; rotation is quaternion XYZW. Cameras use local −Z forward and +Y up; `look_at` derives the initial rotation in the node's parent space. Each camera has vertical field of view in degrees and near/far distances. Lights have `type` of `point`, `spot`, or `directional`; spot `inner`/`outer` angles are radians. Node animations are separate `translation`, `rotation`, and `scale` tracks with sorted `times` and matching `values`; the default interpolation is `LINEAR` with quaternion SLERP, or set `STEP`. A `look_at` is not a live constraint: key camera rotation independently when needed.
+
+### Shared geometry (source build)
+
+Two projects in the same directory can use `"geometry":["room.bf","assets/robot.bf","assets/cup.bf"]` with different rooms. Each script is independent; object names must be unique across files. List order determines mesh order. Use the existing project nodes for placement, animation and local variants, e.g. `{"name":"Bowl","scale":[1,1,1.1],"material":"Jade"}` with `Jade` defined in that project. To resize a whole assembly, scale its parent node instead. Hierarchies and materials belong to each project, not to the geometry list.
+
+Lists accept 1–64 project-relative scripts (1 MiB and 1,000,000 vertices **total**). A missing or malformed dependency fails the load. Commands reread the files; finals resume rejects changes to any listed file, including comments. Start a new output directory after a revision. The original single string and its checkpoint identity are unchanged. No nested includes or automatic renaming.
+
+### Incremental hardware preview / 逐镜增量预览 (source build)
+
+```sh
+mkdir -m 700 out/cache
+bin/bloodforge stage video examples/night-shift/night.bfs.json --shots --lit-color --backend egl --shot-cache out/cache --timings -o out/v1.mp4
+```
+
+Repeat with the same private directory and a new MP4 path. Compare `bloodforge shot: ` JSON lines on stderr **after successful exit**, by `id` and absolute `[start,end)`. `common` covers the render ABI, actual EGL/GL renderer and DRM node, dimensions, frame interval, ordered geometry bytes and project fields except camera optics. `optics` covers the selected camera projection. `key` combines both with the shot start. Changing a lens affects every shot using that camera. All transforms (including camera motion), tracks, events and shared assets are conservative whole-edit dependencies; unrecognized project fields still fail validation. `rendered`/`reused` count actual frames, not just key matches. Timings use clip-relative `egl_render`/`cache_hit` indices. Without `--shot-cache` every frame renders as before.
+
+Only untextured native shot-list hardware lit video; project ≤4 MiB, geometry ≤1 MiB. A real device and FFmpeg are still required. Setup/upload and full re-encode always run. Each atomic cache entry stores RGB24 plus a 32-byte BLAKE3 checksum bound to the key and absolute frame. Missing or corrupt records redraw; write errors abort the video. Completed entries may survive a failed encode. Use a dedicated trusted directory, not an untrusted exchange: no authentication, eviction or disk quota. Allow `width × height × 3 + 32` bytes per distinct frame, plus filesystem overhead. Clear the directory manually between incompatible builds; maintainers must bump the RGB ABI when rendering semantics change.
+
+同一私有目录重复执行，输出使用新文件名。仅限无外部贴图的原生镜头表、硬件 EGL 光照预览。成功后按镜号比较标准错误中的 `bloodforge shot:` JSON：`common` 为全局依赖，`optics` 为该机位投影，`rendered`/`reused` 为实绘/复用帧数。改焦影响使用该机位的全部镜头；变换、轨道、共享几何等保守全片重算。缺帧或损坏按帧重绘；仍需上传场景并完整编码。缓存不自动清理，不用于不可信来源或终稿。
+
+### Camera stops / 摄影机缓动 (source build)
+
+For a camera's local translation or animated aim, use a zero-tangent cubic Hermite spline:
+
+```json
+{"node":"Cam","path":"translation","frames":[0,24,36,60],"values":[[0,-5,2],[0,-4,2],[0,-4,2],[1,-4,2]],"interpolation":"SMOOTHSTEP"}
+```
+
+Each straight leg uses `3u² − 2u³` for normalized segment time `u`. Stop at every key; repeat a position to hold. Use `times` or `frames` as usual. This is not a continuous-speed orbit. GLB export refuses this mode rather than silently changing the motion.
+
+仅摄影机局部平移和目标轨支持。上例先推近、停 12 帧、再横移；各段直线，关键点两侧速度为零。
+
+### Spatial camera curves / 连续运镜 (source build)
+
+```json
+[
+  {"node":"Cam","path":"translation","frames":[0,12,36],"values":[[-1,-5,2],[0,-5.1,2],[1,-5,2]],"interpolation":"SPLINE"},
+  {"node":"Cam","path":"look_at","frames":[0,36],"values":[[0,0,1],[0.2,0,1]],"interpolation":"SPLINE"}
+]
+```
+
+Put both entries in `tracks`. `SPLINE` uses cubic Hermite interpolation with zero endpoint velocities and interior velocity `(next position − previous position)/(next time − previous time)`. This gives C¹ position, not constant speed or exact circles. It can overshoot; use SMOOTHSTEP for stops. Both camera channels also accept LINEAR and STEP. An animated `look_at` replaces the initial orientation, sharing the rotation track slot. Aim from the sampled eye in parent space, regardless of track order. A coincident sample fails; avoid the vertical up-axis switch. Static node `look_at` alone still sets only the initial rotation. No object binding, optical focus or depth of field. GLB refuses animated aim and both cubic modes.
+
+以上两轨放入原 `tracks`，用绝对帧或秒。`SPLINE` 首尾停稳，中间速度取前后两点位移除以时间差，速度连续但不保证匀速、正圆或不越界。要停顿用 SMOOTHSTEP。局部平移配合父级运动可跟拍；`look_at` 轨在同一父空间从采样机位瞄准动画目标点，覆盖初始朝向，与旋转轨互斥。眼点与目标重合时报错，避开垂直翻转。只有节点静态 `look_at` 时仍只定初始朝向。不自动绑定物体、不跟焦、不产生景深。动态目标和两种三次曲线均不导出 GLB。
 
 ### Event keys (source build)
 
@@ -122,13 +203,13 @@ Add `--time 1 --end 3` to each for scene frames 24–71. Both endpoints are fram
 
 Use new output paths. The writer checks close before atomic no-clobber publication; handled errors remove staging. No FFmpeg, EGL, preview modes, workers, timings, extended work or resume. Active cameras must be rigid in world space (no inherited scale or shear). Dimensions are 32–1920 each, default 640×360. Each command is limited to 1,800 frames, 400 million output pixels and a 512 MiB complete file. Input limits: 4 MiB project, 1 MiB geometry, one million vertices, 1,024 bytes per exported label. Across selected frames: 512 MiB project bytes × frames, five million node/key samples, 30 million projected vertices and 30 million triangles (20 million per frame), 150 million raster candidates. Shorten the trim or simplify the scene if refused.
 
-**源码版工程数值通道**：以上三条命令分别输出《夜班》整片；各加 `--time 1 --end 3` 可取第 24–71 帧。起止秒数须对齐整帧，不含结束帧。`frames` 记录片内 `index`、从零开始的工程帧 `source_frame`、镜头 `shot` 和机位 `camera`。沿用 CPU 白模的事件时钟、层级、裁剪与深度判定，网格视为不透明。深度为相机 −Z 轴向米数（每工程单位一米），法线按三角形绕序，轴向右、上、后；两者为自底向上的小端浮点 PFM。ID 为自顶向下的小端 uint32，`objects` 按 `.bf` 定义顺序从 1 编号，切镜与裁剪不重排。各通道背景均为零。
+**工程数值通道**：以上三条命令分别输出《夜班》整片；各加 `--time 1 --end 3` 可取第 24–71 帧。起止秒数须对齐整帧，不含结束帧。`frames` 记录片内 `index`、从零开始的工程帧 `source_frame`、镜头 `shot` 和机位 `camera`。沿用 CPU 白模的事件时钟、层级、裁剪与深度判定，网格视为不透明。深度为相机 −Z 轴向米数（每工程单位一米），法线按三角形绕序，轴向右、上、后；两者为自底向上的小端浮点 PFM。ID 为自顶向下的小端 uint32，`objects` 按 `.bf` 定义顺序从 1 编号，切镜与裁剪不重排。各通道背景均为零。
 
 必须用 `--shots`，每次只选一个通道。机位世界变换不得缩放或剪切；无需编码器，不混用预览、后端、并行、计时或扩展预算选项。每轴 32–1920，默认 640×360；每次最多 1,800 帧、4 亿像素、512 MiB。工程及几何文件分别限 4 和 1 MiB，最多百万顶点，导出名称每项最多 1,024 字节。裁剪范围内工程字节数乘帧数不超过 512 MiB，节点和键采样最多 500 万，顶点投影及三角形各 3,000 万（单帧三角形最多 2,000 万），光栅候选量 1.5 亿。超限则拒绝，成功关闭才发布，不覆盖旧文件。
 
 ## Night Shift
 
-Source build only. [The project](../examples/night-shift/night.bfs.json) and [geometry](../examples/night-shift/night.bf) need no Blender files. At 24 fps the robot enters in Wide `[0,48)`, approaches the table in Medium `[48,96)` and sets the cup down in Close `[96,144)`. The [Chinese notes](../examples/night-shift/notes.json) check the bottom of `Foot` against `TableTop`. Use fresh output names from the checkout root:
+[The project](../examples/night-shift/night.bfs.json) and [geometry](../examples/night-shift/night.bf) need no Blender files. At 24 fps the robot enters in Wide `[0,48)`, approaches the table in Medium `[48,96)` and sets the cup down in Close `[96,144)`. The [Chinese notes](../examples/night-shift/notes.json) check the bottom of `Foot` against `TableTop`. Use fresh output names from the checkout root:
 
 ```sh
 mkdir -p out
@@ -146,13 +227,13 @@ The first command uses strict hardware EGL; explicitly substitute `--clay` for `
 python3 core/tests/test_night_shift.py egl out/night-run
 ```
 
-Use `clay` instead of `egl` for CPU. Choose a new directory and allow about 2 GB for raw comparisons. `base`, `tight` and `late` each contain shot MP4s, `film.mp4`, `sheet.png` (frames 0, 47, 48, 72, 95, 96, 107, 108, 109, 119, 120, 143), `review.json` and `plan.json`. Only the fixture test reuses shots, within one run on one fixed renderer. No persistent cache or general dependency analysis. It keeps all transforms, seconds tracks, materials, geometry bytes and settings, drops inactive optics, resolves frame keys through the first key at or beyond each shot end and hashes captured RGB and clips. No external textures. The full-render verification pass (`reference.mp4`) is separate from the edit: A renders only Medium for assembly; B renders Medium and Close. The `asset` control widens an ear and conservatively recomputes all shots. Native `stage video` itself still renders the requested interval.
+Use `clay` instead of `egl` for CPU. Choose a new directory and allow about 2 GB for raw comparisons. `base`, `tight` and `late` each contain shot MP4s, `film.mp4`, `sheet.png` (frames 0, 47, 48, 72, 95, 96, 107, 108, 109, 119, 120, 143), `review.json` and `plan.json`. The fixture test reuses shots within one run on one fixed renderer, independently of `--shot-cache`. It keeps all transforms, seconds tracks, materials, geometry bytes and settings, drops inactive optics, resolves frame keys through the first key at or beyond each shot end and hashes captured RGB and clips. No external textures. The full-render verification pass (`reference.mp4`) is separate from the edit: A renders only Medium for assembly; B renders Medium and Close. The `asset` control widens an ear and conservatively recomputes all shots. Native `stage video` itself still renders the requested interval.
 
-**中文复跑说明**：从仓库根目录执行上述源码版命令。《夜班》为 24 fps、144 帧，切点 48 和 96。先生成硬件 EGL 净片，再单独导出字幕并叠到副本上；改字只重做后两步。烧录需要带 libass 的 FFmpeg 和中文字体。无 GPU 时显式改用 `--clay`。开发验收命令需要 Linux、Python 3 标准库、FFmpeg、FFprobe 和全新目录；保留约 2 GB 空间。A 只将中景垂直视角从 25° 收到 22.8°，仅重拍中景；B 恢复机位，只把落杯事件从 108 延至 120，插值影响中景尾部和特写。`plan.json` 标明复用与无损摘要；另做独立整片校验，不计入重拍。修改耳朵几何后全部失效。仅在本样例单次运行内复用，不是通用缓存或新的产品运行时。
+**中文复跑说明**：从仓库根目录执行上述源码版命令。《夜班》为 24 fps、144 帧，切点 48 和 96。先生成硬件 EGL 净片，再单独导出字幕并叠到副本上；改字只重做后两步。烧录需要带 libass 的 FFmpeg 和中文字体。无 GPU 时显式改用 `--clay`。开发验收命令需要 Linux、Python 3 标准库、FFmpeg、FFprobe 和全新目录；保留约 2 GB 空间。A 只将中景垂直视角从 25° 收到 22.8°，仅重拍中景；B 恢复机位，只把落杯事件从 108 延至 120，插值影响中景尾部和特写。`plan.json` 标明复用与无损摘要；另做独立整片校验，不计入重拍。修改耳朵几何后全部失效。本样例的单次运行复用独立于 `--shot-cache`。
 
 ## Direct Blender file input
 
-Use the installed `bloodforge` or substitute `bin/bloodforge` after `make`. `stage inspect`, `stage snapshot --clay` / `--color`, and `stage beauty` open 64-bit little-endian Blender 4.5 LTS (`BLENDER-v405`) and Blender 5.2 files, raw or Zstandard-compressed, read-only. Source builds also support bounded video previews from 4.5 and 5.3; 4.5 excludes Layout and aligned control passes. See [finals](#resumable-path-traced-finals-source-build) for its narrower geometry and animation limits. No GLB conversion is required. 32-bit or big-endian files and gzip are unsupported.
+Use the installed `bloodforge` or substitute `bin/bloodforge` after `make`. `stage inspect`, `stage snapshot --clay` / `--color`, and `stage beauty` open 64-bit little-endian Blender 4.5 LTS (`BLENDER-v405`) and Blender 5.2 files, raw or Zstandard-compressed, read-only. The CLI also supports bounded video previews from 4.5 and 5.3; 4.5 excludes Layout and has stricter limits for aligned data passes. See [finals](#resumable-path-traced-finals-source-build) for its narrower geometry and animation limits. No GLB conversion is required. 32-bit or big-endian files and gzip are unsupported.
 
 For a trusted Blender 4.5 scene, run `bin/bloodforge stage video scene.blend --lit-color --backend egl --extended-work --timings --width 320 --height 180 -o review.mp4` (choose even dimensions matching the saved aspect). The 4.5 EGL extended profile allows 600 million cumulative camera triangles. It samples direct action slots, camera cuts, location, scale, XYZ or quaternion rotation, boolean render visibility and perspective lens keys. Limited subsets cover rigid bone children, one relative Basis shape-key mesh, uncapped POLY end-factor animation and single-slot Workbench diffuse-color keys. Lighting is fixed, text is omitted and unsupported modifiers can fall back to the base mesh with diagnostics. The timeline must already have a camera. Preview output is not a final render.
 
@@ -175,11 +256,11 @@ bloodforge stage preflight /path/to/animated.blend --color --width 640
 - **Video** requires `--clay`, `--color`, `--layout`, `--lit-color` with an explicit backend, `--linear-depth`, `--camera-normals`, or `--object-ids` (see below). All modes use saved camera-bound timeline markers for hard cuts. The earliest eligible marker supplies the opening shot; if none is eligible or camera switching is disabled, the saved active camera is used. Do not pass `--camera`. In an otherwise static scene, local, unparented, unconstrained perspective cameras may be fixed or use direct whole-frame location and XYZ Euler keys with Constant, Linear, or Bézier interpolation. The default range is the full saved timeline at the saved integer FPS. `--time` (frame-aligned) and `--end` (exclusive) are seconds relative to the saved start; dimensions must be even. See [native renderer limits](../docs/native-migration.md#native-blender-camera-video--原生-blender-摄影机视频) for details.
 - **Experimental lit-color video** on Linux reuses the supported `.blend` geometry, opaque base colors and packed textures with a fixed directional light and a world-space shadow map. Static geometry needs only the initial shadow draw; a changed mesh transform updates the shadow, while a camera cut on its own does not. Blender 5.2 lit video can use one [saved Sun](../docs/native-migration.md#blender-52-saved-sun--blender-52-保存的太阳光); without one, or on Blender 4.5, it keeps the built-in preview light. It does not evaluate transparent shading, PBR, or arbitrary Blender shaders. The hardware `egl` backend requires an accessible DRM render node and a working EGL OpenGL 3.3 core pbuffer; `egl-software` explicitly selects a Mesa EGL software device for correctness checks. There is no automatic fallback in either direction. The renderer, API versions and render node (if any) are printed to stderr. `--timings` separates EGL initialization, upload/initial shadow preparation, per-frame updates and draw/readback, and encoder stages. CPU modes do not load EGL. Lit previews are video-only.
 
-Strict hardware EGL passed the [fixed Autumn performance benchmark](../PLAN.md#m1c--pass-the-autumn-gate--完成秋林验收) on NVIDIA GB10 and RTX 4090: 1280×720 at 24 fps, all 120 frames independently decoded on each host. This used a derived scene with baked geometry and an authored camera move; it does not establish video compatibility with the unmodified `.blend`, support on other hardware, or a ranking of the two GPUs.
+Check hardware EGL on the target machine. Timings from a different driver, scene or device do not establish performance for a new shot.
 
-**Blender 5.2 LTS mesh motion (source builds).** CPU `stage video --clay` and `--color`, and Linux `stage video --lit-color --backend egl` (or `egl-software`), sample saved `location` keys on render-visible, local, unparented meshes without modifiers or constraints. Each animated mesh needs one direct action with one slot, one layer and an unshifted, unbounded keyframe strip. Integer-frame Constant, Linear and Bézier keys are supported; unkeyed axes and the saved static rotation, scale and delta transforms are preserved. Mesh motion follows the saved frames through camera cuts and trims; lit Color also updates the mesh shadow. Clay keeps its neutral shading. Other mesh animation, including rotation, scale and visibility keys, drivers and NLA, is rejected without publishing. The same subset is checked by `stage preflight` for each supported preview mode. The three aligned CPU data passes also sample these keys, while keeping their base-mesh and first-opaque rules. Layout and finals still reject these keys, and `stage preflight` does not accept data-pass modes.
+**Blender 5.2 LTS mesh motion.** CPU `stage video --clay` and `--color`, and Linux `stage video --lit-color --backend egl` (or `egl-software`), sample saved `location` keys on render-visible, local, unparented meshes without modifiers or constraints. Each animated mesh needs one direct action with one slot, one layer and an unshifted, unbounded keyframe strip. Integer-frame Constant, Linear and Bézier keys are supported; unkeyed axes and the saved static rotation, scale and delta transforms are preserved. Mesh motion follows the saved frames through camera cuts and trims; lit Color also updates the mesh shadow. Clay keeps its neutral shading. Other mesh animation, including rotation, scale and visibility keys, drivers and NLA, is rejected without publishing. The same subset is checked by `stage preflight` for each supported preview mode. The three aligned CPU data passes also sample these keys, while keeping their base-mesh and first-opaque rules. Layout still rejects these keys, and `stage preflight` does not accept data-pass modes.
 
-**Blender 5.2 LTS 网格位移动画（源码构建）。** CPU `stage video --clay`、`--color` 和 Linux `stage video --lit-color --backend egl`（或 `egl-software`）均可读取本地、渲染可见、无父级、修改器或约束的网格位置关键帧。每个动画网格须使用一个直接动作，且仅有一个槽、一层及一段无时间偏移、无范围限制的关键帧条带。支持整数帧的常量、线性和贝塞尔插值；保留未设关键帧的轴，以及保存的静态旋转、缩放和增量变换。硬切和截取片段时，网格位置跟随保存帧；光照彩色也会更新网格阴影，白模沿用中性着色。旋转、缩放或可见性动画、驱动器和 NLA 等不受支持，遇到时明确拒绝且不出片。`stage preflight` 会按所选支持的预览模式检查同一子集。三个 CPU 对齐数据通道也读取这些关键帧，仍只支持基础网格，并沿用首个不透明表面的规则。安全框与终稿仍拒绝这些关键帧，`stage preflight` 不接受数据通道模式。
+**Blender 5.2 LTS 网格位移动画。** CPU `stage video --clay`、`--color` 和 Linux `stage video --lit-color --backend egl`（或 `egl-software`）均可读取本地、渲染可见、无父级、修改器或约束的网格位置关键帧。每个动画网格须使用一个直接动作，且仅有一个槽、一层及一段无时间偏移、无范围限制的关键帧条带。支持整数帧的常量、线性和贝塞尔插值；保留未设关键帧的轴，以及保存的静态旋转、缩放和增量变换。硬切和截取片段时，网格位置跟随保存帧；光照彩色也会更新网格阴影，白模沿用中性着色。旋转、缩放或可见性动画、驱动器和 NLA 等不受支持，遇到时明确拒绝且不出片。`stage preflight` 会按所选支持的预览模式检查同一子集。三个 CPU 对齐数据通道也读取这些关键帧，仍只支持基础网格，并沿用首个不透明表面的规则。安全框仍拒绝这些关键帧，`stage preflight` 不接受数据通道模式。
 
 **Static round POLY curves.**
 
@@ -250,16 +331,46 @@ bin/bloodforge stage finals "$scene" --shots --width 320 --height 180 --spp 4 --
 bin/bloodforge stage finals "$scene" --shots --width 320 --height 180 --spp 4 --depth 2 --threads 4 --resume -o out/night-job
 ```
 
-- `--shots` is mandatory. As in project video, `--time 1 --end 3` selects scene frames 24–71, cutting at 48. Both seconds must land on frames. `bfSavedFrame` is the zero-based scene frame; `bfClipIndex` starts at zero for each trim. Compare scanlines rather than headers across trims. No camera, FPS or backend overrides.
+- `--shots` is mandatory. As in project video, `--time 1 --end 3` selects scene frames 24–71, cutting at 48. Both seconds must land on frames. `bfSavedFrame` is the zero-based scene frame; `bfClipIndex` starts at zero for each trim. Compare scanlines rather than headers across trims. No camera or FPS overrides. CPU is the default; see the optional CUDA build below.
 - Each frame uses the selected perspective camera and the same event keys, STEP/LINEAR tracks, rotations and parent transforms as preview. Active camera bases must be rigid and right-handed, including parents. Meshes can rotate, translate and scale together. The CPU tracer receives world-space triangles, including each mesh's `.bf` transform, and builds a fresh BVH per frame. Empty geometry and triangles that collapse at tracer precision are errors.
-- Use opaque solid colors only. Named materials take linear `base_color` (default white, alpha must be 1), `roughness` (default 0.7, tracer floor 0.045) and `metallic` (default 0). Unbound meshes use their own `.bf` color. Texture declarations, texture bindings and light nodes are rejected. Studio illumination is constant linear white; camera misses return linear RGB `(0.025, 0.035, 0.05)`. This is not the EGL preview look.
+- Named opaque materials take linear `base_color` (default white, alpha must be 1), `roughness` (default 0.7, tracer floor 0.045) and `metallic` (default 0). Unbound meshes use their own `.bf` color. For CPU and CUDA, declare `"textures":{"elm":"grain.png"}`, set `"texture":"elm"` on the material and `"uv_axes":"xy"` (or `xz`, `yz`) on its mesh node. As in EGL, project after `.bf` transforms but before animation. PNG/JPEG RGB8 is treated as sRGB (ignore alpha and profiles), decoded to linear before repeating bilinear filtering, then multiplied by the linear base. No normal or scalar maps. Decode every declaration once under the existing finals limits (256 images, 32 MiB each, 128 MiB packed total, 32 Mi texels retained); errors stop before job access. Policies `cpu-stage-texture-1` and `cuda-stage-texture-1` append each exact file digest in sorted texture-name order to the source hash input. Keep all images unchanged for resume. Default studio illumination remains constant linear white even with lamps off; camera misses return linear RGB `(0.025, 0.035, 0.05)` before exposure. This is not the EGL preview look.
+- CPU and CUDA accept at most one `point` without `range` and one `directional`, with hard ray shadows by default. Reject spots, cone angles and extra lights even at zero intensity. Use absolute `frames` or event offsets for light tracks. Sample world transforms and linear color × intensity per frame. Point intensity falls as 1/d² from the transformed origin; directional emission follows transformed local −Z without attenuation. Light position and RGB (after multiplying point RGB by π for the native emitter interface) must fit ±1e13. Without `finals_look`, jobs with lights use `cpu-stage-lamps-1` or `cuda-stage-lamps-1`; CUDA requires a rebuilt module exporting `bf_cuda_lamps_v1`. Unlit jobs retain the original renderer ID and can resume with the original module.
 - Width and height are 32–1920 each (default 640×360, missing side follows 16:9, odd sizes allowed). Defaults are 32 spp, depth 8 and automatic workers; use 1–2048 spp, depth 2–32 and 1–64 explicit workers. Reduce settings or trim if rejected. Limits: 4 MiB project, 1 MiB geometry, 1 million vertices, 32,768 meshes and 4 million triangles. At most 1,800 frames, 400 million sequence pixels, 1 billion `pixels × spp × depth` across the clip and 512 MiB estimated EXR storage. Multiply the selected frame count by nodes, track keys and JSON bytes respectively: limits are 1 million, 5 million and 512 MiB. `2 × triangles × frames` must not exceed 30 million, counting both admission and rendering.
 - Before opening any job or lock, the renderer prepares **every** selected camera, surface and BVH. `--probe` writes only timing JSON to stdout: `width`, `height`, `fps`, `frames`, `prepare_ns` (includes all-frame admission), `probes` (unique first, lower-middle and last, with `index`, `saved_frame`, `trace_ns` including rebuild) and `estimated_trace_ns` (integer mean × frames, excluding preparation and publication). A later I/O or resource failure remains possible. Exit 2 indicates usage errors, 1 preparation/render/I/O failure, 0 success.
 - [EXR and checkpoint](#exr-and-checkpoint) rules below apply. Renderer `cpu-stage-affine-solid-1` binds the fixed studio look and shot policy. `source-blake3` hashes the ASCII tag `bloodforge-stage-finals-v1` followed by the two raw 32-byte BLAKE3 digests of the exact JSON and `.bf` buffers, in that order. Even whitespace changes invalidate resume. Thread count does not affect job identity. Only missing frames are retraced.
 
-**工程终稿（仅源码版）**：上例按《夜班》镜头表输出 144 帧线性 EXR，4 spp 可能有噪点。必选 `--shots`；可加 `--time 1 --end 3` 取全局第 24–71 帧，48 帧切镜。`bfSavedFrame` 是从零开始的工程帧，`bfClipIndex` 为片内帧。沿用事件和父子层级动画，逐帧烘焙位移、旋转和缩放，重建 CPU 加速结构。活动透视机位须为右手刚性变换。仅支持不透明纯色材质，拒绝纹理、灯光节点、空几何和退化三角形。固定白光，背景为线性 RGB `(0.025, 0.035, 0.05)`，不与 EGL 预览比色。
+**工程终稿**：上例按《夜班》镜头表输出 144 帧线性 EXR，4 spp 可能有噪点。必选 `--shots`；可加 `--time 1 --end 3` 取全局第 24–71 帧，48 帧切镜。`bfSavedFrame` 是从零开始的工程帧，`bfClipIndex` 为片内帧。沿用事件和父子层级动画，逐帧烘焙位移、旋转和缩放，重建 CPU 加速结构。活动透视机位须为右手刚性变换。支持不透明材质，拒绝空几何和退化三角形。CPU/CUDA 均可在 `textures` 声明 PNG/JPEG，在材质以 `texture` 引用，节点指定 `uv_axes`（xy/xz/yz）。按 sRGB 转线性后双线性重复采样，再乘线性基色；忽略图片透明度及色彩配置。粗糙度与金属度仍用标量。续跑绑定全部声明图片的原始字节。固定白色环境光，背景为线性 RGB `(0.025, 0.035, 0.05)`，不与 EGL 预览比色。
+
+CPU 和 CUDA 可叠加一个无 `range` 的点光和一个方向光，默认投射硬阴影。聚光灯、锥角参数及额外的灯即使强度为零也会拒绝。灯轨建议用绝对帧或事件偏移。逐帧按世界变换、线性灯色乘灯强计算；点光从灯原点按距离平方反比衰减，方向光沿局部 −Z 发射。关灯不会关掉默认白色环境光。灯位置及 RGB（点光按接口约定先乘 π）绝对值不超过 1e13。带灯作业使用新标识，须重建 CUDA 模块；无灯旧作业可沿用原模块续跑。
+
+**Optional project-wide finals look / 可选全工程终稿参数** — add this root member to a `stage finals --shots` copy only; other project commands reject it. Omit it for legacy job identity. With it, use `cpu-stage-look-1` / `cuda-stage-look-1` and a new output directory.
+
+```json
+"finals_look": {"environment_color":[0.28,0.53,1],"environment_strength":0.106,"exposure_ev":-0.35,"disk_radius":0.135}
+```
+
+Linear indirect environment = RGB [0,1] (default white) × strength [0,1000000] (default 1); primary misses keep the separate background. Exposure compensation [-16,16] (default 0) multiplies **all** radiance by 2^EV before float EXR, with no clipping, tone curve or gamma. Use 0 for unexposed values. Radius 0 (default) keeps the point. A world radius [0.0001,1000] replaces it with a one-sided disk emitting along transformed local −Z, normalized for equal far-field axial intensity, not equal off-axis brightness. Directional shadows remain hard. CUDA disk jobs require `bf_cuda_disk_v1`.
+
+仅在终稿副本根部填写，其他工程命令拒绝此字段。环境色强只改间接照明，不替换相机背景；曝光补偿作用于全部线性值，+1 档翻倍，0 档保留原辐亮度。EXR 不做显示映射。正半径将唯一点灯改成沿局部 −Z 的单面圆盘，按世界单位控制半影，离轴亮度也会改变；方向光仍为硬影。参数不随帧变化。
 
 探测、渲染和续跑均在访问作业目录与锁前检查所有选定帧。`--probe` 只对首、中（偶数取靠前者）、末帧实际追踪估时，不写文件。超过上述限制请缩短区间或降低设置。用 `-o` 指定新目录；中断后待原进程退出，再用相同程序、参数、目录加 `--resume`。工程 JSON 和 `.bf` 的原始字节均须保持不变。已完成帧会先校验，损坏或不匹配时拒绝续跑，绝不覆盖。
+
+## Experimental single-GPU project finals / 单卡工程终稿实验
+
+Linux x86_64 only. Use the [prebuilt module](../pages/cli.en.md#install-the-release) or build it as follows. CPU remains the default (`--backend cpu`); it needs neither the module nor CUDA. With an SM 8.9 GPU, NVCC (tested with CUDA 13), NVML development files, `strip`, driver and matching shared CUDA runtime:
+
+```sh
+make cuda NVCC=nvcc
+# Set GPU to the full UUID of one authorized idle card from nvidia-smi -L.
+export CUDA_VISIBLE_DEVICES="${GPU:?set GPU to GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}"
+bin/bloodforge stage finals examples/night-shift/night.bfs.json --shots \
+  --backend cuda --device "$GPU" --time 4.25 --end 4.75 \
+  --width 320 --height 180 --spp 8 --depth 3 -o night-cuda
+```
+
+Keep the trusted `bloodforge-cuda-v1.so` beside the real executable. No `--threads`, automatic selection, fallback or `.blend` on this path. Textures require `bf_cuda_texture_v1` in the module. The project light limits above apply. `--probe` uses the same device. Admission checks NVML utilization and compute processes before context creation, not an exclusive reservation. Use a dedicated card. CPU still prepares each pose and BVH. The CUDA kernel traces the shared studio model with a 640 MiB explicit frame-buffer allocation limit (excludes context and kernel overhead). Counts on stderr are closest-hit queries, excluding final escape tests. This is not a quality or performance claim. Resume with the same options plus `--resume`; the renderer binds host policy revision, device UUID, exact module BLAKE3 and driver/runtime signature. A changed build may require a new job. Rebuild the module whenever changing shared headers. Opt-in geometry check: set `BLOODFORGE_TEST_CUDA_UUID` to the reserved UUID for `make test` after `make cuda`.
+
+仅限 Linux x86_64、SM 8.9，依赖 CUDA 13 共享运行库、NVML 和驱动。可使用[预编译模块](../pages/index.md#手动安装发布版)或按上例自行构建。先确认获准空闲卡，把完整 UUID 同时传给 `CUDA_VISIBLE_DEVICES` 和 `--device`。利用率与计算进程检查不等于独占锁。可信模块和程序放在一起。CPU 默认不变；显式 CUDA 不接受 `--threads`、不降级。仅工程镜头表、不透明纯色或基色贴图（模块需导出 `bf_cuda_texture_v1`）、环境及上述点光和方向光，CPU 逐帧构建几何和 BVH，GPU 追踪。使用 `--probe` 也会实际用卡。续跑加 `--resume`，绑定版本、设备、模块字节与驱动/运行库，不跨后端复用。此实验不代表终稿画质达标。
 
 ## Resumable path-traced finals (source build)
 
@@ -315,9 +426,9 @@ Depth is **positive forward distance along camera local −Z, in metres**, not r
 
 The usual native `.blend` video caps still apply (including at most 1,800 frames and 16 Mi pixels per frame). Each data file is capped at 512 MiB. The three aligned data passes share the 65,536 mesh-pose sampling limit for supported mesh keys and charge projection, triangle, and raster work across every exported frame. The renderer writes one frame at a time into a sibling staging file, then publishes the completed file atomically without replacing an existing destination. Reported render or write errors do not publish partial data. There is no resume or crash-durability guarantee; an abrupt termination may leave a temporary sibling file.
 
-**Blender 4.5 LTS CPU data passes (source build).** The three data outputs accept raw and Blender-native Zstandard saves with the existing 4.5 preview camera sampler (including supported lens keys and saved cuts). Use local, unparented base meshes without modifiers, constraints, instances, simulations or shape keys. Mesh animation is limited to direct saved `location` keys and constant boolean `hide_render` keys; `hide_viewport` does not control render coverage. Collection render exclusions still apply. The data-pass surface policy below is unchanged; preview-only geometry and material handling do not carry over. Blender 4.5 Layout and data-pass preflight are not enabled; `stage finals` has [separate admission rules](#resumable-path-traced-finals-source-build).
+**Blender 4.5 LTS CPU data passes.** The three data outputs accept raw and Blender-native Zstandard saves with the existing 4.5 preview camera sampler (including supported lens keys and saved cuts). Use local, unparented base meshes without modifiers, constraints, instances, simulations or shape keys. Mesh animation is limited to direct saved `location` keys and constant boolean `hide_render` keys; `hide_viewport` does not control render coverage. Collection render exclusions still apply. The data-pass surface policy below is unchanged; preview-only geometry and material handling do not carry over. Blender 4.5 Layout and data-pass preflight are not enabled; `stage finals` has [separate admission rules](#resumable-path-traced-finals-source-build).
 
-**Blender 4.5 LTS CPU 数据通道（源码构建）。** 三个数据通道支持原始及 Blender 原生 Zstandard 文件，沿用 4.5 预览的机位采样（含受支持的焦距关键帧和已保存切镜）。仅接受本地、无父级的基础网格，不求值修改器、约束、实例、模拟或形态键。只支持直接位移（`location`）及常量布尔渲染可见性（`hide_render`）关键帧；`hide_viewport` 不影响渲染覆盖，合集的渲染禁用仍有效。材质仍按下文的数据通道规则处理。不开放 4.5 Layout 或数据通道预检；`stage finals` 有[独立的准入条件](#resumable-path-traced-finals-source-build)。
+**Blender 4.5 LTS CPU 数据通道。** 三个数据通道支持原始及 Blender 原生 Zstandard 文件，沿用 4.5 预览的机位采样（含受支持的焦距关键帧和已保存切镜）。仅接受本地、无父级的基础网格，不求值修改器、约束、实例、模拟或形态键。只支持直接位移（`location`）及常量布尔渲染可见性（`hide_render`）关键帧；`hide_viewport` 不影响渲染覆盖，合集的渲染禁用仍有效。材质仍按下文的数据通道规则处理。不开放 4.5 Layout 或数据通道预检；`stage finals` 有[独立的准入条件](#resumable-path-traced-finals-source-build)。
 
 ### Data-pass surface policy
 

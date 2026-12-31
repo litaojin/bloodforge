@@ -90,6 +90,55 @@ class CoreTests(unittest.TestCase):
                         self.assertAlmostEqual(math.hypot(x, y), 2)
 
 
+    def sweep(self, kind, segments, sides, half=False):
+        [obj] = self.scene(f'{kind} pipe 2 0.5 {segments} {sides}')
+        points, faces = obj['vertices'], obj['faces']
+        caps = 2 if half else 0
+        self.assertEqual(len(points), (segments + int(half))*sides + caps)
+        self.assertEqual(len(set(map(tuple, points))), len(points))
+        self.assertEqual(len(faces), (2*segments + caps)*sides)
+        edges = collections.Counter()
+        volume = []
+        for i, j, k in faces:
+            a, b, c = (points[n] for n in (i, j, k))
+            self.assertGreater(math.hypot(*cross(sub(b, a), sub(c, a))), 0)
+            volume.append(dot(a, cross(b, c))/6)
+            edges.update([(i, j), (j, k), (k, i)])
+        self.assertEqual({i for i, j in edges}, set(range(len(points))))
+        self.assertTrue(all(n == edges[j, i] == 1 for (i, j), n in edges.items()))
+        self.assertEqual(len(points) - len(edges)//2 + len(faces), caps)
+        area = sides*0.5**2*math.sin(math.tau/sides)/2
+        angle = math.pi if half else math.tau
+        self.assertAlmostEqual(math.fsum(volume), area*2*segments*math.sin(angle/segments))
+        for x, y, z in points:
+            if half:
+                self.assertGreaterEqual(x, -1e-14)
+                if [x, y, z] in ([0, -2, 0], [0, 2, 0]):
+                    continue
+            self.assertAlmostEqual(math.hypot(math.hypot(x, y)-2, z), 0.5)
+
+    def test_sweep_script_bounds(self):
+        for kind in ('torus', 'half_torus'):
+            words = f'{kind} pipe 2 1 32 8'.split()
+            for n in range(1, len(words)):
+                self.rejected(' '.join(words[:n]), 1, f'expected {kind}')
+            self.rejected(' '.join(words)+' 0', 1, f'expected {kind}')
+            for tail, detail in [('0 1 3 3', 'radius'), ('10001 1 3 3', 'radius'),
+                                 ('2 NaN 3 3', 'tube'), ('2 0 3 3', 'tube'),
+                                 ('2 2 3 3', 'tube'), ('2 3 3 3', 'tube'),
+                                 ('2 1 2 3', 'segments'), ('2 1 257 3', 'segments'),
+                                 ('2 1 3 2', 'sides'), ('2 1 3 257', 'sides'),
+                                 ('2 1 3 3.1', 'sides')]:
+                self.rejected(f'box b 1 1 1\n{kind} pipe {tail}', 2, detail)
+
+    def test_half_torus_has_two_flat_caps(self):
+        self.sweep('half_torus', 3, 3, half=True)
+        self.sweep('half_torus', 32, 16, half=True)
+
+    def test_torus_has_welded_seams(self):
+        self.sweep('torus', 3, 3)
+        self.sweep('torus', 64, 16)
+
     def test_sphere_has_welded_poles_and_latitudes(self):
         for sides, rings in ((3, 2), (13, 7)):
             with self.subTest(sides=sides, rings=rings):

@@ -170,6 +170,14 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
             preview_timing("egl_upload", start_upload, true, .None)
         }
     }
+    let plan: Vec<CachedShot> = []
+    let shot: u64 = 0
+    if !options.shot_cache.is_empty() {
+        if source is .Project { doc, project, first, .. } {
+            let .Some(start) = first else { fail StageError { reason: "missing shot start" } }
+            plan = cache_plan(doc, project, start, frames, options, egl)?
+        }
+    }
     let command = std.sys.command("ffmpeg")
     command.stdout = .Null
     command.stderr = .Inherit
@@ -212,6 +220,24 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
                 err => { std.sys.PipeChild.abort(move child); fail err },
             }
             continue
+        }
+        let path = ""
+        let key = ""
+        if !plan.is_empty() {
+            let absolute = plan[0].start + i
+            if absolute == plan[shot].end { shot += 1 }
+            key = "${plan[shot].key}-$absolute"
+            path = std.path.join(options.shot_cache, "bf-$key.rgb")
+            let started = preview_timing_start(options.timings)
+            let size = width*height*3
+            if cache_read(path, key, size) is .Some(data) {
+                plan[shot].reused += 1
+                preview_timing("cache_hit", started, true, .Some(i))
+                preview_write_rgb(mut child, data.view_of()[0..size], options.timings, i) catch {
+                    err => { std.sys.PipeChild.abort(move child); fail err },
+                }
+                continue
+            }
         }
         let start_raster = preview_timing_start(options.timings)
         let ready = std.mem.replace(mut pending, .None)
@@ -268,6 +294,12 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
             preview_timing(if paired { "raster_pair" } else { stage }, start_raster, true, .Some(i))
         }
         if options.layout { preview_safe_frame(mut frame) }
+        if !plan.is_empty() {
+            plan[shot].rendered += 1
+            cache_store(path, key, frame.rgb.view_of()) catch {
+                err => { std.sys.PipeChild.abort(move child); fail err },
+            }
+        }
         preview_write_rgb(mut child, frame.rgb.view_of(), options.timings, i) catch {
             err => { std.sys.PipeChild.abort(move child); fail err },
         }
@@ -289,6 +321,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
     if !encoded {
         fail StageError { reason: "ffmpeg could not encode H.264 MP4; check libx264 support and encoder diagnostics" }
     }
+    for result in plan { std.sys.Stdio.eprintln("bloodforge shot: ${std.json.encode(result)}") }
 }
 
 priv fn preview_stage_dir(output: str) -> std.path.OsPath needs { std.sys.Fs } fails { std.sys.IoError } {

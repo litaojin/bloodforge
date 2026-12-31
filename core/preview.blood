@@ -4,6 +4,7 @@ namespace bloodforge
 priv enum PreviewDataPass { Off, LinearDepth, CameraNormals, ObjectIds }
 
 priv struct PreviewOptions {
+    shot_cache: str = ""
     shots: bool = false
     color: bool = false
     data_pass: PreviewDataPass = .Off
@@ -120,6 +121,12 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
         if flag == "--color" && blend { options.color = true; continue }
         if flag == "--lit-color" && video { options.color = true; continue }
         if flag == "--timings" && video { options.timings = true; continue }
+        if flag == "--shot-cache" && video && !blend && !preflight {
+            if i >= argv.len() || argv[i].is_empty() { fail StageError { reason: "missing value for $flag" } }
+            options.shot_cache = argv[i].clone()
+            i += 1
+            continue
+        }
         if flag == "--extended-work" && video && blend { options.extended_work = true; continue }
         if flag != "--camera" && flag != "--width" && flag != "--height" && flag != "--time" &&
            flag != "--output" && !(flag == "--end" && video) && !(flag == "--backend" && video) &&
@@ -150,6 +157,9 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
             }
         }
         i += 1
+    }
+    if !options.shot_cache.is_empty() && (!options.shots || options.egl_backend != 1 || !options.color || options.data_pass != .Off) {
+        fail StageError { reason: "--shot-cache requires --shots --lit-color --backend egl" }
     }
     if options.data_pass != .Off {
         let flag = match options.data_pass {
@@ -303,12 +313,16 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
     let start = preview_timing_start(options.timings)
     let data_pass = options.data_pass != .Off
-    let source = if data_pass { std.sys.Fs.read_regular_bounded(path, 4194304)?.to_str()? } else { std.sys.Fs.read_text(path)? }
+    let bounded = data_pass || !options.shot_cache.is_empty()
+    let source = if bounded { std.sys.Fs.read_regular_bounded(path, 4194304)?.to_str()? } else { std.sys.Fs.read_text(path)? }
     let parsed = std.json.Doc.parse(source)?
     preview_timing("input", start, true, .None)
     let start_project = preview_timing_start(options.timings)
     let doc = parsed.root()
-    let project = load_stage_inputs(doc, path, data_pass)?
+    let project = load_stage_inputs(doc, path, bounded)?
+    if !options.shot_cache.is_empty() && !project.textures.is_empty() {
+        fail StageError { reason: "--shot-cache does not support external textures" }
+    }
     if options.time > project.duration { fail StageError { reason: "time must be within the scene duration" } }
     if options.shots {
         let fps = project.fps
@@ -334,10 +348,10 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
         let fps = project.fps
         let frames = preview_video_samples(options, project.duration, fps)?
         preview_timing("prepare", start_project, true, .None)
-        // Frame-aligned trims must hit STEP keys exactly. Keep arbitrary
-        // subframe starts and legacy seconds-only projects on the old path.
+        // Hit STEP keys exactly even for lights keyed in seconds. Preserve
+        // subframe starts and the legacy seconds-only transform clock.
         let first: Option<u64> = .None
-        if project.timeline.has_frames {
+        if project.timeline.has_frames || (options.egl_backend != 0 && project.timeline.has_light_keys) {
             let start = try scene_frame(options.time, fps)
             first = start.ok()
         }
@@ -367,6 +381,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --camera-normals [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bnormals")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --object-ids [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bids")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --camera NAME --lit-color --backend (egl | egl-software) [--timings] -o OUTPUT.mp4")
+            std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --shots --lit-color --backend egl [--shot-cache DIR] [--timings] -o OUTPUT.mp4")
         } else {
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend (--clay | --color) [--camera NAME] [--width W] [--height H] -o OUTPUT.png")
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend --clay --fixed-camera EYE_X,EYE_Y,EYE_Z,TARGET_X,TARGET_Y,TARGET_Z,VFOV_DEGREES [--width W] [--height H] -o OUTPUT.png")

@@ -6,6 +6,7 @@ priv struct StageTimeline {
     events: Map<str, u64>
     keys: Vec<Vec<f64>>
     has_frames: bool
+    has_light_keys: bool
 }
 
 // DocNode.get takes the last occurrence. Ambiguous clocks must not depend on member order.
@@ -94,14 +95,19 @@ priv fn project_timeline(doc: std.json.DocNode, duration: f64, fps: u64) -> Stag
     let events = project_events(doc, duration, fps)?
     let keys: Vec<Vec<f64>> = []
     let has_frames = false
+    let has_light_keys = false
     if doc.get("tracks") is .Some(rows) {
         if !rows.is_array() { fail StageError { reason: "project tracks: expected an array" } }
         let elems = rows.elems()
         while elems.next(rows) is .Some(row) {
             let frames = row.get("frames").is_some()
             if frames { has_frames = true }
+            if row.get("path") is .Some(field) {
+                let path = field.as_str() ?? ""
+                if path == "light.intensity" || path == "light.color" { has_light_keys = true }
+            }
             keys.push(track_keys(row, frames, events, duration, fps, "tracks[${keys.len()}]")?)
         }
     }
-    StageTimeline { has_frames, events: move events, keys: move keys }
+    StageTimeline { has_frames, has_light_keys, events: move events, keys: move keys }
 }
