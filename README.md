@@ -27,6 +27,7 @@ Set up BloodForge from https://github.com/litaojin/bloodforge and load its produ
 - Blender 5.2 LTS supports bounded location keys on local, unparented meshes in CPU Clay/Color, Linux EGL lit Color, the three CPU data passes and resumable EXR finals, with saved camera cuts. See the [CLI manual](pages/cli.en.md) for mode limits.
 - Export `.bfs.json` projects to GLB and inspect a defined GLB subset.
 - Source builds support [native shot lists](stage/README.md) with `stage video --shots` (not v0.8.0).
+- [Night Shift](stage/README.md#night-shift): author a three-shot short and compare two independent retakes (source build).
 - In source builds, [key motion to events](stage/README.md#event-keys-source-build) and inspect a project pose with `stage inspect PROJECT.bfs.json --frame 108`.
 - Render clay previews from `.bfs.json` projects, clay or unlit color previews from supported `.blend` files, and path-traced Blender stills with the built-in CPU renderer. See the [Autumn example](examples/autumn/README.md) for direct `.blend` usage with a private scene.
 

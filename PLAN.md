@@ -12,9 +12,9 @@ For source changes, use the agreed Blood toolchain on `PATH`; record `blood --ve
 
 ## Create video / 创造视频
 
-Source only, after #51: [native shot lists](stage/README.md) (#52) compare a moving edit and its trims with single-camera RGB before encoding. [Event keys and frame inspection](stage/README.md#event-keys-source-build) (#54) check a synthetic contact moving from 108 to 120 against an unchanged parent track and fixed cuts. [Director review](stage/README.md#director-review-source-build) (#56, P2-02B) adds sidecars and synthetic on-time, delayed and missed landing checks. GPU playback and independent review are separate gates. Next: a three-shot original with two independent revisions. Numeric passes and resumable EXR for native projects follow film acceptance.
+Source only, after #51: [native shot lists](stage/README.md) (#52) compare a moving edit and its trims with single-camera RGB before encoding. [Event keys and frame inspection](stage/README.md#event-keys-source-build) (#54) check a synthetic contact moving from 108 to 120 against an unchanged parent track and fixed cuts. [Director review](stage/README.md#director-review-source-build) (#56, P2-02B) adds sidecars and synthetic on-time, delayed and missed landing checks. [Night Shift](stage/README.md#night-shift) (#58) tests two independent edits against full renders, including hardware EGL locally and a changed-geometry control. Numeric passes and resumable EXR for native projects follow film acceptance.
 
-#51 后源码版：[原生镜头表](stage/README.md)（#52）在编码前比对运动整片、逐镜和单机位 RGB。[事件关键帧与逐帧检查](stage/README.md#event-keys-source-build)（#54）用合成场景验证接触从 108 帧延到 120 帧，父轨道与切点不变。[导演审片](stage/README.md#director-review-source-build)（#56，P2-02B）新增旁挂字幕及准时、延迟、未接触合成测试；GPU 片源回放与独立复审另行验收。接下来验收原创三镜短片和两个独立改版，之后再接原生工程数值通道及可续跑 EXR。
+#51 后源码版：[原生镜头表](stage/README.md)（#52）在编码前比对运动整片、逐镜和单机位 RGB。[事件关键帧与逐帧检查](stage/README.md#event-keys-source-build)（#54）用合成场景验证接触从 108 帧延到 120 帧，父轨道与切点不变。[导演审片](stage/README.md#director-review-source-build)（#56，P2-02B）新增旁挂字幕及准时、延迟、未接触合成测试；[《夜班》](stage/README.md#night-shift)（#58）比较两次独立改版与完整渲染，包含本机硬件 EGL 和几何变更对照；之后再接原生工程数值通道及可续跑 EXR。
 
 ## Previous milestone / 上一里程碑
 

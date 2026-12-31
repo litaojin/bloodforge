@@ -192,6 +192,10 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`examples/beacon.bf`](../examples/beacon.bf) | Small standalone beacon script that emits mesh JSON. |
 | [`examples/room/room.bf`](../examples/room/room.bf) | Procedural meshes for the demo room, furniture, and walking proxy. |
 | [`examples/room/room.bfs.json`](../examples/room/room.bfs.json) | Editable Stage scene using those meshes; adds materials, lights, motion tracks, and two camera views. |
+| [`examples/night-shift/night.bf`](../examples/night-shift/night.bf) | Original Night Shift geometry. |
+| [`examples/night-shift/night.bfs.json`](../examples/night-shift/night.bfs.json) | Cameras, animation and event-driven landing. |
+| [`examples/night-shift/notes.json`](../examples/night-shift/notes.json) | Chinese action cues and contact check. |
+| [`core/tests/test_night_shift.py`](../core/tests/test_night_shift.py) | Shot retakes, cache checks and independent full-render comparison. |
 | [`examples/room/grid.png`](../examples/room/grid.png) | Small bundled texture used by the room scene. |
 | [`examples/room/make_texture.py`](../examples/room/make_texture.py) | Recreates the room texture with Pillow. |
 | [`examples/autumn/README.md`](../examples/autumn/README.md) | Shows how to inspect and render the private Autumn scene directly. |

@@ -192,6 +192,10 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`examples/beacon.bf`](../examples/beacon.bf) | 输出网格 JSON 的小型独立信标脚本。 |
 | [`examples/room/room.bf`](../examples/room/room.bf) | 生成演示房间、家具和走位代理人的网格。 |
 | [`examples/room/room.bfs.json`](../examples/room/room.bfs.json) | 可编辑的 Stage 房间工程，引用上述网格并添加材质、灯光、运动轨道和两个机位。 |
+| [`examples/night-shift/night.bf`](../examples/night-shift/night.bf) | 《夜班》原创几何。 |
+| [`examples/night-shift/night.bfs.json`](../examples/night-shift/night.bfs.json) | 机位、动作与落杯事件。 |
+| [`examples/night-shift/notes.json`](../examples/night-shift/notes.json) | 中文动作提示与落杯检查。 |
+| [`core/tests/test_night_shift.py`](../core/tests/test_night_shift.py) | 逐镜重拍、缓存验证和独立整片渲染比对。 |
 | [`examples/room/grid.png`](../examples/room/grid.png) | 房间示例使用的小型内置纹理。 |
 | [`examples/room/make_texture.py`](../examples/room/make_texture.py) | 用 Pillow 重新生成房间纹理。 |
 | [`examples/autumn/README.md`](../examples/autumn/README.md) | 说明如何直接检查和渲染私有秋林书房场景。 |

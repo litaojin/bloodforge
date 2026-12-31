@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "framing": {
+    "wide": "全景",
+    "medium": "中景",
+    "close": "特写"
+  },
+  "contact": {
+    "event": "cup_lands",
+    "object": "Foot",
+    "surface": "TableTop"
+  },
+  "cues": [
+    {
+      "start": 0,
+      "end": 48,
+      "action": "端杯穿过门口",
+      "check": "门框别挡住杯子"
+    },
+    {
+      "start": 48,
+      "end": 96,
+      "action": "走到桌前，伸手送杯",
+      "check": "检查脚步与镜头跟移"
+    },
+    {
+      "start": 96,
+      "end": {
+        "event": "cup_lands",
+        "offset": 0
+      },
+      "action": "低头，缓缓放下杯子",
+      "check": "杯底应逐渐接近桌面"
+    },
+    {
+      "start": {
+        "event": "cup_lands",
+        "offset": 0
+      },
+      "end": {
+        "event": "cup_lands",
+        "offset": 4
+      },
+      "action": "杯子落桌，手掌停住",
+      "check": "确认杯底贴住桌面"
+    },
+    {
+      "start": {
+        "event": "cup_lands",
+        "offset": 4
+      },
+      "end": 144,
+      "action": "松手，收回手臂",
+      "check": "杯子应留在原位"
+    }
+  ]
+}
