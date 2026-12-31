@@ -1,0 +1,167 @@
+"""Generate equivalent native saves in each active Blender LTS and test the CLI."""
+from fractions import Fraction
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import tempfile
+import unittest
+
+from test_blend_inspect import BIN
+
+AUTHOR = Path(__file__).with_name('fixtures') / 'author_blender_lts.py'
+WIDTH, HEIGHT = 160, 96
+VIDEO_EDGE = 2  # H.264 uses a 2x2 chroma grid.
+
+
+def run(*args, **kwargs):
+    result = sp.run(args, capture_output=True, timeout=60, **kwargs)
+    if result.returncode:
+        raise AssertionError(f'{args}: exit {result.returncode}\n'
+                             f'{result.stderr.decode(errors="replace")}')
+    return result.stdout
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
+class BlenderLTS(unittest.TestCase):
+    def test_45_still_cut_and_object_motion(self):
+        self.check_release('BLENDER45_LTS', '4.5.18', b'BLENDER-v405', object_motion=True)
+
+    def test_52_still_cut_and_explicit_object_motion_refusal(self):
+        self.check_release('BLENDER52_LTS', '5.2.6', b'BLENDER17-01v0502', object_motion=False)
+
+    def check_release(self, executable_env, version, header, *, object_motion):
+        executable = os.environ.get(executable_env)
+        if not executable:
+            self.skipTest(f'set {executable_env} to Blender {version}')
+        with tempfile.TemporaryDirectory(prefix='bloodforge-lts-') as temp:
+            folder = Path(temp)
+            env = dict(os.environ, HOME=str(folder), LC_ALL='C')
+            for name in ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'):
+                env[name] = str(folder / name)
+            for name in tuple(env):
+                if name.startswith('BLENDER_USER_'):
+                    del env[name]
+            run(executable, '--background', '--factory-startup', '--disable-autoexec',
+                '--threads', '2', '--python-exit-code', '71', '--python', AUTHOR,
+                '--', folder, version, env=env)
+            oracle = json.loads((folder / 'oracle.json').read_text())
+            self.assertEqual(oracle['version'], version)
+            for kind in ('still', 'cut', 'motion'):
+                with self.subTest(scene=kind):
+                    results = []
+                    for encoding in ('raw', 'zstd'):
+                        with self.subTest(encoding=encoding):
+                            src = folder / f'{kind}-{encoding}.blend'
+                            before = digest(src)
+                            try:
+                                result = self.check_save(src, header, encoding, kind,
+                                                         version, object_motion, oracle)
+                                results.append(result)
+                            finally:
+                                self.assertEqual(digest(src), before, 'input changed')
+                    if len(results) == 2:
+                        self.assertEqual(results[0], results[1], 'raw and Zstandard differ')
+
+    def check_save(self, src, header, encoding, kind, version, object_motion, oracle):
+        with src.open('rb') as f:
+            prefix = f.read(len(header))
+        if encoding == 'zstd':
+            self.assertTrue(prefix.startswith(b'\x28\xb5\x2f\xfd'))
+            prefix = run('zstd', '-dc', src)[:len(header)]
+        self.assertEqual(prefix, header)
+        inventory = json.loads(run(BIN, 'stage', 'inspect', src))
+        self.assertEqual(inventory['blender_version'], version.rsplit('.', 1)[0])
+        self.assertEqual(inventory['scene'], 'LTS parity')
+        self.assertEqual(inventory['view_layer'], 'ViewLayer')
+        self.assertEqual(inventory['active_camera'], 'Camera A')
+        self.assertEqual(inventory['counts']['mesh_objects'], 1)
+        self.assertEqual(inventory['counts']['cameras'], 1 if kind == 'still' else 2)
+        self.assertEqual(inventory['frame'], {'current': 1, 'start': 1, 'end': 6, 'fps': 24})
+        still = kind == 'still'
+        expected = oracle['samples'][src.name]
+        self.check_projection(src.name, expected, kind)
+        output = src.with_suffix('.png' if still else '.mp4')
+        args = [BIN, 'stage', 'snapshot' if still else 'video', src, '--color',
+                '--width', str(WIDTH), '--height', str(HEIGHT), '-o', output]
+        if kind == 'motion' and not object_motion:
+            result = sp.run(args, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('static mesh scenes cannot have object animation outside the cameras',
+                          result.stderr)
+            self.assertFalse(output.exists(), 'rejected job published an output')
+            return inventory, None
+        run(*args)
+        return inventory, self.check_pixels(output, expected, still)
+
+    def check_projection(self, name, expected, kind):
+        still = kind == 'still'
+        self.assertEqual([s['frame'] for s in expected], list(range(1, 2 if still else 7)), name)
+        self.assertEqual([s['camera'] for s in expected],
+                         ['Camera A'] if still else ['Camera A'] * 3 + ['Camera B'] * 3, name)
+        if still:
+            return
+
+        # Require disjoint tolerance ranges for the horizontal positions.
+        min_shift = 2 * VIDEO_EDGE
+        for shot in (expected[:3], expected[3:]):
+            first, last = shot[0], shot[-1]
+            label = f'{name} {first["camera"]} frames {first["frame"]}-{last["frame"]}'
+            if kind == 'motion':
+                self.assertGreater(abs(last['bounds'][0] - first['bounds'][0]), min_shift,
+                                   f'{label}: marker did not move within shot')
+            else:
+                for sample in shot[1:]:
+                    for actual, ref in zip(sample['bounds'], first['bounds']):
+                        self.assertAlmostEqual(actual, ref, delta=.01,
+                                               msg=f'{label}: cut-only marker moved within shot')
+        # Camera B is to the right of A, so the cut shifts the marker left
+        # even as the animated marker moves right within each shot.
+        self.assertGreater(expected[2]['bounds'][0] - expected[3]['bounds'][0], min_shift,
+                           f'{name} frames 3-4: no clear leftward displacement at camera cut')
+
+    def check_pixels(self, output, expected, still):
+        probe = json.loads(run('ffprobe', '-v', 'error', '-count_frames', '-show_entries',
+                               'stream=width,height,nb_read_frames,r_frame_rate,time_base:'
+                               'frame=best_effort_timestamp',
+                               '-of', 'json', output))
+        streams = probe['streams']
+        self.assertEqual(len(streams), 1)
+        stream = streams[0]
+        self.assertEqual((stream['width'], stream['height'], int(stream['nb_read_frames'])),
+                         (WIDTH, HEIGHT, len(expected)))
+        if not still:
+            self.assertEqual(stream['r_frame_rate'], '24/1')
+            time_base = Fraction(stream['time_base'])
+            self.assertEqual([f.get('best_effort_timestamp') for f in probe['frames']],
+                             [Fraction(i, 24) / time_base for i in range(len(expected))],
+                             f'{output.name}: presentation timestamps')
+        pixels = run('ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-i', output,
+                     '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '1', '-')
+        size = WIDTH * HEIGHT * 3
+        self.assertEqual(len(pixels), size * len(expected))
+        edge = 1 if still else VIDEO_EDGE
+        for i, sample in enumerate(expected):
+            rgb = pixels[i*size:(i+1)*size]
+            red = {(j % WIDTH + .5, j // WIDTH + .5)
+                   for j, (r, g, b) in enumerate(zip(rgb[::3], rgb[1::3], rgb[2::3]))
+                   if r > 170 and g < 90 and b < 90}
+            label = f'{output.name} frame {sample["frame"]}'
+            self.assertGreater(len(red), 150, label)
+            x, y = zip(*red)
+            bounds = (min(x), min(y), max(x), max(y))
+            # The red extrema must reach each edge without spilling past the
+            # expanded rectangle; every pixel centre inside the inset must be red.
+            for actual, ref in zip(bounds, sample['bounds']):
+                self.assertAlmostEqual(actual, ref, delta=edge, msg=f'{label}: {bounds}')
+            left, top, right, bottom = sample['bounds']
+            cols = [x + .5 for x in range(WIDTH) if left + edge <= x + .5 <= right - edge]
+            rows = [y + .5 for y in range(HEIGHT) if top + edge <= y + .5 <= bottom - edge]
+            self.assertTrue(cols and rows, f'{label}: empty marker inset')
+            missing = sum((x, y) not in red for y in rows for x in cols)
+            self.assertEqual(missing, 0, f'{label}: missing red pixels inside marker inset')
+        return hashlib.sha256(pixels).digest()
