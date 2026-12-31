@@ -23,15 +23,17 @@ priv fn preview_encoder_error(kind: std.sys.IoKind) -> StageError {
 }
 
 priv enum PreviewVideoSource {
-    Project { doc: std.json.DocNode, project: StageProject, camera: PreviewCamera },
+    Project { doc: std.json.DocNode, project: StageProject, first: u64, cameras: Vec<PreviewCamera> },
     Blend(BlendVideoTimeline),
 }
 
 priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u64, i: u64, mut state: BlendVideoRender, prepared: ProjectEgl)
     -> PreviewFrame needs { BeautyCpu, PreviewTextureRead, std.sys.Stdio } fails { StageError } {
     match source {
-        .Project { doc, project, camera } => {
-            let time = options.time + i.to_f64()/fps.to_f64()
+        .Project { doc, project, first, cameras } => {
+            let camera = if options.shots { cameras[i] } else { cameras[0] }
+            let time = if options.shots { (first + i).to_f64()/fps.to_f64() }
+                       else { options.time + i.to_f64()/fps.to_f64() }
             if state.egl != 0 { project_egl_frame(doc, project, camera, time, state.egl, prepared, options.width, options.height)? }
             else { preview_frame(doc, project, camera, options.width, options.height, time)? }
         },

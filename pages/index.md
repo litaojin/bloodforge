@@ -141,6 +141,8 @@ bloodforge stage inspect out/room.glb --time 1.5
 
 上述工程白模预览指定 `--clay` 和 `--camera`。Stage 支持 GLB 检查和 `.bfs.json` → GLB 导出，不支持渲染或转存 GLB。直接运行 `.bf` 脚本会输出网格 JSON；没有顶层 `build` 或 `inspect` 子命令，也不输出 OBJ 或 STL。格式限制见 [Stage 指南](../stage/README.md)。
 
+**源码版（不含 v0.8.0）**：工程视频可用 `--shots` 替代 `--camera NAME`，按[镜头表](../stage/README.md)切换机位。`--time`、`--end` 用秒表示且须对齐整帧，结束帧不含在内，裁剪不重置动作。
+
 ## 常见问题
 
 - **找不到命令**：检查架构和安装路径，或用解压后的程序绝对路径运行；不要误用源码启动脚本。

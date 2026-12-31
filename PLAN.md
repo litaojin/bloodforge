@@ -10,7 +10,13 @@ For source changes, use the agreed Blood toolchain on `PATH`; record `blood --ve
 
 改源码时用 `PATH` 上约定的 Blood 工具链；记录 `blood --version`，在 `core/` 跑 `blood check`、`blood lint`，在根目录跑 `make test`。按[贡献指南](CONTRIBUTING.md)启用与变更有关的 LTS、FFmpeg、EGL 测试，单列跳过项。验发行包时从与源码无关的目录运行已验校验和的解包程序，不用源码启动脚本或本地重建来替代。
 
-## Current milestone / 当前里程碑
+## Create video / 创造视频
+
+Source only, after #51: [native shot lists](stage/README.md) (#52) compare a moving edit and its trims with single-camera RGB before encoding. Next: event-driven keys and frame inspection, then a three-shot original with two independent revisions. Numeric passes and resumable EXR for native projects follow film acceptance.
+
+#51 后源码版：[原生镜头表](stage/README.md)（#52）在编码前比对运动整片、逐镜和单机位 RGB。后续依次验收事件关键帧与逐帧检查、原创三镜短片和两个独立改版，之后再接原生工程数值通道及可续跑 EXR。
+
+## Previous milestone / 上一里程碑
 
 | Priority / 优先级 | Slice / 切片 | Acceptance and status / 验收与状态 |
 | --- | --- | --- |
