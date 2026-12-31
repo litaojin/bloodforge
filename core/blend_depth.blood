@@ -148,7 +148,8 @@ priv fn publish_blend_data_pass(move input: BlendVideoInput, timeline: BlendVide
         let label = if object_ids { "object IDs" } else if normals { "camera normals" } else { "linear depth" }
         fail blend_video_error("$label output exceeds 512 MiB; reduce the time span or resolution")
     }
-    let state = BlendVideoRender { handle: 0, prepared: blend_prepare_video_geometry(move input, false, true, 0)? }
+    let admission = BlendVideoAdmission {}
+    let state = BlendVideoRender { handle: 0, prepared: blend_prepare_video_geometry(move input, false, true, 0, mut admission)? }
     let staging = std.sys.AtomicFile.create(options.output, 384)?
     write_blend_data(staging, manifest, pfm, magic, timeline, options, frames, channels, mut state) catch {
         err => {

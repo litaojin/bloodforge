@@ -66,6 +66,69 @@ class BlenderLTS(unittest.TestCase):
                                 self.assertEqual(digest(src), before, 'input changed')
                     if len(results) == 2:
                         self.assertEqual(results[0], results[1], 'raw and Zstandard differ')
+            if not is_52:
+                for owner, subject, action in (('object', 'Object', 'Camera position'),
+                                               ('data', 'Camera', 'Camera lens')):
+                    for encoding in ('raw', 'zstd'):
+                        with self.subTest(camera_action=owner, encoding=encoding):
+                            src = folder / f'fractional-camera-{owner}-{encoding}.blend'
+                            result = sp.run([BIN, 'stage', 'preflight', src, '--color'],
+                                            capture_output=True, text=True, timeout=30)
+                            self.assertEqual(result.returncode, 1, result.stderr)
+                            report = json.loads(result.stdout)
+                            self.assertIn(f'only whole-frame {subject} keys are supported', report['diagnostic'])
+                            self.assertEqual(report['context'], dict(object='Camera A', action=action, modifier=None))
+                            self.check_refusal(src, ['--color'], report['diagnostic'])
+                self.check_parent_actions(folder)
+
+    def check_parent_actions(self, folder):
+        cases = (
+            ('fractional-object-parent', 'only whole-frame Object keys', 'Camera rig parent', 'Parent fractional action'),
+            ('fractional-mesh-parent', 'only whole-frame Object keys', 'Camera rig parent', 'Parent fractional action'),
+            ('fractional-bone-parent', 'only whole-frame rig keys', 'Bone rig parent', 'Bone rig fractional action'),
+            ('parent-then-orthographic', 'supports perspective cameras only', 'Camera B', None),
+            ('integral-object-parent', None, None, None),
+            ('integral-bone-parent', None, None, None),
+        )
+        for kind, diagnostic, obj, action in cases:
+            reports = []
+            rendered = []
+            for encoding, magic in (('raw', b'BLENDER-v405'), ('zstd', b'\x28\xb5\x2f\xfd')):
+                with self.subTest(parent_action=kind, encoding=encoding):
+                    src = folder / f'{kind}-{encoding}.blend'
+                    self.assertTrue(src.read_bytes().startswith(magic))
+                    before = digest(src)
+                    try:
+                        result = sp.run([BIN, 'stage', 'preflight', src, '--color'],
+                                        env={'PATH': '/nonexistent'}, capture_output=True, text=True, timeout=30)
+                        self.assertEqual(result.returncode, int(diagnostic is not None), result.stderr)
+                        self.assertEqual(len(result.stdout.splitlines()), 1)
+                        report = json.loads(result.stdout)
+                        reports.append(report)
+                        if diagnostic:
+                            self.assertFalse(report['admitted'])
+                            self.assertIsNone(report['clip'])
+                            self.assertIn(diagnostic, report['diagnostic'])
+                            self.assertEqual(report['context'], dict(object=obj, action=action, modifier=None))
+                            self.check_refusal(src, ['--color'], report['diagnostic'])
+                        else:
+                            self.assertTrue(report['admitted'])
+                            self.assertIsNone(report['diagnostic'])
+                            self.assertIsNone(report['context'])
+                            self.assertEqual(report['clip'], dict(first_frame=1, last_frame=6, frames=6,
+                                                                 fps=24, width=160, height=96, cameras=2))
+                            dst = src.with_suffix('.mp4')
+                            run(BIN, 'stage', 'video', src, '--color', '-o', dst)
+                            frames = run('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_frames',
+                                         '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', dst)
+                            self.assertEqual(frames.strip(), b'6')
+                            rendered.append(digest(dst))
+                    finally:
+                        self.assertEqual(digest(src), before, 'input changed')
+            if len(reports) == 2:
+                self.assertEqual(*reports, 'encoding must not change admission')
+            if len(rendered) == 2:
+                self.assertEqual(*rendered, 'encoding must not change rendering')
 
     def check_save(self, src, header, encoding, kind, version, oracle):
         with src.open('rb') as f:

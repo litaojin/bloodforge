@@ -1,10 +1,11 @@
 namespace bloodforge
 
 priv fn blend_camera45(data: [u8], ctx: BlendContext, ob: BlendBlock, cam: BlendBlock,
-                       optics: PreviewCamera, name: str, first: i64, last: i64) -> BlendVideoCamera fails { StageError } {
+                       optics: PreviewCamera, name: str, first: i64, last: i64, mut action_owner: Option<BlendBlock>)
+    -> BlendVideoCamera fails { StageError } {
     let frames = (last-first+1).to_u64()
     let cache = BlendTrackCache { first, frames }
-    blend_track45(data, ctx, ob, 0, mut cache)?
+    blend_track45(data, ctx, ob, 0, mut cache, mut action_owner)?
     let .Some(track) = cache.tracks.get_view(ob.index) else { fail blend_video_error("missing camera track") }
     let views: Vec<StageMatrix> = []
     for matrix in track.world {
@@ -19,12 +20,23 @@ priv fn blend_camera45(data: [u8], ctx: BlendContext, ob: BlendBlock, cam: Blend
     let focal: Vec<f64> = []
     let row = blend_record(ctx.dna, cam, "Camera")?
     if blend_pointer(data, ctx.dna, row, "adt")? != 0 {
-        let keys = blend_channels45(data, ctx, cam, true)?
-        if keys.len() != 1 || keys[0].channel != 11 { fail blend_video_error("expected camera lens curve") }
+        let keys = blend_channels45(data, ctx, cam, true) catch {
+            err => {
+                action_owner = .Some(cam)
+                fail err
+            }
+        }
+        if keys.len() != 1 || keys[0].channel != 11 {
+            action_owner = .Some(cam)
+            fail blend_video_error("expected camera lens curve")
+        }
         let base = blend_float(data, ctx.dna, row, "lens")?
         for i in 0..frames {
             let mm = blend_camera_value(keys[0].keys, first.to_f64()+i.to_f64())
-            if mm <= 0.0 || !std.f64.is_finite(mm) { fail blend_video_error("invalid sampled focal length") }
+            if mm <= 0.0 || !std.f64.is_finite(mm) {
+                action_owner = .Some(cam)
+                fail blend_video_error("invalid sampled focal length")
+            }
             focal.push(base/mm)
         }
     }

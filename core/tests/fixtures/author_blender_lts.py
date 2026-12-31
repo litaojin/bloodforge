@@ -122,3 +122,87 @@ for path in sorted(out.glob('*.blend')):
     oracle['samples'][path.name] = samples
 assert oracle['samples']['motion-raw.blend'][3]['camera'] == 'Camera B'
 (out / 'oracle.json').write_text(json.dumps(oracle, indent=2) + '\n')
+
+if version.startswith('4.5.'):
+    bpy.ops.wm.open_mainfile(filepath=str(out / 'cut-raw.blend'), use_scripts=False, load_ui=False)
+    cam = bpy.context.scene.camera
+    cam.keyframe_insert('location', index=0, frame=1)
+    cam.animation_data.action.name = 'Camera position'
+    # With matching ID names, Blender can add a Camera slot to the Object's
+    # action by default. Force distinct actions so attribution is observable.
+    cam.data.animation_data_create().action = bpy.data.actions.new('Camera lens')
+    cam.data.keyframe_insert('lens', frame=1)
+    assert cam.animation_data.action != cam.data.animation_data.action
+
+    def key(owner):
+        adt = owner.animation_data
+        return adt.action.layers[0].strips[0].channelbag(adt.action_slot).fcurves[0].keyframe_points[0]
+
+    key(cam).co.x = 1.5
+    save('fractional-camera-object')
+    key(cam).co.x = 1
+    key(cam.data).co.x = 1.5
+    save('fractional-camera-data')
+
+    bpy.ops.wm.open_mainfile(filepath=str(out / 'cut-raw.blend'), use_scripts=False, load_ui=False)
+    scene = bpy.context.scene
+    cam = scene.camera
+
+    def position_action(owner, name):
+        owner.keyframe_insert('location', index=0, frame=1)
+        owner.animation_data.action.name = name
+
+    def empty(name):
+        ob = bpy.data.objects.new(name, None)
+        scene.collection.objects.link(ob)
+        return ob
+
+    position_action(cam, 'Camera local valid action')
+    direct = empty('Camera mount')
+    rig = empty('Camera rig parent')
+    cam.parent = direct
+    direct.parent = rig
+    position_action(direct, 'Mount local valid action')
+    position_action(rig, 'Parent fractional action')
+    assert len({ob.animation_data.action for ob in (cam, direct, rig)}) == 3
+    key(rig).co.x = 1.5
+    save('fractional-object-parent')
+    key(rig).co.x = 1
+    save('integral-object-parent')
+
+    # Both animated parents and Camera A now validate. A later cut must not
+    # inherit their context, even though Camera B also has a saved action.
+    camera_b = bpy.data.objects['Camera B']
+    position_action(camera_b, 'Unrelated orthographic action')
+    camera_b.data.type = 'ORTHO'
+    save('parent-then-orthographic')
+    camera_b.data.type = 'PERSP'
+
+    # Exercise the same recursive track reader from mesh preparation.
+    cam.parent = None
+    bpy.data.objects['Red Marker'].parent = direct
+    key(rig).co.x = 1.5
+    save('fractional-mesh-parent')
+
+    # Rigid bone parenting uses a separate action reader on the armature
+    # Object, not on its data or the child camera Object.
+    bpy.ops.wm.open_mainfile(filepath=str(out / 'cut-raw.blend'), use_scripts=False, load_ui=False)
+    scene = bpy.context.scene
+    cam = scene.camera
+    position_action(cam, 'Bone child local valid action')
+    arm = bpy.data.armatures.new('Parent skeleton')
+    rig = bpy.data.objects.new('Bone rig parent', arm)
+    scene.collection.objects.link(rig)
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode='EDIT')
+    arm.edit_bones.new('Mount').tail = (0, 1, 0)
+    bpy.ops.object.mode_set(mode='OBJECT')
+    cam.parent = rig
+    cam.parent_type = 'BONE'
+    cam.parent_bone = 'Mount'
+    position_action(rig, 'Bone rig fractional action')
+    assert cam.animation_data.action != rig.animation_data.action
+    key(rig).co.x = 1.5
+    save('fractional-bone-parent')
+    key(rig).co.x = 1
+    save('integral-bone-parent')

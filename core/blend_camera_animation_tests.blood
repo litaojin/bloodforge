@@ -6,7 +6,8 @@ test "Blender 5.2 Bézier camera matches evaluated translation" {
         let ctx = blend_context(data)?
         let (_, scene, _) = blend_preview_scene(data, ctx)?
         let addr = blend_pointer(data, ctx.dna, scene, "camera")?
-        let motion = blend_camera_motion(data, ctx, blend_id(data, ctx, addr, BLEND_OB, "camera")?)?
+        let admission = BlendVideoAdmission {}
+        let motion = blend_camera_motion(data, ctx, blend_id(data, ctx, addr, BLEND_OB, "camera")?, mut admission)?
         // FCurve.evaluate() from Blender 5.2.3 on the saved location.x curve.
         let expected: [f64; 5] = [-0.6499999761581421, -0.4624999165534973, -0.04999995231628418,
                                  0.36250007152557373, 0.550000011920929]
@@ -96,7 +97,8 @@ test "Blender 5.2 camera rejects out-of-range Bézier handles before evaluation"
                 let changed = std.bytes.Bytes.from_vec(data.clone())
                 changed.put_u32_le(at, 1000001.0f32.to_bits())
                 let accepted = {
-                    let _motion = blend_camera_motion(changed.view_of(), ctx, camera)?
+                    let admission = BlendVideoAdmission {}
+                    let _motion = blend_camera_motion(changed.view_of(), ctx, camera, mut admission)?
                     true
                 } catch { StageError { reason } => !reason.contains("Bézier handle is outside numeric limits") }
                 assert !accepted
@@ -113,7 +115,8 @@ test "Blender 5.2 edited camera matches evaluated matrices" {
         let ctx = blend_context(data)?
         let (_, scene, _) = blend_preview_scene(data, ctx)?
         let addr = blend_pointer(data, ctx.dna, scene, "camera")?
-        let motion = blend_camera_motion(data, ctx, blend_id(data, ctx, addr, BLEND_OB, "camera")?)?
+        let admission = BlendVideoAdmission {}
+        let motion = blend_camera_motion(data, ctx, blend_id(data, ctx, addr, BLEND_OB, "camera")?, mut admission)?
         let text = std.sys.Fs.read_text("tests/fixtures/camera-video-oracle.json")?
         let doc = std.json.Doc.parse(text)?
         let root = doc.root()

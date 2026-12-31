@@ -160,7 +160,8 @@ priv fn blend_video_camera_object(data: [u8], dna: BlendDna, object: BlendBlock)
     row
 }
 
-priv fn blend_camera_motion(data: [u8], ctx: BlendContext, object: BlendBlock) -> BlendCameraMotion fails { StageError } {
+priv fn blend_camera_motion(data: [u8], ctx: BlendContext, object: BlendBlock, mut admission: BlendVideoAdmission)
+    -> BlendCameraMotion fails { StageError } {
     let dna = ctx.dna
     let row = blend_video_camera_object(data, dna, object)?
     if blend_integer(data, dna, row, "rotmode")? != 1 {
@@ -180,7 +181,12 @@ priv fn blend_camera_motion(data: [u8], ctx: BlendContext, object: BlendBlock) -
             fail blend_video_error("saved camera transform is outside numeric limits")
         }
     }
-    let curves = blend_transform_curves(data, ctx, object, row, .Camera)?
+    let curves = blend_transform_curves(data, ctx, object, row, .Camera) catch {
+        err => {
+            admission.action_owner = .Some(object)
+            fail err
+        }
+    }
     BlendCameraMotion { base: [loc[0], loc[1], loc[2], rot[0], rot[1], rot[2]], curves: move curves }
 }
 
