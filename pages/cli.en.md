@@ -141,6 +141,8 @@ bloodforge stage inspect out/room.glb --time 1.5
 
 These project clay examples select `--clay` and `--camera`. Stage supports GLB inspection and `.bfs.json` → GLB export, not GLB rendering or re-export. Run `.bf` scripts directly for mesh JSON; there are no top-level `build` or `inspect` subcommands or OBJ/STL output. See the [Stage guide](../stage/README.md) for format limits.
 
+**Source build only (not v0.8.0):** For project video use `--shots` instead of `--camera NAME` to follow the [shot list](../stage/README.md). Use frame-aligned seconds for `--time` and exclusive `--end`; trims preserve scene motion.
+
 ## Troubleshooting
 
 - **Command not found:** check the architecture and install path, or run the unpacked binary by absolute path. Do not substitute the source-tree launcher.

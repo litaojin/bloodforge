@@ -26,6 +26,7 @@ Set up BloodForge from https://github.com/litaojin/bloodforge and load its produ
 - Linux Blender 5.2 lit Color video can use one [saved Sun](docs/native-migration.md#blender-52-saved-sun--blender-52-保存的太阳光) for directional color, intensity and hard shadows. Without a visible Sun, the built-in preview light is unchanged. This is not Cycles or Eevee lighting.
 - Blender 5.2 LTS supports bounded location keys on local, unparented meshes in CPU Clay/Color, Linux EGL lit Color, the three CPU data passes and resumable EXR finals, with saved camera cuts. See the [CLI manual](pages/cli.en.md) for mode limits.
 - Export `.bfs.json` projects to GLB and inspect a defined GLB subset.
+- Source builds support [native shot lists](stage/README.md) with `stage video --shots` (not v0.8.0).
 - Render clay previews from `.bfs.json` projects, clay or unlit color previews from supported `.blend` files, and path-traced Blender stills with the built-in CPU renderer. See the [Autumn example](examples/autumn/README.md) for direct `.blend` usage with a private scene.
 
 ## Quick start from source

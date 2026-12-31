@@ -75,6 +75,80 @@ class PreviewTests(unittest.TestCase):
                                       '--width', '96', '--height', '64'), output)
         return png_rgb(output)[2]
 
+    def shot_list(self):
+        scene = self.base / 'edit' / ROOM.name
+        shutil.copytree(ROOM.parent, scene.parent)
+        project = json.loads(scene.read_text())
+        project.update(duration=0.5, shots=[
+            dict(id='entry', camera='Wide', start=0, end=5),
+            dict(id='walk', camera='Follow', start=5, end=12)])
+        for track in project['tracks']:
+            track['times'] = [x / 6 for x in track['times']]
+        scene.write_text(json.dumps(project))
+        return scene, project
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'needs ffmpeg')
+    def test_shots_follow_scene_frames(self):
+        scene, _ = self.shot_list()
+        raw = self.base / 'frames.rgb'
+        encoder = self.base / 'ffmpeg'
+        encoder.write_text(f'#!{sys.executable}\n'
+                           'import pathlib, subprocess, sys\n'
+                           'pixels = sys.stdin.buffer.read()\n'
+                           f'pathlib.Path({str(raw)!r}).write_bytes(pixels)\n'
+                           f'raise SystemExit(subprocess.run([{shutil.which("ffmpeg")!r}, *sys.argv[1:]], input=pixels).returncode)\n')
+        encoder.chmod(0o700)
+
+        def frames(name, *args):
+            out = self.base / (name + '.mp4')
+            self.success(self.run_preview('video', scene, '--clay', '--width', '160',
+                                          '--height', '90', '-o', out, *args, path=self.base), out)
+            pixels = raw.read_bytes()
+            stride = 160 * 90 * 3
+            return [pixels[i:i+stride] for i in range(0, len(pixels), stride)]
+
+        edit = frames('whole', '--shots')
+        wide = frames('wide', '--camera', 'Wide')
+        follow = frames('follow', '--camera', 'Follow')
+        self.assertEqual(len(edit), 12)
+        self.assertNotEqual(wide[4], follow[4])
+        self.assertNotEqual(wide[5], follow[5])
+        self.assertNotEqual(follow[0], follow[5])
+        self.assertEqual(edit, wide[:5] + follow[5:])
+        self.assertEqual(edit[:5], frames('first', '--shots', '--end', str(5/24)))
+        self.assertEqual(edit[5:], frames('second', '--shots', '--time', str(5/24)))
+        self.assertEqual(edit[4:7], frames('cross', '--shots', '--time', str(4/24), '--end', str(7/24)))
+
+    def test_shots_reject_invalid_edits_before_encoding(self):
+        scene, project = self.shot_list()
+        out = self.base / 'bad.mp4'
+
+        def reject(reason, *args):
+            result = self.run_preview('video', scene, '--clay', '--shots', '-o', out, *args)
+            self.failure(result, reason)
+            self.assertFalse(out.exists())
+
+        reject('exclusive', '--camera', 'Wide')
+        reject('integer scene frames', '--time', '.01')
+        reject('nonempty trim', '--time', '.25', '--end', '.25')
+        reject('within the scene', '--end', '1')
+        a, b = project.pop('shots')
+        for shots, reason in [
+                (None, 'requires a project shot list'), ([], 'nonempty array'),
+                ([a, dict(b, id='entry')], 'duplicate shot id'),
+                ([a, dict(b, camera='ghost')], 'unknown camera'),
+                ([a, dict(b, camera='Walker')], 'unknown camera'),
+                ([a, dict(b, start=4)], 'gap or overlap'),
+                ([a, dict(b, start=6)], 'gap or overlap'),
+                ([dict(a, start=1), b], 'expected start 0'),
+                ([a, dict(b, end=11)], 'expected final end'),
+                ([a, dict(b, start=5.5)], 'integer frames'),
+                ([a, dict(b, end=4)], 'integer frames'),
+                ([a, dict(b, end=13)], 'integer frames')]:
+            with self.subTest(shots=shots):
+                scene.write_text(json.dumps(project if shots is None else dict(project, shots=shots)))
+                reject(reason)
+
     def test_snapshot_renders_room_without_external_tools(self):
         output = self.base / 'room.PNG'
         result = self.run_preview('snapshot', ROOM, '--height', '108', '--output', output,

@@ -26,6 +26,7 @@ BloodForge 是面向视频制作的脚本式 3D 搭景和预演工具。几何�
 - Linux Blender 5.2 光照彩色视频可读取一个[保存的太阳光](docs/native-migration.md#blender-52-saved-sun--blender-52-保存的太阳光)，使用其方向、颜色、强度和硬阴影。无可见太阳光时沿用内置预览光源，不等同于 Cycles 或 Eevee 光照。
 - Blender 5.2 LTS 支持本地无父级网格的有限位移关键帧，适用于 CPU 白模／彩色、Linux EGL 光照彩色、三个 CPU 数据通道和可续跑的 EXR 终稿；保留保存切镜。详细限制见[命令行手册](pages/index.md)。
 - 将 `.bfs.json` 工程导出为 GLB，并检查约定范围内的 GLB 文件。
+- 源码版支持 `stage video --shots` 按[原生镜头表](stage/README.md)切镜（不含 v0.8.0）。
 - 为 `.bfs.json` 工程渲染白模预览，为受支持的 `.blend` 渲染白模或无光照彩色预览，也可用内置 CPU 路径追踪器渲染 Blender 单帧。[秋林书房示例](examples/autumn/README.md)说明如何直接使用私有 `.blend` 场景。
 
 ## 从源码开始

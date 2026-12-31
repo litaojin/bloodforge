@@ -4,6 +4,7 @@ namespace bloodforge
 priv enum PreviewDataPass { Off, LinearDepth, CameraNormals, ObjectIds }
 
 priv struct PreviewOptions {
+    shots: bool = false
     color: bool = false
     data_pass: PreviewDataPass = .Off
     layout: bool = false
@@ -101,6 +102,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
         }
         if !seen.insert(flag.clone()) { fail StageError { reason: "duplicate option: $flag" } }
         i += 1
+        if flag == "--shots" && video && !blend { options.shots = true; continue }
         if flag == "--clay" { continue }
         if flag == "--linear-depth" || flag == "--camera-normals" || flag == "--object-ids" {
             if !video || !blend { fail StageError { reason: "$flag requires native .blend video" } }
@@ -183,7 +185,8 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
         let more = if video { "; video also accepts --layout or --lit-color with an explicit backend" } else { "" }
         fail StageError { reason: "native previews require explicit --clay (or --color for .blend)$more" }
     }
-    if !blend && options.camera.is_empty() { fail StageError { reason: "specify --camera NAME" } }
+    if options.shots && seen.contains("--camera") { fail StageError { reason: "--shots is exclusive with --camera" } }
+    if !blend && !options.shots && options.camera.is_empty() { fail StageError { reason: "specify --camera NAME" } }
     if preflight { return options }
     if options.output.is_empty() { fail StageError { reason: "specify -o or --output" } }
     let expected = match options.data_pass {
@@ -299,6 +302,28 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
     let doc = parsed.root()
     let project = load_stage_project(doc, path)?
     if options.time > project.duration { fail StageError { reason: "time must be within the scene duration" } }
+    if options.shots {
+        let fps = project.fps
+        if project.shots.is_empty() { fail StageError { reason: "--shots requires a project shot list" } }
+        let first = scene_frame(options.time, fps)?
+        let stop = scene_frame(options.end ?? project.duration, fps)?
+        if stop <= first || stop > scene_frame(project.duration, fps)? {
+            fail StageError { reason: "shots: expected a nonempty trim within the scene" }
+        }
+        // At most 120 * 60 camera samples. Resolve optics once per selected shot.
+        let cameras: Vec<PreviewCamera> = []
+        for shot in project.shots {
+            if shot.end <= first || shot.start >= stop { continue }
+            let camera = preview_camera(doc, project.nodes[shot.camera].name, shot.camera, options.width, options.height)?
+            for frame in shot.start..shot.end {
+                if frame >= first && frame < stop { cameras.push(camera) }
+            }
+        }
+        preview_timing("prepare", start_project, true, .None)
+        let source = PreviewVideoSource.Project { doc, project: move project, first, cameras: move cameras }
+        publish_preview_video(source, .None, options, fps, stop - first)?
+        return
+    }
     let name = options.camera
     let .Some(index) = project.indices.lookup(name) else { fail StageError { reason: "unknown camera: $name" } }
     let camera = preview_camera(doc, name, index, options.width, options.height)?
@@ -306,7 +331,7 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
         let fps = project.fps
         let frames = preview_video_samples(options, project.duration, fps)?
         preview_timing("prepare", start_project, true, .None)
-        let source = PreviewVideoSource.Project { doc, project: move project, camera }
+        let source = PreviewVideoSource.Project { doc, project: move project, first: 0, cameras: [camera] }
         publish_preview_video(source, .None, options, fps, frames)?
     } else {
         let frame = preview_frame(doc, project, camera, options.width, options.height, options.time)?
@@ -320,7 +345,8 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
         let end = if video { " [--end SECONDS]" } else { "" }
         let extension = if video { "mp4" } else { "png" }
         let mode = if video { "(--clay | --layout)" } else { "--clay" }
-        std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json --camera NAME [--time SECONDS]$end [--width W] [--height H] $mode -o OUTPUT.$extension")
+        let selection = if video { "(--camera NAME | --shots)" } else { "--camera NAME" }
+        std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json $selection [--time SECONDS]$end [--width W] [--height H] $mode -o OUTPUT.$extension")
         if video {
             std.sys.Stdio.eprintln("       bloodforge stage preflight FILE.blend (--clay | --color | --lit-color --backend BACKEND) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--timings] [--extended-work] -o OUTPUT.mp4")
