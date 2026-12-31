@@ -42,6 +42,18 @@ def elf_arch(stream, name):
     raise SystemExit(f'{name}: expected an x86-64 or AArch64 ELF64 executable')
 
 
+def audit_root(root):
+    forbidden = re.compile(r'^(?:python(?:[0-9].*)?|pypy(?:[0-9].*)?|libpython.*\.so.*|'
+                           r'blender.*|blood|blood-dev|bloodforge(?:-core)?|sysroot\.k2|ffmpeg.*)$')
+    assert not [p for p in root.rglob('*') if (p.is_symlink() or p.is_file()) and forbidden.fullmatch(p.name)], \
+        'unexpected development runtime or encoder in clean root'
+    status = root / 'var/lib/dpkg/status'
+    package_prefixes = ('python', 'libpython', 'pypy', 'blender', 'blood', 'ffmpeg')
+    assert status.is_file() and not any(name.startswith(package_prefixes) for name in
+                                       re.findall(r'^Package: (\S+)$', status.read_text(), re.M)), \
+        'missing clean-root inventory or unexpected packages'
+
+
 def media(path, codec, width, samples=None, clay=False):
     probe = json.loads(run('ffprobe', '-v', 'error', '-count_frames', '-show_entries',
                            'stream=codec_name,width,height,nb_read_frames,r_frame_rate,time_base:'
@@ -99,13 +111,7 @@ def main():
     for d in ('work', 'fixtures', 'out', 'product', 'encoder'):
         (root / d).mkdir(exist_ok=True)
         assert not any((root / d).iterdir()), f'not fresh: {d}'
-    forbidden = re.compile(r'^(?:python(?:[0-9].*)?|pypy(?:[0-9].*)?|libpython.*\.so.*|'
-                           r'blender.*|blood|blood-dev|bloodforge(?:-core)?|sysroot\.k2|ffmpeg.*)$')
-    assert not [p for p in root.rglob('*') if (p.is_symlink() or p.is_file()) and forbidden.fullmatch(p.name)]
-    status = root / 'var/lib/dpkg/status'
-    package_prefixes = ('python', 'libpython', 'pypy', 'blender', 'blood', 'ffmpeg')
-    assert status.is_file() and not any(name.startswith(package_prefixes) for name in
-                                       re.findall(r'^Package: (\S+)$', status.read_text(), re.M))
+    audit_root(root)
     # Inspect the binaries as data: binfmt_misc can make a foreign uname runnable.
     root_arches = []
     for tool in ('uname', 'getconf'):

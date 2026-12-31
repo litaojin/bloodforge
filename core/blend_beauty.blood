@@ -9,10 +9,11 @@ extern service BeautyCpu {
     fn material(handle: u64, values: [f64], image: u32) -> u32 = "bf_beauty_material";
     fn base_rgb(handle: u64, material: u32, u: f64, v: f64) -> u32 = "bf_preview_base_rgb";
     fn triangle(handle: u64, vertices_uv: [f64], material: u32) -> u32 = "bf_beauty_triangle";
-    fn motion_mesh(handle: u64, track: u32, extrema: [f64]) -> u32 = "bf_beauty_motion_mesh";
-    fn motion_frame(handle: u64, offset: [f64]) -> u32 = "bf_beauty_motion_frame";
+    fn motion_mesh(handle: u64, track: u32, extrema: [f64], translate: u32) -> u32 = "bf_beauty_motion_mesh";
+    fn motion_frame(handle: u64, offset: [f64], hidden: [u8]) -> u32 = "bf_beauty_motion_frame";
     fn light(handle: u64, values: [f64], kind: u32, disk: u32, normalize: u32) -> u32 = "bf_beauty_light";
     fn prepare(handle: u64) -> u32 = "bf_beauty_prepare";
+    fn validate_camera(values: [f64]) -> u32 = "bf_beauty_validate_camera";
     fn render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, threads: u32, mut rgb: [u8]) -> u32 = "bf_beauty_render";
     fn render_linear(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, threads: u32, mut rows: [u8]) -> u32 = "bf_beauty_render_linear";
     fn egl_open(backend: u32, w: u32, h: u32) -> u64 = "bf_egl_open";

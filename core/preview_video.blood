@@ -108,8 +108,8 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         // A fixed camera permits reuse only after checking every object for motion.
         // Leave mesh-only and Layout behavior unchanged.
         if frames > 1 && !options.layout && source is .Blend(timeline) {
-            if timeline.cameras.len() == 1 && timeline.cameras[0].sampled.len() <= 1 &&
-               timeline.cameras[0].focal.is_empty() && timeline.cameras[0].view is .Fixed(_, _) {
+            if timeline.cameras.len() == 1 && timeline.cameras[0].focal.is_empty() &&
+               timeline.cameras[0].view is .Fixed(_, _) {
                 for item in blend.objects {
                     if item.morph || !item.tint.is_empty() || !item.poses.is_empty() { reuse_fixed_rgb = false; break }
                     if item.curve.is_some() || item.bevel.is_some() { reuse_fixed_rgb = true }

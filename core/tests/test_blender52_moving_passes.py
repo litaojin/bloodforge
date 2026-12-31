@@ -57,6 +57,125 @@ def ray_hits(width, height, sample):
                 yield sorted(hits)
 
 
+def check_data_passes(test, cwd, invoke, src, window, samples, w, h, fps, scale,
+                      *, ids, check_full_crossing=False):
+    outputs, channels = [], []
+    metadata = [dict(index=i, source_frame=s['frame'], camera=s['camera']) for i, s in enumerate(samples)]
+    for mode, ext, decode in PASSES:
+        dst = cwd / f'{src.stem}.{ext}'
+        result = invoke(src, mode, dst, *window)
+        test.assertEqual(result.returncode, 0, f'{mode}: {result.stderr}')
+        test.assertEqual(result.stdout, f'{dst}\n')
+        test.assertEqual(result.stderr, '')
+        manifest, values = decode(dst)
+        test.assertEqual((manifest['format'], manifest['width'], manifest['height'], manifest['fps']),
+                         (f'bloodforge-{mode}-v1', w, h, fps))
+        manifests = {
+            'linear-depth': dict(units='m', axis='camera_-Z', background=0, meters_per_blender_unit=scale),
+            'camera-normals': dict(space='camera', axes=['right', 'up', 'backward'],
+                                   normal='winding-geometric-triangle', background=[0, 0, 0]),
+            'object-ids': dict(encoding='u32le', row_order='top-to-bottom', background=0,
+                               objects=[dict(id=k, name=n) for n, k in ids.items()]),
+        }
+        fields = manifests[mode]
+        test.assertEqual({k: manifest[k] for k in fields}, fields)
+        expected = metadata
+        if mode == 'linear-depth':
+            expected = [dict(m, near_m=s['near']*scale, far_m=s['far']*scale)
+                        for m, s in zip(metadata, samples)]
+        test.assertEqual(manifest['frames'], expected)
+        outputs.append(dst.read_bytes())
+        channels.append(values)
+    test.assertEqual(sorted(p.name for p in cwd.iterdir() if p.name.startswith(src.stem)),
+                     sorted(f'{src.stem}.{ext}' for _, ext, _ in PASSES))
+
+    depth, normals, obj_ids = channels
+    masks, overlaps = [], Counter()
+    mover_overlap_by_frame = []
+    for i, sample in enumerate(samples):
+        labels = []
+        counts, frame_overlap = Counter(), Counter()
+        for at, hits in enumerate(ray_hits(w, h, sample)):
+            y, x = divmod(at, w)
+            d, n, obj = depth[i][y][x], normals[i][y][x], obj_ids[i][y][x]
+            if not (d > 0) == any(n) == (obj > 0):
+                test.fail(f'{src.name} frame {sample["frame"]} at {(x,y)}: data masks differ')
+            if hits is None:
+                labels.append(None)
+                continue
+            z, name, unit = hits[0] if hits else (0, 'background', (0, 0, 0))
+            labels.append(name)
+            counts[name] += 1
+            if len(hits) > 1:
+                frame_overlap[name] += 1
+            if (obj != ids.get(name, 0) or not math.isclose(d, z*scale, rel_tol=2e-6) or
+                    math.dist(n, unit) > 2e-6 or not math.isclose(math.hypot(*n), bool(z), abs_tol=1e-6)):
+                test.fail(f'{src.name} frame {sample["frame"]} at {(x,y)}: '
+                          f'{(d,n,obj)} != {(z*scale,unit,ids.get(name, 0))} ({name})')
+        test.assertGreater(counts['background'], 100)
+        test.assertGreater(counts['Stationary'], 100)
+        masks.append(labels)
+        overlaps.update(frame_overlap)
+        mover_overlap_by_frame.append(frame_overlap['Mover'])
+    test.assertGreater(overlaps['Mover'], 100)
+    test.assertGreater(overlaps['Stationary'], 100)
+    if check_full_crossing:
+        test.assertGreater(mover_overlap_by_frame[0], 100)
+        test.assertEqual(mover_overlap_by_frame[2], 0, 'mover must pass behind the opaque surface')
+        test.assertGreater(mover_overlap_by_frame[-1], 100)
+    return outputs, masks
+
+
+def winner_labels(w, h, sample):
+    return [None if hits is None else hits[0][1] if hits else 'background'
+            for hits in ray_hits(w, h, sample)]
+
+
+def interior_labels(w, h, labels, radius):
+    for y in range(radius, h-radius):
+        for x in range(radius, w-radius):
+            at = y*w+x
+            name = labels[at]
+            if name is not None and all(
+                labels[yy*w+xx] == name for yy in range(y-radius, y+radius+1)
+                for xx in range(x-radius, x+radius+1)
+            ):
+                yield at, name
+
+
+def check_video(test, dst, mode, samples, masks, w, h, fps):
+    probe = json.loads(run('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_frames', '-show_streams',
+                           '-show_entries', 'stream=codec_name,width,height,avg_frame_rate,time_base:'
+                           'frame=pts,pkt_pts', '-of', 'json', dst))
+    stream, = probe['streams']
+    test.assertEqual((stream['codec_name'], stream['width'], stream['height'], Fraction(stream['avg_frame_rate'])),
+                     ('h264', w, h, fps))
+    # Older FFprobe (e.g. 4.4) names the decoded-frame PTS field pkt_pts.
+    pts = [f.get('pts', f.get('pkt_pts')) for f in probe['frames']]
+    test.assertTrue(all(isinstance(value, int) for value in pts), f'missing decoded-frame PTS: {pts}')
+    test.assertEqual([value * Fraction(stream['time_base']) for value in pts],
+                     [Fraction(i, fps) for i in range(len(samples))])
+    rgb = run('ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-i', dst,
+              '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '1', '-')
+    test.assertEqual(len(rgb), w*h*3*len(samples))
+    swatches = dict(background=(28, 31, 38), Mover=(105,)*3 if mode == 'clay' else (255, 0, 0),
+                    Stationary=(205,)*3 if mode == 'clay' else (255,)*3)
+    counts = Counter()
+    # Exclude the codec halo near boundaries. Both previews are checked
+    # against the *same* winner as the three numerical passes.
+    for i, labels in enumerate(masks):
+        for at, name in interior_labels(w, h, labels, 4):
+            offset = 3*(i*w*h+at)
+            pixel = rgb[offset:offset+3]
+            closest = min(swatches, key=lambda k: math.dist(pixel, swatches[k]))
+            if closest != name:
+                y, x = divmod(at, w)
+                test.fail(f'{dst.name} frame {samples[i]["frame"]} at {(x,y)}: '
+                          f'expected {name}, got {tuple(pixel)}')
+            counts[name] += 1
+    test.assertTrue(all(counts[k] > 100 for k in swatches), counts)
+    return rgb
+
 class Blender52MovingPasses(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -119,114 +238,15 @@ class Blender52MovingPasses(unittest.TestCase):
                 self.assertEqual(encodings['raw'], encodings['zstd'], kind)
 
     def check_clip(self, src, window, samples, w, h, fps, scale):
-        outputs, channels = [], []
-        metadata = [dict(index=i, source_frame=s['frame'], camera=s['camera']) for i, s in enumerate(samples)]
-        ids = {'Mover': 1, 'Stationary': 2}
-        for mode, ext, decode in PASSES:
-            with self.subTest(mode=mode):
-                dst = self.cwd / f'{src.stem}.{ext}'
-                result = self.invoke(src, mode, dst, *window)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, f'{dst}\n')
-                self.assertEqual(result.stderr, '')
-                manifest, values = decode(dst)
-                self.assertEqual((manifest['format'], manifest['width'], manifest['height'], manifest['fps']),
-                                 (f'bloodforge-{mode}-v1', w, h, fps))
-                manifests = {
-                    'linear-depth': dict(units='m', axis='camera_-Z', background=0, meters_per_blender_unit=scale),
-                    'camera-normals': dict(space='camera', axes=['right', 'up', 'backward'],
-                                           normal='winding-geometric-triangle', background=[0, 0, 0]),
-                    'object-ids': dict(encoding='u32le', row_order='top-to-bottom', background=0,
-                                       objects=[dict(id=k, name=n) for n, k in ids.items()]),
-                }
-                fields = manifests[mode]
-                self.assertEqual({k: manifest[k] for k in fields}, fields)
-                expected = metadata
-                if mode == 'linear-depth':
-                    expected = [dict(m, near_m=s['near']*scale, far_m=s['far']*scale)
-                                for m, s in zip(metadata, samples)]
-                self.assertEqual(manifest['frames'], expected)
-                outputs.append(dst.read_bytes())
-                channels.append(values)
-        if len(channels) != 3:
-            return None  # Assertions above report each missing pass independently on RED.
-        self.assertEqual(sorted(p.name for p in self.cwd.iterdir() if p.name.startswith(src.stem)),
-                         sorted(f'{src.stem}.{ext}' for _, ext, _ in PASSES))
-
-        depth, normals, obj_ids = channels
-        masks, overlaps = [], Counter()
-        mover_overlap_by_frame = []
-        for i, sample in enumerate(samples):
-            labels = []
-            counts, frame_overlap = Counter(), Counter()
-            for at, hits in enumerate(ray_hits(w, h, sample)):
-                y, x = divmod(at, w)
-                d, n, obj = depth[i][y][x], normals[i][y][x], obj_ids[i][y][x]
-                if not (d > 0) == any(n) == (obj > 0):
-                    self.fail(f'{src.name} frame {sample["frame"]} at {(x,y)}: data masks differ')
-                if hits is None:
-                    labels.append(None)
-                    continue
-                z, name, unit = hits[0] if hits else (0, 'background', (0, 0, 0))
-                labels.append(name)
-                counts[name] += 1
-                if len(hits) > 1:
-                    frame_overlap[name] += 1
-                if (obj != ids.get(name, 0) or not math.isclose(d, z*scale, rel_tol=2e-6) or
-                        math.dist(n, unit) > 2e-6 or not math.isclose(math.hypot(*n), bool(z), abs_tol=1e-6)):
-                    self.fail(f'{src.name} frame {sample["frame"]} at {(x,y)}: '
-                              f'{(d,n,obj)} != {(z*scale,unit,ids.get(name, 0))} ({name})')
-            self.assertGreater(counts['background'], 100)
-            self.assertGreater(counts['Stationary'], 100)
-            masks.append(labels)
-            overlaps.update(frame_overlap)
-            mover_overlap_by_frame.append(frame_overlap['Mover'])
-        self.assertGreater(overlaps['Mover'], 100)
-        self.assertGreater(overlaps['Stationary'], 100)
-        if not window:
-            self.assertGreater(mover_overlap_by_frame[0], 100)
-            self.assertEqual(mover_overlap_by_frame[2], 0, 'mover must pass behind the opaque surface')
-            self.assertGreater(mover_overlap_by_frame[-1], 100)
+        outputs, masks = check_data_passes(
+            self, self.cwd, self.invoke, src, window, samples, w, h, fps, scale,
+            ids={'Mover': 1, 'Stationary': 2}, check_full_crossing=not window)
         for mode in ('clay', 'color'):
             dst = self.cwd / f'{src.stem}-{mode}.mp4'
             result = self.invoke(src, mode, dst, *window, video=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            outputs.append(self.check_video(dst, mode, samples, masks, w, h, fps))
+            outputs.append(check_video(self, dst, mode, samples, masks, w, h, fps))
         return outputs
-
-    def check_video(self, dst, mode, samples, masks, w, h, fps):
-        probe = json.loads(run('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_frames', '-show_streams',
-                               '-show_entries', 'stream=codec_name,width,height,avg_frame_rate,time_base:'
-                               'frame=best_effort_timestamp', '-of', 'json', dst))
-        stream, = probe['streams']
-        self.assertEqual((stream['codec_name'], stream['width'], stream['height'], Fraction(stream['avg_frame_rate'])),
-                         ('h264', w, h, fps))
-        self.assertEqual([f['best_effort_timestamp'] * Fraction(stream['time_base']) for f in probe['frames']],
-                         [Fraction(i, fps) for i in range(len(samples))])
-        rgb = run('ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-i', dst,
-                  '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-threads', '1', '-')
-        self.assertEqual(len(rgb), w*h*3*len(samples))
-        swatches = dict(background=(28, 31, 38), Mover=(105,)*3 if mode == 'clay' else (255, 0, 0),
-                        Stationary=(205,)*3 if mode == 'clay' else (255,)*3)
-        counts = Counter()
-        # Exclude the codec halo near boundaries. Both previews are checked
-        # against the *same* winner as the three numerical passes.
-        for i, labels in enumerate(masks):
-            for y in range(4, h-4):
-                for x in range(4, w-4):
-                    name = labels[y*w+x]
-                    if name is None or any(labels[yy*w+xx] != name for yy in range(y-4, y+5)
-                                           for xx in range(x-4, x+5)):
-                        continue
-                    at = 3*((i*h+y)*w+x)
-                    pixel = rgb[at:at+3]
-                    closest = min(swatches, key=lambda k: math.dist(pixel, swatches[k]))
-                    if closest != name:
-                        self.fail(f'{dst.name} frame {samples[i]["frame"]} at {(x,y)}: '
-                                  f'expected {name}, got {tuple(pixel)}')
-                    counts[name] += 1
-        self.assertTrue(all(counts[k] > 100 for k in swatches), counts)
-        return rgb
 
     def test_opaque_folded_quad_in_moving_scene_is_refused_before_publication(self):
         oracle = json.loads(AUTHOR.with_name('video-folded-quad-oracle.json').read_text())

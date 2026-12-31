@@ -97,13 +97,15 @@ class Blender45OpenPolyTests(unittest.TestCase):
                     self.assertEqual([pixels[i*3:i*3+3] != background for i in range(w*h)],
                                      [bool(s) for s in mesh_only])
 
-    def test_layout_and_finals_keep_their_legacy_version_gate(self):
-        for command, args, suffix in (('video', ('--layout',), 'mp4'), ('finals', (), 'frames')):
+    def test_layout_refuses_legacy_header_and_finals_refuse_curves(self):
+        for command, args, suffix, reason in (
+                ('video', ('--layout',), 'mp4', 'unsupported .blend header'),
+                ('finals', (), 'frames', 'only static mesh geometry is supported')):
             with self.subTest(command=command), tempfile.TemporaryDirectory() as directory:
                 result = run(directory, command, RAW, *args, output=f'out.{suffix}')
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual(result.stdout, '')
-                self.assertIn('unsupported .blend header', result.stderr)
+                self.assertIn(reason, result.stderr)
                 self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_fixed_camera_stays_mesh_only_on_a_camera_less_curve_scene(self):

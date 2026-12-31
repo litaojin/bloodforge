@@ -93,3 +93,30 @@ python3 docs/verify-candidate-linux.py "$ARCHIVE" "$ROOT" "$JOB/author" \
 ```
 
 On an x86-64 host testing the ARM64 archive under emulation, append `--qemu "$QEMU_AARCH64_STATIC"` and use the host-architecture static encoder. The tested Ubuntu `qemu-user-static` package version was `1:6.2+dfsg-2ubuntu6.32` (amd64 `.deb` SHA-256 `7a714bfa6e67ace04af7110ac28469639cb4194e4d4863f4b23784bd57a13ae5`); extract locally with `dpkg-deb -x`. Do not register a host binfmt handler or count this as native ARM64 coverage. For a native ARM64 run, use the same harness on ARM64 without `--qemu` and supply ARM64 FFmpeg. For macOS, use a clean authorized Apple Silicon environment, verify signature with `codesign --verify --strict --verbose`, and repeat the same inspection, still, Beauty and motion commands from an unrelated directory with the actual unpacked binary. Stage only public fixtures and optional FFmpeg there; decode and compare outside the test environment. Do not alter Gatekeeper or claim notarization from an ad hoc signature.
+
+## Whole-shot gate for the unpacked package
+
+Run this **in addition to** the inspection/still/Beauty/MP4 checks above. Use a developer checkout that includes the public [P0-02 whole-shot regression](../core/tests/test_blender52_moving_finals.py), even when verifying a package published before that test was added. The gate never builds BloodForge or uses a checkout launcher. For a new candidate, select that candidate's archive and independently recorded checksum; a prior release PASS is not a candidate PASS.
+
+1. Select the local archive for the target in its trusted release manifest or candidate build receipt. Pass that exact archive and expected SHA-256 (do not calculate the expected value from the copy being tested). The gate checks the one-executable tar payload, the embedded architecture, and the actual host OS/architecture before running the product. There is no emulation mode.
+2. Provide exact Blender 5.2.6, Python 3.10+, `zstd`, FFmpeg and FFprobe on the **developer** side. Blender authors and reopens the raw and Zstandard saves; the Python oracle and developer FFmpeg/FFprobe independently check decoded output. Separately select a checksum-verified native **runtime** `ffmpeg` with `libx264` (static on Linux). It is staged only for MP4. It is not part of the archive; Linux preflight, aligned data passes and finals run without it. Missing runtime FFmpeg is tested on this same shot and must leave no MP4 or staging file.
+3. On either Linux target, extract a fresh verified matching Ubuntu Base tarball as above. Use Bubblewrap with working namespaces and a kernel/Python with pidfd support. Put `TMPDIR` under `/home`, `/tmp`, or `/var/tmp`; do not put the fixtures or checkout in the root. The gate binds only the unpacked executable, the two public saves, an unrelated writable job directory, and (for encoding) the separately staged FFmpeg. The root and scratch mount are read-only, with synthetic `/dev`, private namespaces, and a cleared environment. A mount probe checks the cwd and that the checkout and unstaged encoder are absent. If the clean native runner is unavailable, record **NOT RUN**; don't fall back to the legacy QEMU lane.
+4. On Apple Silicon, omit `--root`. Use a clean authorized native host or runner. The same oracle runs from an unrelated job directory, after native architecture and strict `codesign` checks, with a cleared environment and a PATH that is empty of tools except for the staged encoder when needed. These are architecture, signature and environment checks, **not Seatbelt or filesystem isolation**, and do not establish Gatekeeper/notarization or macOS deployment-target coverage. Record any separately applied isolation.
+
+```bash
+python3 docs/verify-candidate-shot.py --target "$TARGET" --archive "$ARCHIVE" \
+  --sha256 "$ARCHIVE_SHA256" --blender "$BLENDER_526" \
+  --encoder "$NATIVE_FFMPEG" --encoder-sha256 "$FFMPEG_SHA256" --root "$ROOT"
+```
+
+The oracle checks raw/Zstandard agreement on saved frames 12–16 with the cut at 14: preflight without writes, ordered Color MP4 timestamps and motion/cut/visibility witnesses, depth/signed normals/object IDs, and linear EXR winners. It stops and kills the actual finals process after a proper prefix, checks busy and incompatible resume controls, and requires resume to preserve retained inode/mtime/digest and match uninterrupted EXRs byte for byte. It does not assert encoder-version-independent MP4 bytes, GPU rendering, or private-shot fidelity.
+
+Record the invocation, archive and unpacked binary digests, native runtime baseline, and result. Exit `0`/`PASS` means the whole-shot oracle ran without a skip; `2`/`NOT RUN` means an unavailable prerequisite (including an absent local archive or a non-native target); `1`/`FAIL` means a rejected artifact or a failed check. Missing or wrong artifacts cannot yield `PASS`. The archive refusal regression is `python3 -m unittest discover -s docs -p test_verify_candidate_shot.py -v`.
+
+| Target | v0.8.0 shipped archive: new whole-shot workflow |
+| --- | --- |
+| `linux-x86_64` | **PASS.** Retained public archive `661c0cb259dcea47e007adb6df398dd9ca840a130d96522c8f13eaf288064b54`, unpacked executable `2e9578a63aaa53e05ccc149e5791b162510ddb56f0837c4f1b3233fb2580d8ce`; native Ubuntu Base 24.04.4/glibc 2.39 in Bubblewrap. The older Linux gate above also passed locally against these exact shipped bytes. |
+| `linux-arm64` | **NOT RUN.** No authorized native runner in this session. The earlier #49 native CPU report is for a different workflow, not this whole-shot check. |
+| `macos-arm64` | **NOT RUN.** No authorized Apple Silicon runner in this session. The earlier #49 native CPU report is not this whole-shot check. |
+
+No new candidate was built, uploaded, or verified by this run.

@@ -1,13 +1,14 @@
 namespace bloodforge
 
 priv fn blend_camera45(data: [u8], ctx: BlendContext, ob: BlendBlock, cam: BlendBlock,
-                       optics: PreviewCamera, name: str, first: i64, last: i64, mut action_owner: Option<BlendBlock>)
+                       optics: PreviewCamera, name: str, first: i64, last: i64, finals: bool,
+                       mut action_owner: Option<BlendBlock>, move sample_offsets: Vec<u64>)
     -> BlendVideoCamera fails { StageError } {
-    let frames = (last-first+1).to_u64()
-    let cache = BlendTrackCache { first, frames }
+    let frames = if sample_offsets.is_empty() { (last-first+1).to_u64() } else { sample_offsets.len() }
+    let cache = BlendTrackCache { first, frames, sample_offsets: move sample_offsets }
     blend_track45(data, ctx, ob, 0, mut cache, mut action_owner)?
     let .Some(track) = cache.tracks.get_view(ob.index) else { fail blend_video_error("missing camera track") }
-    let views: Vec<StageMatrix> = []
+    let poses: Vec<StageMatrix> = []
     for matrix in track.world {
         // Blender strips object scale from camera axes before projecting.
         let normalized = matrix.clone()
@@ -15,7 +16,7 @@ priv fn blend_camera45(data: [u8], ctx: BlendContext, ob: BlendBlock, cam: Blend
             let col = normalize([matrix.rows[0][axis],matrix.rows[1][axis],matrix.rows[2][axis],0.0])?
             for j in 0..3 { normalized.rows[j][axis] = col[j] }
         }
-        views.push(preview_view(normalized)?)
+        poses.push(if finals { normalized } else { preview_view(normalized)? })
     }
     let focal: Vec<f64> = []
     let row = blend_record(ctx.dna, cam, "Camera")?
@@ -32,7 +33,8 @@ priv fn blend_camera45(data: [u8], ctx: BlendContext, ob: BlendBlock, cam: Blend
         }
         let base = blend_float(data, ctx.dna, row, "lens")?
         for i in 0..frames {
-            let mm = blend_camera_value(keys[0].keys, first.to_f64()+i.to_f64())
+            let offset = if cache.sample_offsets.is_empty() { i } else { cache.sample_offsets[i] }
+            let mm = blend_camera_value(keys[0].keys, first.to_f64()+offset.to_f64())
             if mm <= 0.0 || !std.f64.is_finite(mm) {
                 action_owner = .Some(cam)
                 fail blend_video_error("invalid sampled focal length")
@@ -40,6 +42,8 @@ priv fn blend_camera45(data: [u8], ctx: BlendContext, ob: BlendBlock, cam: Blend
             focal.push(base/mm)
         }
     }
-    let view = BlendVideoCameraView.Fixed(track.world[0].clone(),views[0].clone())
-    BlendVideoCamera { name: name.clone(), optics, view, sampled: move views, focal: move focal }
+    let view = if finals { BlendVideoCameraView.SampledWorld(move poses, move cache.sample_offsets) }
+               else if poses.len() == 1 { BlendVideoCameraView.Fixed(track.world[0].clone(), poses[0].clone()) }
+               else { BlendVideoCameraView.SampledRaster(move poses) }
+    BlendVideoCamera { name: name.clone(), optics, view: move view, focal: move focal }
 }

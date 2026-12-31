@@ -142,7 +142,7 @@ static int bounded(const double *a,size_t n,double cap) {
 }
 
 typedef struct { V p, ab, ac; float uv[6]; uint32_t m; } Tri;
-typedef struct { double origin[3]; uint32_t track; } MotionTri;
+typedef struct { double origin[3]; uint32_t track, translate; } MotionTri;
 typedef struct { V lo,hi; uint32_t first,count,right; } Node;
 typedef struct { V base, emission; float rough, metal; uint32_t tex; } Mat;
 typedef struct { V p, n, u, w, power; float area; uint8_t kind, disk; } Light;
@@ -150,6 +150,9 @@ typedef struct { unsigned char *rgb; int w,h; } Tex;
 typedef struct {
     Tri *tri; uint32_t nt, ct;
     MotionTri *motion; uint32_t cmotion, tracks, active_track;
+    uint32_t active_translate;
+    uint8_t *hidden;
+    int any_hidden;
     double motion_extrema[6];
     uint32_t motion_limit;
     Node *nodes; uint32_t nn, cn;
@@ -203,7 +206,7 @@ void bf_beauty_free(uint64_t id) {
     Scene *s=(Scene *)(uintptr_t)id;
     if (!s) return;
     for (uint32_t i=0;i<s->nx;++i) stbi_image_free(s->tex[i].rgb);
-    free(s->motion); free(s->tri); free(s->nodes); free(s->mat); free(s);
+    free(s->hidden); free(s->motion); free(s->tri); free(s->nodes); free(s->mat); free(s);
 }
 /* Finals-only statuses, outside the range of valid texture IDs. */
 #define BEAUTY_TEXTURE_WORK_EXHAUSTED UINT32_MAX
@@ -267,9 +270,10 @@ uint32_t bf_beauty_triangle(uint64_t id,const double *a,size_t n,uint32_t m) {
     Scene *s=(Scene *)(uintptr_t)id;
     if (n!=15 || !m || m>s->nm || !bounded(a+9,6,1e12)) return 0;
     const uint32_t track=s->active_track;
-    if (!bounded(a,9,track?2e13:1e13)) return 0;
+    const uint32_t translate=s->active_translate;
+    if (!bounded(a,9,translate?2e13:1e13)) return 0;
     V p, ab, ac;
-    if (track) {
+    if (translate) {
         /* Translation may cancel a large scaled local origin. Check the
          * actual world corners over the full timeline, before narrowing. */
         for (unsigned j=0;j<3;++j) for (unsigned k=j;k<9;k+=3) {
@@ -297,21 +301,23 @@ uint32_t bf_beauty_triangle(uint64_t id,const double *a,size_t n,uint32_t m) {
     for (unsigned i=0;i<6;++i) t.uv[i]=(float)a[9+i];
     if (s->motion_limit) {
         if (!grow((void **)&s->motion,&s->cmotion,s->nt+1,cap,sizeof *s->motion)) return 0;
-        s->motion[s->nt]=(MotionTri){{a[0],a[1],a[2]},track};
+        s->motion[s->nt]=(MotionTri){{a[0],a[1],a[2]},track,translate};
     }
     s->tri[s->nt++]=t; return 1;
 }
 
 /* Select the pose track for the next mesh's triangle submissions. */
-uint32_t bf_beauty_motion_mesh(uint64_t id,uint32_t track,const double *extrema,size_t n) {
+uint32_t bf_beauty_motion_mesh(uint64_t id,uint32_t track,const double *extrema,size_t n,uint32_t translate) {
     Scene *s=(Scene *)(uintptr_t)id;
-    if (!s->motion_limit || s->nn || n!=6 || !bounded(extrema,n,1e13)) return 0;
+    if (!s->motion_limit || s->nn || s->hidden || n!=6 || !bounded(extrema,n,1e13) ||
+        track>4096 || (translate && !track)) return 0;
     if (track) {
         if (track!=s->tracks+1) return 0;
         memcpy(s->motion_extrema,extrema,sizeof s->motion_extrema);
         s->tracks=track;
     }
     s->active_track=track;
+    s->active_translate=translate;
     return 1;
 }
 uint32_t bf_beauty_light(uint64_t id,const double *a,size_t n,uint32_t kind,uint32_t disk,uint32_t normalize) {
@@ -365,18 +371,10 @@ static uint32_t build(Scene *s,uint32_t start,uint32_t end,uint32_t depth) {
     s->nodes[idx]=(Node){lower,upper,left,0,right}; return idx;
 }
 
-/* World-space translation only: edges, normals, original corner UVs and
- * material bindings never change. Restore origins from immutable data, not
- * the previous frame, so sparse probes and resumed frames use the same poses. */
-uint32_t bf_beauty_motion_frame(uint64_t id,const double *offset,size_t n) {
-    Scene *s=(Scene *)(uintptr_t)id;
-    if (!s->motion_limit || n!=3*(size_t)s->tracks || !bounded(offset,n,1e13)) return 0;
-    for (uint32_t i=0;i<s->nt;++i) {
-        const MotionTri *m=&s->motion[i];
-        if (!m->track) continue;
-        const double *d=offset+3*(m->track-1);
-        s->tri[i].p=v((float)(m->origin[0]+d[0]),(float)(m->origin[1]+d[1]),(float)(m->origin[2]+d[2]));
-    }
+static int triangle_hidden(const Scene *s,uint32_t i) {
+    return s->hidden[s->motion[i].track]!=0;
+}
+static void refit(Scene *s) {
     /* Preorder build assigns both child indices after the parent. Tight leaf
      * bounds and a bottom-up union keep even secondary rays in the same pose. */
     for (uint32_t i=s->nn;i>0;--i) {
@@ -388,13 +386,43 @@ uint32_t bf_beauty_motion_frame(uint64_t id,const double *offset,size_t n) {
         }
         V lower=v(FLT_MAX,FLT_MAX,FLT_MAX), upper=scale(lower,-1);
         for (uint32_t j=node->first;j<node->first+node->count;++j) {
+            if (s->any_hidden && triangle_hidden(s,j)) continue;
             const Tri *t=&s->tri[j];
             V q=add(t->p,t->ab), r=add(t->p,t->ac);
             lower=lo(lower,lo(t->p,lo(q,r))); upper=hi(upper,hi(t->p,hi(q,r)));
         }
+        if (lower.x>upper.x) { node->lo=lower; node->hi=upper; continue; }
         node->lo=v(nextafterf(lower.x,-INFINITY),nextafterf(lower.y,-INFINITY),nextafterf(lower.z,-INFINITY));
         node->hi=v(nextafterf(upper.x,INFINITY),nextafterf(upper.y,INFINITY),nextafterf(upper.z,INFINITY));
     }
+}
+
+/* Restore origins from immutable data and replace the whole visibility lookup
+ * before traversal. Sparse probes and resumed frames have no prior-frame dependency. */
+uint32_t bf_beauty_motion_frame(uint64_t id,const double *offset,size_t n,const uint8_t *hidden,size_t nhidden) {
+    Scene *s=(Scene *)(uintptr_t)id;
+    if (!s->motion_limit || n!=3*(size_t)s->tracks || !bounded(offset,n,1e13) ||
+        (nhidden && nhidden!=s->tracks)) return 0;
+    if (nhidden && !s->hidden) {
+        s->hidden=calloc((size_t)s->tracks+1,1);
+        if (!s->hidden) return 0;
+    }
+    s->any_hidden=0;
+    if (s->hidden) {
+        /* Lookup zero is reserved for untracked, always visible triangles. */
+        for (uint32_t j=0;j<s->tracks;++j) {
+            uint8_t value=nhidden?hidden[j]:0;
+            s->hidden[j+1]=value;
+            s->any_hidden|=value;
+        }
+    }
+    for (uint32_t i=0;i<s->nt;++i) {
+        const MotionTri *m=&s->motion[i];
+        if (!m->translate) continue;
+        const double *d=offset+3*(m->track-1);
+        s->tri[i].p=v((float)(m->origin[0]+d[0]),(float)(m->origin[1]+d[1]),(float)(m->origin[2]+d[2]));
+    }
+    refit(s);
     return 1;
 }
 
@@ -410,6 +438,7 @@ static int slab(float o,float d,float inv,float a,float b,float *t0,float *t1) {
     return *t0<=*t1;
 }
 static float bounds(const Node *n,const Ray *r,float t) {
+    if (n->lo.x>n->hi.x) return INFINITY; // no visible triangles in the subtree
     float lo=r->min;
     if (slab(r->o.x,r->d.x,r->inv.x,n->lo.x,n->hi.x,&lo,&t) &&
         slab(r->o.y,r->d.y,r->inv.y,n->lo.y,n->hi.y,&lo,&t) &&
@@ -442,7 +471,10 @@ static int trace(const Scene *s,Ray r,Hit *h,int any) {
         if (w.near>=h->t) continue;
         const Node *b=&s->nodes[w.i];
         if (b->count) {
-            for (uint32_t i=b->first;i<b->first+b->count;++i) if (triangle(&s->tri[i],&r,h,i) && any) return 1;
+            for (uint32_t i=b->first;i<b->first+b->count;++i) {
+                if (s->any_hidden && triangle_hidden(s,i)) continue;
+                if (triangle(&s->tri[i],&r,h,i) && any) return 1;
+            }
         } else {
             struct Work a={b->first,bounds(&s->nodes[b->first],&r,h->t)};
             struct Work z={b->right,bounds(&s->nodes[b->right],&r,h->t)};
@@ -719,20 +751,26 @@ static void *render_worker(void *arg) {
 
 uint32_t bf_beauty_prepare(uint64_t id) {
     Scene *s=(Scene *)(uintptr_t)id;
-    if (s->nt && !s->nn && build(s,0,s->nt,0)==UINT32_MAX) {
-        s->nn=0;
-        return 0;
+    if (s->nt && !s->nn) {
+        if (build(s,0,s->nt,0)==UINT32_MAX) { s->nn=0; return 0; }
+        /* Partition once using valid poses for every triangle, even hidden
+         * ones, then tighten the first frame just as for subsequent frames. */
+        if (s->any_hidden) refit(s);
     }
     return 1;
+}
+
+uint32_t bf_beauty_validate_camera(const double *a,size_t n) {
+    return n==47 && bounded(a,n,1e13) && a[12]>0 && a[13]>a[12];
 }
 
 static uint32_t render(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
                        uint32_t spp,uint32_t depth,uint32_t threads,uint8_t *rgb,size_t size,int linear) {
     Scene *s=(Scene *)(uintptr_t)id;
     uint64_t pixels=(uint64_t)w*h;
-    if (n!=47 || !w || !h || !spp || spp>2048 || depth<2 || depth>32 || threads>THREAD_LIMIT ||
+    if (!w || !h || !spp || spp>2048 || depth<2 || depth>32 || threads>THREAD_LIMIT ||
         pixels>UINT64_C(1000000000)/spp/depth || size!=(linear?12*pixels+8*(uint64_t)h:3*pixels) ||
-        !bounded(a,n,1e13) || a[12]<=0 || a[13]<=a[12]) return 0;
+        !bf_beauty_validate_camera(a,n)) return 0;
     if (!bf_beauty_prepare(id)) return 0;
     RenderJob job={.scene=s,.camera=a,.rgb=rgb,.w=w,.h=h,.spp=spp,.depth=depth,.linear=linear,
         .eye=from(a),.right=from(a+3),.up=from(a+6),.forward=from(a+9),

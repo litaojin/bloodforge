@@ -1,56 +1,129 @@
 # BloodForge command-line manual
 
-**English** · [简体中文](index.md) · [Project home](../README.md) · [v0.6.0 release page](https://github.com/litaojin/bloodforge/releases/tag/v0.6.0)
+**English** · [简体中文](index.md) · [Project home](../README.md) · [v0.8.0 release page](https://github.com/litaojin/bloodforge/releases/tag/v0.8.0)
 
-This manual covers the **v0.6.0 native executable** for the public preview, targeting Ubuntu 24.04 on Linux x86-64 (`x86_64`) and ARM64 (`aarch64`). There are no Windows or macOS builds. Download the matching archive and the shared `SHA256SUMS` without signing in to GitHub. Verify the manifest entry for your exact archive filename before extraction. `bloodforge` below means the unpacked executable (`./bloodforge` or its absolute path if needed), not the identically named source-tree script.
+This manual covers the **v0.8.0 prerelease** executable. Here `bloodforge` means the unpacked executable, not the identically named checkout script. Native commands need no Python, Blender, or Blood compiler. Only MP4 encoding needs FFmpeg with `libx264` on `PATH`; Linux lit Color also needs the selected EGL/OpenGL driver.
 
-Native commands need no Python, Blender, or Blood compiler. Only MP4 needs FFmpeg with `libx264` on `PATH`. Create output directories first and choose unused output paths.
+## Install the release
 
-## Command reference
+Choose Linux x86-64 (`x86_64`), Linux ARM64 (`aarch64`), or macOS on Apple Silicon (`arm64`). There is no Windows or Intel Mac build. The [native CPU baseline](../docs/candidate-package-validation.md) is Ubuntu Base 24.04.4 on both Linux architectures and macOS 26.7.1 on Apple Silicon. This does not establish a minimum supported OS or Gatekeeper compatibility. The Mac executable is ad hoc signed, not notarized; leave system protections enabled if execution is refused.
 
-| Task | Command | Result |
-|---|---|---|
-| Inspect a scene | `bloodforge stage inspect INPUT [--time SECONDS]` | JSON on stdout |
-| Check Blender video admission | `bloodforge stage preflight ANIMATED.blend --color` | JSON on stdout; no video |
-| Render a clay or color preview | `bloodforge stage snapshot SCENE.blend --clay -o OUT.png` | PNG; use `--color` for unlit color |
-| Path-trace a still | `bloodforge stage beauty SCENE.blend -o OUT.png` | PNG |
-| Preview camera motion | `bloodforge stage video ANIMATED.blend --color -o OUT.mp4` | H.264 MP4; `--clay` is also available |
-| Export GLB | `bloodforge stage export PROJECT.bfs.json -o OUT.glb` | GLB |
-| Run a parametric mesh script | `bloodforge INPUT.bf` | Mesh JSON on stdout |
-
-## Blender scenes: inspection, stills, and video
+Run the following in `sh`. No GitHub sign-in or `sudo` is needed. Verify exactly one matching entry in `SHA256SUMS` before extraction. An existing version directory stops the install rather than replacing it.
 
 ```sh
-bloodforge stage inspect 'Scene.blend' > 'scene.json'
-bloodforge stage snapshot 'Scene.blend' --clay --width 640 -o 'clay.png'
-bloodforge stage snapshot 'Scene.blend' --color --width 640 -o 'color.png'
-bloodforge stage beauty 'Scene.blend' --width 640 --spp 24 --depth 4 -o 'beauty.png'
-bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
-bloodforge stage preflight 'Animated.blend' --color --width 640
+(
+  set -eu
+  platform=$(uname -sm)
+  case "$platform" in
+    'Linux x86_64') target=linux-x86_64 ;;
+    'Linux aarch64') target=linux-arm64 ;;
+    'Darwin arm64') target=macos-arm64 ;;
+    *) printf 'No v0.8.0 archive for %s\n' "$platform" >&2; exit 1 ;;
+  esac
+  archive="bloodforge-v0.8.0-$target.tar.gz"
+  base=https://github.com/litaojin/bloodforge/releases/download/v0.8.0
+  dest="$HOME/.local/opt/bloodforge/v0.8.0"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodforge.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  cd "$tmp"
+  curl -fsSL "$base/$archive" -o "$archive"
+  curl -fsSL "$base/SHA256SUMS" -o SHA256SUMS
+  awk -v file="$archive" '$2 == file { print; n++ } END { if (n != 1) exit 1 }' \
+    SHA256SUMS > selected.sha256
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum -c selected.sha256
+  else
+    shasum -a 256 -c selected.sha256
+  fi
+  test "$(tar -tzf "$archive")" = bloodforge
+  tar -xzf "$archive"
+  test -f bloodforge && test ! -L bloodforge && test -x bloodforge || exit 1
+  mkdir -p "$(dirname "$dest")"
+  mkdir "$dest"
+  install -m 0755 bloodforge "$dest/bloodforge"
+)
 ```
 
-- **Inspect** supports `.blend`, `.bfs.json`, and `.glb`. Blender inspection reports the saved scene, camera, frame range, and object inventory, not evaluated animation. Use `--time` to sample supported `.bfs.json` or GLB timelines.
-- **Video preflight** (source builds) supports native `.blend` with `--clay`, `--color`, or `--lit-color --backend egl|egl-software`. Use the same trim and dimensions as `stage video`, without `-o`. JSON reports scene admission (exit 0) or the first confirmed blocker (exit 1); usage errors exit 2 without JSON. No frames are rendered, no graphics context is opened, and no encoder runs. See [the Stage guide](../stage/README.md#blender-video-preflight-source-builds) for the JSON fields and what admission does not guarantee.
-- **Stills** use the saved current frame. Set `--width W` or `--height H` to derive the other dimension from the saved aspect ratio, or provide both. Use `--camera NAME` to select another saved perspective camera. For a snapshot, choose exactly one of `--clay` (geometry and framing) or `--color` (supported unlit colors and packed textures).
-- **Beauty** accepts `--spp N` (samples per pixel), `--depth N` (path depth), `--threads N` (1–64, automatic by default), and `--exposure STOPS`. It approximates Blender materials and lighting; it is not Cycles. `--look`, `--denoise`, and beauty video are unsupported.
-- **Video** uses camera-bound timeline markers and cuts on the marker frame, without blending. The earliest eligible marker also supplies the opening shot before its frame. Unbound markers and statically render-hidden targets do not cut; on a tie, the first eligible marker in saved order wins. If switching is disabled or no marker is eligible, the saved active camera is used. Omit `--camera`: the cameras actually sampled must be local, unparented, unconstrained perspective cameras.
-- **Camera motion** in otherwise static scenes can use direct whole-frame `location` and XYZ Euler rotation keys with Constant, Linear, or Bézier interpolation. Bézier uses the saved handles; the earlier key sets the interpolation for each segment. Fractional keys, drivers, NLA, and animated optics are unsupported.
-- **Video range** defaults to the whole saved timeline at the saved integer FPS. `--time SECONDS` and `--end SECONDS` are relative to the starting frame. Start must align to a frame, the end is exclusive, and both dimensions must be even. MP4 output is silent.
+After a successful install, run `export PATH="$HOME/.local/opt/bloodforge/v0.8.0:$PATH"` in the current shell or call `bloodforge` by its absolute path in that directory. This release has no standalone `--version` command: identify the version by the verified archive's release tag, then check execution with the inspection below.
 
-Native `stage inspect`, `stage snapshot --clay` / `--color`, and `stage beauty` read little-endian 64-bit Blender 4.5 LTS and 5.2 files, raw or Zstandard-compressed, with no GLB conversion or `look.json`. Color supports direct packed sRGB PNG/JPEG base-color textures using the saved render UV map. Unsupported bindings on 4.5 report the material and use its saved color; external images are not opened. Other `.blend` render modes require 5.2. Stills support one clamped 3- or 5-segment static mesh Angle/Offset Bevel; other modifiers, arbitrary shader graphs, and general animation are not evaluated.
+## Blender inspection and stills
 
-### Fixed framing for camera-less meshes (unreleased)
-
-With the current source checkout built (`make core`), run from the repository root:
+Create and enter a new output directory outside the checkout. Set `fixtures` to the absolute path to the v0.8.0 [public fixtures](https://github.com/litaojin/bloodforge/tree/v0.8.0/core/tests/fixtures), available in the release source archive without building it. Use unused output paths. The first command should write scene JSON.
 
 ```sh
-./bloodforge stage snapshot core/tests/fixtures/fixed-clay.blend --clay \
+bloodforge stage inspect "$fixtures/color.blend" > scene.json
+bloodforge stage snapshot "$fixtures/color.blend" --clay --width 160 -o clay.png
+bloodforge stage snapshot "$fixtures/color.blend" --color --width 160 -o color.png
+bloodforge stage beauty "$fixtures/beauty-point.blend" --width 160 --spp 4 --depth 2 -o beauty.png
+```
+
+- `stage inspect` reads `.blend`, `.bfs.json` and `.glb`. Blender inspection reports saved inventory; `--time` samples supported projects and GLB timelines, not Blender animation.
+- Stills default to the saved current frame and active perspective camera. Use `--camera NAME` for another saved camera. If only one dimension is given, the other follows the saved aspect. Clay shows framing and geometry; Color supports a limited packed PNG/JPEG base-color texture subset. CPU Beauty supports samples, path depth, threads and exposure; it is not Cycles.
+- Native input is read-only. Blender 4.5 LTS, 5.2 and 5.3 support differs by mode; see the [Stage guide](../stage/README.md#direct-blender-file-input) for bounded 4.5 and 5.3 animation. Stills support a [static mesh Bevel subset](../stage/README.md#static-mesh-bevels) with 2, 3 or 5 segments, not arbitrary modifiers, constraints or shader graphs.
+
+### Fixed framing for camera-less meshes
+
+```sh
+bloodforge stage snapshot "$fixtures/fixed-clay.blend" --clay \
   --fixed-camera 2,-8,3,0,0,1.5,43 --width 144 --height 96 -o fixed-clay.png
 ```
 
 Pass one comma-separated argument to `--fixed-camera`: `EYE_X,EYE_Y,EYE_Z,TARGET_X,TARGET_Y,TARGET_Z,VFOV_DEGREES`. Eye and target are finite coordinates in Blender world units. The camera looks from eye to target with world +Z as up; coincident points and directions parallel to Z are rejected. The lens is a centered perspective with a **vertical** field of view strictly between 0 and 180 degrees (subject to numeric limits). Horizontal framing uses the output dimensions and saved pixel aspect. The near and far planes are at view depths 0.01 and 10000 Blender units.
 
 This option only works on native `.blend` `stage snapshot --clay` for static meshes, using the existing saved scene and authored geometry. It does not evaluate animation or automatically fit the model. The source file is never changed. Do not combine it with `--camera NAME`; a saved active camera, camera-bound marker, or local camera object in the scene makes the command refuse fixed framing. It also refuses scenes with linked object or collection members whose contents cannot be verified without opening external libraries. Fixed framing can tessellate mesh faces with up to 1024 corners within a snapshot-wide work limit. Omitting the option preserves the normal saved-camera path and the missing-camera error. Color, Beauty, video, and finals do not accept it.
+
+## Video preflight and MP4
+
+Use the same mode, trim and dimensions for preflight and video. This fixture yields seven H.264 frames at 160×96 and 4 fps. Substitute `--clay` for `--color` in both commands to test clay. On Linux, lit Color uses `--lit-color --backend egl` (strict hardware, no fallback) or `--lit-color --backend egl-software` (explicit software). macOS has no EGL render path.
+
+```sh
+shot="$fixtures/camera-cuts-three-shot.blend"
+bloodforge stage preflight "$shot" --color --time .5 --end 2.25 --width 160 --height 96
+bloodforge stage video "$shot" --color --time .5 --end 2.25 --width 160 --height 96 -o preview.mp4
+```
+
+- [Preflight](../stage/README.md#blender-video-preflight-source-builds) checks scene admission for the requested mode. It returns JSON on admission (exit 0) or refusal (exit 1); usage errors exit 2 with no JSON. It does not write output, render, access graphics devices or start FFmpeg. Admission does not guarantee draw budgets, device support, encoding or fidelity.
+- Omit `--camera` for `.blend` video. It follows saved cameras and camera-bound marker cuts. `--time` and `--end` are relative to the saved range start; the start must align to a frame, the end is exclusive, and dimensions must be even. MP4 is silent.
+- For raw or Zstandard Blender 5.2 LTS saves, CPU Clay/Color and Linux EGL lit Color accept bounded direct whole-frame `location` keys (Constant, Linear or Bézier) on local, unparented base meshes. Static rotation and scale are retained; this slice does not add rotation or scale animation, armatures, general parenting, constraints, drivers or NLA. Linux EGL can use one eligible saved Sun; without a visible Sun it retains the built-in preview light. This is not Blender lighting parity.
+
+## Aligned data passes
+
+Run each CPU `.blend` export separately. It shares saved frames, camera and cuts with a matching preview, but writes one data file and needs no FFmpeg. Linear depth is camera-forward distance along −Z in metres; normals are camera-space geometric normals; IDs are saved-object integers. The 5.2 mesh location-key subset is supported within the [first-opaque-surface policy and format limits](../stage/README.md#data-pass-surface-policy); the passes do not evaluate glass refraction.
+
+```sh
+bloodforge stage video "$shot" --linear-depth --time .5 --end 2.25 --width 160 --height 96 -o shot.bdepth
+bloodforge stage video "$shot" --camera-normals --time .5 --end 2.25 --width 160 --height 96 -o shot.bnormals
+bloodforge stage video "$shot" --object-ids --time .5 --end 2.25 --width 160 --height 96 -o shot.bids
+```
+
+## Resumable linear EXR finals
+
+`--probe` traces first, middle and last sample frames at the requested settings and prints estimated timing JSON without publishing files. It is not video preflight. The render writes an ordered linear float EXR sequence to a new directory. The 5.2 mesh location-key subset must meet the [separate finals scene and work limits](../stage/README.md#resumable-path-traced-finals-source-build); preview admission is not enough.
+
+```sh
+bloodforge stage finals "$shot" --time .5 --end 2.25 --width 160 --height 96 --spp 4 --depth 2 --probe
+bloodforge stage finals "$shot" --time .5 --end 2.25 --width 160 --height 96 --spp 4 --depth 2 -o finals
+```
+
+If interrupted, wait for the writer to stop and resume with the same executable, input bytes, settings and directory. Verified frames are not rewritten; invalid or mismatched frames are not overwritten. Do not remove an active job's lock. Encode any review MP4 separately.
+
+```sh
+bloodforge stage finals "$shot" --time .5 --end 2.25 --width 160 --height 96 --spp 4 --depth 2 --resume -o finals
+```
+
+## Command reference
+
+| Task | Command | Result |
+|---|---|---|
+| Inspect a scene | `bloodforge stage inspect INPUT [--time SECONDS]` | JSON on stdout |
+| Render a clay or color preview | `bloodforge stage snapshot SCENE.blend --clay -o OUT.png` | PNG; use `--color` for unlit color |
+| Path-trace a still | `bloodforge stage beauty SCENE.blend -o OUT.png` | PNG |
+| Preview camera motion | `bloodforge stage video ANIMATED.blend --color -o OUT.mp4` | H.264 MP4; `--clay` is also available |
+| Export GLB | `bloodforge stage export PROJECT.bfs.json -o OUT.glb` | GLB |
+| Run a parametric mesh script | `bloodforge INPUT.bf` | Mesh JSON on stdout |
+| Check video admission | `bloodforge stage preflight SCENE.blend --color` | JSON; no render |
+| Export aligned data | `bloodforge stage video SCENE.blend --linear-depth -o OUT.bdepth` | Also `--camera-normals` and `--object-ids` |
+| Path-trace finals | `bloodforge stage finals SCENE.blend -o OUT_DIR` | Linear EXR sequence with checkpoint |
 
 ## BloodForge projects and GLB
 
@@ -66,7 +139,7 @@ bloodforge stage export examples/room/room.bfs.json -o out/room.glb
 bloodforge stage inspect out/room.glb --time 1.5
 ```
 
-`.bfs.json` previews require `--clay` and `--camera`. Stage supports GLB inspection and `.bfs.json` → GLB export, not GLB rendering or re-export. Run `.bf` scripts directly for mesh JSON; there are no top-level `build` or `inspect` subcommands or OBJ/STL output. See the [Stage guide](../stage/README.md) for format limits.
+These project clay examples select `--clay` and `--camera`. Stage supports GLB inspection and `.bfs.json` → GLB export, not GLB rendering or re-export. Run `.bf` scripts directly for mesh JSON; there are no top-level `build` or `inspect` subcommands or OBJ/STL output. See the [Stage guide](../stage/README.md) for format limits.
 
 ## Troubleshooting
 

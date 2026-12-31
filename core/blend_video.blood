@@ -15,6 +15,7 @@ priv struct BlendVideoObject {
     geometry: BlendBlock
     matrix: StageMatrix
     poses: Vec<StageMatrix> = []
+    finals_hidden: Vec<bool> = []
     morph: bool = false
     curve: Option<BlendVideoCurve> = .None
     bevel: Option<BlendBevel> = .None
@@ -48,13 +49,14 @@ priv struct BlendVideoCamera {
     name: str
     optics: PreviewCamera
     view: BlendVideoCameraView
-    sampled: Vec<StageMatrix> = []
     focal: Vec<f64> = []
 }
 
 priv enum BlendVideoCameraView {
     Fixed(StageMatrix, StageMatrix), // camera-to-world, raster view
     Animated(BlendCameraMotion),
+    SampledRaster(Vec<StageMatrix>),
+    SampledWorld(Vec<StageMatrix>, Vec<u64>), // normalized poses and selected clip offsets for legacy finals
 }
 
 @derive(Copy)
@@ -122,7 +124,7 @@ priv struct BlendPreparedMesh {
 }
 
 priv fn blend_video_camera(data: [u8], ctx: BlendContext, block: BlendBlock, aspect: f64, first: i64, last: i64,
-                           mut admission: BlendVideoAdmission)
+                           finals: bool, mut admission: BlendVideoAdmission, move sample_offsets: Vec<u64> = [])
     -> BlendVideoCamera fails { StageError } {
     let obj = blend_object(data, ctx, block)?
     let name = obj.name
@@ -132,7 +134,8 @@ priv fn blend_video_camera(data: [u8], ctx: BlendContext, block: BlendBlock, asp
     let camera_data = blend_record(ctx.dna, camera, "Camera")?
     if ctx.blocks.version is .V45 {
         let optics = blend_snapshot_camera(data, ctx, obj, aspect)?
-        return blend_camera45(data, ctx, block, camera, optics, name, first, last, mut admission.action_owner)?
+        return blend_camera45(data, ctx, block, camera, optics, name, first, last, finals, mut admission.action_owner,
+                              move sample_offsets)?
     }
     if blend_pointer(data, ctx.dna, camera_data, "adt")? != 0 {
         admission.action_owner = .Some(camera)
@@ -161,7 +164,7 @@ priv fn blend_video_camera_view(data: [u8], ctx: BlendContext, block: BlendBlock
 }
 
 priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: BlendRecord,
-                            aspect: f64, switch_cameras: bool, first: i64, last: i64, mut admission: BlendVideoAdmission)
+                            aspect: f64, switch_cameras: bool, first: i64, last: i64, finals: bool, mut admission: BlendVideoAdmission)
     -> (Vec<BlendVideoCamera>, Vec<BlendCameraCut>) fails { StageError } {
     let cameras: Vec<BlendVideoCamera> = []
     let cuts: Vec<BlendCameraCut> = []
@@ -214,9 +217,11 @@ priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: Bl
         if address == 0 { fail blend_video_error("scene has no saved active camera") }
         let block = blend_id(data, ctx, address, BLEND_OB, "active camera object")?
         blend_video_admission_object(mut admission, block)
-        cameras.push(blend_video_camera(data, ctx, block, aspect, first, last, mut admission)?)
+        cameras.push(blend_video_camera(data, ctx, block, aspect, first, last, finals, mut admission)?)
     } else {
         let indices: Map<u64, u64> = Map.new()
+        let legacy_finals = finals && ctx.blocks.version is .V45
+        let deferred: Vec<BlendBlock> = []
         let keys: u64 = 0
         // The first selected marker can lie before the clip, or after it if
         // Blender extends the earliest shot backward. All later cuts must be sampled.
@@ -226,19 +231,38 @@ priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: Bl
             let index = if indices.lookup(marker.address) is .Some(index) { index } else {
                 let block = blend_id(data, ctx, marker.address, BLEND_OB, "camera marker target")?
                 blend_video_admission_object(mut admission, block)
-                if ctx.blocks.version is .V45 && cameras.len() >= 128 { fail blend_video_error("camera sampling budget exceeded") }
-                let camera = blend_video_camera(data, ctx, block, aspect, first, last, mut admission)?
-                if camera.view is .Animated(motion) {
-                    for curve in motion.curves { keys += curve.keys.len() }
+                let index = indices.len()
+                if ctx.blocks.version is .V45 && index >= 128 { fail blend_video_error("camera sampling budget exceeded") }
+                if legacy_finals { deferred.push(block) } else {
+                    let camera = blend_video_camera(data, ctx, block, aspect, first, last, finals, mut admission)?
+                    if camera.view is .Animated(motion) {
+                        for curve in motion.curves { keys += curve.keys.len() }
+                    }
+                    if keys > 262144 { fail blend_video_error("camera keyframe work limit exceeded") }
+                    cameras.push(move camera)
                 }
-                if keys > 262144 { fail blend_video_error("camera keyframe work limit exceeded") }
-                let index = cameras.len()
                 indices.insert(marker.address, index)
-                cameras.push(move camera)
                 admission.object = .None
                 index
             }
             cuts.push(BlendCameraCut { frame: marker.frame, camera: index })
+        }
+        if legacy_finals {
+            // Use the same winner lookup as rendering, including repeat shots and
+            // the earliest marker fallback. Off-shot poses are never sampled.
+            let samples: Vec<Vec<u64>> = []
+            for i in 0..deferred.len() { samples.push([]) }
+            for i in 0..(last-first+1).to_u64() {
+                samples[blend_video_camera_index(cuts, first+i.to_i64())].push(i)
+            }
+            for i in 0..deferred.len() {
+                let block = deferred[i]
+                blend_video_admission_object(mut admission, block)
+                let offsets = samples[i].clone()
+                if offsets.is_empty() { fail blend_video_error("invalid camera timeline") }
+                cameras.push(blend_video_camera(data, ctx, block, aspect, first, last, finals, mut admission, move offsets)?)
+                admission.object = .None
+            }
         }
     }
     (move cameras, move cuts)
@@ -277,10 +301,12 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
     let location_key_budget: u64 = 4000000
     let shape_seen = false
     let legacy = allow_preview_geometry && ctx.blocks.version is .V45
+    let legacy_data = ctx.blocks.version is .V45 && options.data_pass != .Off && !finals
+    let legacy_finals = ctx.blocks.version is .V45 && finals
     let parent_preview = legacy || (allow_preview_geometry && ctx.blocks.version is .V53)
     // Data passes and finals share the location samples, not extended preview geometry
     // (curves, bevels, other versions' tracks) or preview material handling.
-    let mesh_location = ctx.blocks.version is .V52 && (allow_preview_geometry || options.data_pass != .Off || finals)
+    let mesh_location = legacy_finals || (ctx.blocks.version is .V52 && (allow_preview_geometry || options.data_pass != .Off || finals))
     let seen: Set<u64> = Set.new()
     let materials: Set<u64> = Set.new()
     let geometry: u64 = 0
@@ -297,24 +323,28 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         let object_action = if !legacy && (kind == 10 || kind == 11 || (kind == 0 && parent_preview)) { false }
                             else { blend_pointer(data, ctx.dna, row, "adt")? != 0 }
         let location_track = kind == 1 && mesh_location && object_action
-        if !legacy && !location_track && object_action {
+        let legacy_data_track = legacy_data && kind == 1 && object_action
+        if !legacy && !location_track && !legacy_data_track && object_action {
             admission.action_owner = .Some(ob)
             if kind == 2 && allow_preview_geometry { fail blend_video_curve_error("object animation or drivers") }
             fail blend_video_error("static mesh scenes cannot have object animation outside the cameras")
         }
         let hidden = (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0
-        if hidden && location_track {
+        if hidden && location_track && !legacy_finals {
             admission.action_owner = .Some(ob)
             fail blend_video_error("Blender 5.2 animated meshes must be render-visible")
         }
-        if hidden && !(legacy && object_action) { continue }
+        if hidden && !(legacy && object_action) && !legacy_data_track && !(legacy_finals && location_track) { continue }
         // Base.flag folds in the saved object's hide_render. Its animation
         // can undo that restriction, never the collection's. Non-Base links
         // already went through the render-filtered collection walk.
-        if legacy && link.base is .Some(base) {
-            let flags = if hidden { blend_integer(data, ctx.dna, base, "flag_from_collection")? }
+        if ctx.blocks.version is .V45 && link.base is .Some(base) {
+            let flags = if hidden || (legacy_finals && location_track) { blend_integer(data, ctx.dna, base, "flag_from_collection")? }
                         else { link.flags ?? 0 }
-            if (flags & BLEND45_BASE_ENABLED_RENDER) == 0 { continue }
+            if (flags & BLEND45_BASE_ENABLED_RENDER) == 0 {
+                if legacy_finals && location_track { fail blend_video_error("Blender 4.5 finals animated meshes must be render-visible") }
+                continue
+            }
         }
         if legacy && kind != 0 && kind != 1 && kind != 10 && kind != 11 {
             if kind == 4 { fonts += 1; continue }
@@ -358,7 +388,7 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
             fail blend_video_error("only static mesh geometry is supported")
         }
         let stack = blend_list(data, ctx.dna, row, "modifiers")?
-        if location_track && stack.first != 0 {
+        if location_track && !legacy_finals && stack.first != 0 {
             if admission.enabled {
                 admission.action_owner = .Some(ob)
                 admission.modifier = try {
@@ -398,7 +428,7 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         }
         // One-time preparation may scan attributes up to five times and visit
         // every material slot, even for a mesh with very little geometry.
-        let count = if legacy {
+        let count = if ctx.blocks.version is .V45 {
             // CustomData layers, not AttributeStorage, back the 4.5 arrays.
             let layers: i64 = 0
             for domain in ["vdata", "ldata", "pdata"] {
@@ -470,14 +500,29 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         let object_id = if options.data_pass == .ObjectIds { (objects.len() + 1).to_u32() } else { 0 }
         let matrix = blend_local_matrix(data, ctx.dna, row)?
         let poses: Vec<StageMatrix> = []
+        let finals_hidden: Vec<bool> = []
         if location_track {
             admission.action_owner = .Some(ob)
             if frames > pose_budget { fail blend_video_error("mesh location sampling work limit exceeded") }
             pose_budget -= frames
-            poses = blend_mesh_location_frames(data, ctx, ob, row, matrix, first, frames, mut location_key_budget)?
+            let track = blend_mesh_samples(data, ctx, ob, row, matrix, first, frames, mut location_key_budget) catch {
+                StageError { reason } => {
+                    if legacy_finals {
+                        let name = blend_bevel_label(blend_id_name(data, ctx.dna, row, "OB")?)
+                        fail StageError { reason: "$reason (mesh Object: $name)" }
+                    }
+                    fail StageError { reason }
+                },
+            }
+            if legacy_finals && hidden && track.hidden.is_empty() {
+                fail blend_video_error("Blender 4.5 finals animated meshes must be render-visible without hide_render keys")
+            }
+            let BlendTrack { world, hidden: sampled_hidden } = move track
+            poses = move world
+            finals_hidden = move sampled_hidden
         }
         objects.push(BlendVideoObject { object_id, object: ob, morph, tint: move tint, geometry: mesh, matrix, poses: move poses,
-                                       bevel, weighted_normal })
+                                       finals_hidden: move finals_hidden, bevel, weighted_normal })
     }
     let cache = BlendTrackCache { first, frames }
     for item in mut objects {
@@ -487,6 +532,12 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
             continue
         }
         let child = blend_record(ctx.dna, item.object, "Object")?
+        if legacy_data && blend_pointer(data, ctx.dna, child, "adt")? != 0 {
+            if frames > pose_budget { fail blend_video_error("mesh location sampling work limit exceeded") }
+            pose_budget -= frames
+            blend_visible_track45(data, ctx, mut item, mut cache, mut admission.action_owner, true)?
+            continue
+        }
         if blend_pointer(data, ctx.dna, child, "parent")? != 0 {
             if frames > pose_budget { fail blend_video_error("parent sampling work limit exceeded") }
             pose_budget -= frames
@@ -823,26 +874,29 @@ priv fn blend_video_work(raster: PreviewRaster, i: u64, complete: bool) needs { 
     std.sys.Stdio.eprintln("bloodforge raster: {\"frame\":$i,\"complete\":$complete,\"bbox_pixels\":${raster.bounding_samples},\"candidate_work\":${raster.samples},\"covered\":${raster.covered},\"depth_writes\":${raster.depth_writes},\"submitted\":${raster.submitted},\"outside\":${raster.outside},\"clipped\":${raster.clipped},\"fully_inside\":${raster.fully_inside},\"trivial_outside\":${raster.trivial_outside},\"clip_planes\":${raster.clip_planes},\"inside_screen_vertices\":${raster.inside_screen_vertices}}")
 }
 
+priv fn blend_video_optics(camera: BlendVideoCamera, i: u64) -> PreviewCamera {
+    let optics = camera.optics
+    if !camera.focal.is_empty() {
+        let factor = camera.focal[i]
+        optics.half_x *= factor
+        optics.half_y *= factor
+        optics.shift_x *= factor
+        optics.shift_y *= factor
+    }
+    optics
+}
+
 priv fn blend_video_pose(source: BlendVideoTimeline, i: u64) -> (PreviewCamera, StageMatrix) fails { StageError } {
     let frame = source.first_frame + i.to_i64()
     let index = blend_video_camera_index(source.cuts, frame)
     let .Some(camera) = source.cameras.get_view(index) else { fail blend_video_error("invalid camera timeline") }
-    if !camera.sampled.is_empty() {
-        let optics = camera.optics
-        if !camera.focal.is_empty() {
-            let factor = camera.focal[i]
-            optics.half_x *= factor
-            optics.half_y *= factor
-            optics.shift_x *= factor
-            optics.shift_y *= factor
-        }
-        return (optics, camera.sampled[if camera.sampled.len() == 1 { 0 } else { i }].clone())
-    }
     let view = match camera.view {
         .Fixed(_, view) => view,
         .Animated(motion) => preview_view(blend_camera_matrix(motion, frame.to_f64())?)?,
+        .SampledRaster(poses) => poses[if poses.len() == 1 { 0 } else { i }].clone(),
+        .SampledWorld(_, _) => fail blend_video_error("invalid raster camera timeline"),
     }
-    (camera.optics, view)
+    (blend_video_optics(camera, i), view)
 }
 
 priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
@@ -891,7 +945,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
                             finals: bool = false)
     -> (BlendVideoInput, BlendVideoTimeline, u64, u64) needs { std.sys.Stdio } fails { StageError } {
     if !options.camera.is_empty() { fail blend_video_error("uses the saved active camera or timeline cameras; omit --camera") }
-    let ctx = blend_context(data, !finals && options.data_pass == .Off && !options.layout)?
+    let ctx = blend_context(data, finals || !options.layout)?
     if !ctx.index.linked.is_empty() { fail blend_video_error("linked Blender IDs are not supported") }
     let dna = ctx.dna
     let (scene_block, scene, links) = blend_preview_scene(data, ctx)?
@@ -957,7 +1011,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
     let last_frame = first + stop.to_i64() - 1
     // R_NO_CAMERA_SWITCH leaves Scene.camera in effect even if markers exist.
     let (cameras, cuts) = blend_video_cameras(data, ctx, scene_block.owner, scene,
-        width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame, mut admission) catch {
+        width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame, finals, mut admission) catch {
         err => {
             blend_video_failure_context(data, ctx, mut admission)
             fail err
@@ -969,7 +1023,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
     let meters_per_unit = if options.data_pass == .LinearDepth { blend_depth_unit_scale(data, dna, scene)? } else { 1.0 }
     let object_color = false
     let diffuse = false
-    if ctx.blocks.version is .V45 && options.color && blend_chars(data, dna, r, "engine", "BLENDER_WORKBENCH")? {
+    if ctx.blocks.version is .V45 && !finals && options.color && blend_chars(data, dna, r, "engine", "BLENDER_WORKBENCH")? {
         let display = blend_embedded(dna, scene, "display", "SceneDisplay")?
         let shading = blend_embedded(dna, display, "shading", "View3DShading")?
         object_color = blend_integer(data, dna, shading, "color_type")? == 4
@@ -993,7 +1047,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
     }
     // The 5.2 location-key slice is newly admitted for data passes. A stationary
     // opaque sibling can disagree with preview just as much as the moving mesh.
-    let reject_folded_quad = false
+    let reject_folded_quad = options.data_pass != .Off && ctx.blocks.version is .V45
     if options.data_pass != .Off && ctx.blocks.version is .V52 {
         for item in objects {
             if !item.poses.is_empty() { reject_folded_quad = true; break }

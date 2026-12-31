@@ -17,3 +17,19 @@ With `BLENDER52_LTS` set, `make test` also authors and reopens public raw and Zs
 On Linux, `python3 core/tests/verify_finals.py bin/bloodforge /absolute/new/evidence-directory` separately checks interruption and resume on a checked-in static-mesh scene with saved camera motion, traces native execution with `strace`, and prepares display-mapped PPMs for a separate review encode. Keep the evidence outside the checkout.
 
 `main` is the integration branch. Use tagged prereleases for review baselines. No open-source license has been selected for BloodForge; third-party dependencies retain their own licenses.
+
+### Whole-shot regression against a specific executable
+
+On Linux, use the same test for a source build or an unpacked release (verify the release archive against its published `SHA256SUMS` before unpacking). From the repository root, set `BLENDER52_LTS` to the absolute path to Blender **5.2.6** and `BLOODFORGE_CORE` to the absolute path to the executable you want to test; for a source build, run `make core` first and use `$PWD/bin/bloodforge`.
+
+```sh
+: "${BLENDER52_LTS:?set the Blender 5.2.6 executable path}"
+: "${BLOODFORGE_CORE:?set the BloodForge executable path}"
+BLENDER52_LTS="$BLENDER52_LTS" BLOODFORGE_CORE="$BLOODFORGE_CORE" \
+  PYTHONPATH=core/tests python3 -m unittest -v \
+  test_blender52_moving_finals.Blender52MovingFinals.test_whole_shot
+```
+
+This test requires `zstd`, FFmpeg with `libx264` and float EXR decoding, `ffprobe`, and POSIX process job-control signals. Ordinary `make test` skips this lane when Blender is not configured or job control is unavailable; a configured Blender with the wrong version or missing tools fails. The targeted release gate must report **one passing test**, not a skip.
+
+For each save encoding the native executable runs from a fresh directory outside the checkout: Color preflight, CPU Color MP4, numerical depth/normals/object IDs, then linear EXR. All cover the same 160×96 offset trim (saved frames 12–16 at 24 fps, hard cut at frame 14). The test checks exact decoded MP4 PTS and uses rays from the reopened Blender scene to independently verify motion, both sides of the cut and nearest-surface winners. It suspends and kills a live finals process with a proper subset already published, verifies those files keep their inode, modification time and digest on resume, and checks all resumed EXRs byte-for-byte against an uninterrupted sequence. The test generates its own inputs and removes its temporary outputs; it needs no workstation scene, GPU or additional runtime dependency.

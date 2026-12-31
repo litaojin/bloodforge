@@ -123,11 +123,7 @@ class Blender45InspectTests(unittest.TestCase):
         struct.pack_into('<Q', raw, at + 8, 1)
         self.rejected(bytes(raw), 'unresolved Blender ViewLayer in its owning block')
 
-    def test_unmigrated_render_commands_refuse_blender45_without_output(self):
+    def test_layout_version_and_finals_timeline_guards_leave_no_output(self):
         raw = RAW.read_bytes()
-        for command, args in (
-            ('video', ('--layout', '-o', 'video.mp4')),
-            ('finals', ('-o', 'finals')),
-        ):
-            with self.subTest(command=command, args=args):
-                self.rejected(raw, 'expected little-endian 64-bit Blender 5.2', command, args)
+        self.rejected(raw, 'expected little-endian 64-bit Blender 5.2', 'video', ('--layout', '-o', 'video.mp4'))
+        self.rejected(raw, 'requires a whole saved frame rate', 'finals', ('-o', 'finals'))
