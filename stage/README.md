@@ -102,6 +102,30 @@ bloodforge stage review edit.bfs.json --notes notes.json --format ass --debug > 
 - SRT uses nearest milliseconds. ASS floors absolute boundaries to centiseconds at 1280×720. Install Noto Sans CJK SC or a suitable player fallback for Chinese. White is intent, green a measured pass from contact onward, red a failed check. No fonts are embedded.
 - Limits: 4 MiB scene, 1 MiB each notes and geometry, one million mesh vertices, 512 MiB scene bytes × frames, five million (nodes + track keys + contact vertices) × frames. Existing Stage duration and fps limits apply.
 
+## Night Shift
+
+Source build only. [The project](../examples/night-shift/night.bfs.json) and [geometry](../examples/night-shift/night.bf) need no Blender files. At 24 fps the robot enters in Wide `[0,48)`, approaches the table in Medium `[48,96)` and sets the cup down in Close `[96,144)`. The [Chinese notes](../examples/night-shift/notes.json) check the bottom of `Foot` against `TableTop`. Use fresh output names from the checkout root:
+
+```sh
+mkdir -p out
+scene=examples/night-shift/night.bfs.json
+bin/bloodforge stage video "$scene" --shots --lit-color --backend egl --width 1280 --height 720 -o out/night.mp4
+bin/bloodforge stage review "$scene" --notes examples/night-shift/notes.json --format ass > out/night.ass
+ffmpeg -n -i out/night.mp4 -vf "scale=864:486,pad=1280:720:208:110:color=0x101720,ass=out/night.ass" -c:v libx264 -pix_fmt yuv420p out/review.mp4
+```
+
+The first command uses strict hardware EGL; explicitly substitute `--clay` for `--lit-color --backend egl` for a CPU preview. The overlay needs FFmpeg with libass and a CJK font. Edit notes and rerun just the last two steps. For an independent edit A change **only** Medium's `yfov_degrees` from 25 to 22.8. For B restore the original and change **only** `cup_lands.frame` from 108 to 120. The reach, cup, head and notes move together; the cuts stay fixed. The B approach already differs before the second cut because of interpolation.
+
+**Developer replay** (Linux, Python 3 standard library, FFmpeg and FFprobe; no Python product runtime):
+
+```sh
+python3 core/tests/test_night_shift.py egl out/night-run
+```
+
+Use `clay` instead of `egl` for CPU. Choose a new directory and allow about 2 GB for raw comparisons. `base`, `tight` and `late` each contain shot MP4s, `film.mp4`, `sheet.png` (frames 0, 47, 48, 72, 95, 96, 107, 108, 109, 119, 120, 143), `review.json` and `plan.json`. Only the fixture test reuses shots, within one run on one fixed renderer. No persistent cache or general dependency analysis. It keeps all transforms, seconds tracks, materials, geometry bytes and settings, drops inactive optics, resolves frame keys through the first key at or beyond each shot end and hashes captured RGB and clips. No external textures. The full-render verification pass (`reference.mp4`) is separate from the edit: A renders only Medium for assembly; B renders Medium and Close. The `asset` control widens an ear and conservatively recomputes all shots. Native `stage video` itself still renders the requested interval.
+
+**中文复跑说明**：从仓库根目录执行上述源码版命令。《夜班》为 24 fps、144 帧，切点 48 和 96。先生成硬件 EGL 净片，再单独导出字幕并叠到副本上；改字只重做后两步。烧录需要带 libass 的 FFmpeg 和中文字体。无 GPU 时显式改用 `--clay`。开发验收命令需要 Linux、Python 3 标准库、FFmpeg、FFprobe 和全新目录；保留约 2 GB 空间。A 只将中景垂直视角从 25° 收到 22.8°，仅重拍中景；B 恢复机位，只把落杯事件从 108 延至 120，插值影响中景尾部和特写。`plan.json` 标明复用与无损摘要；另做独立整片校验，不计入重拍。修改耳朵几何后全部失效。仅在本样例单次运行内复用，不是通用缓存或新的产品运行时。
+
 ## Direct Blender file input
 
 Use the installed `bloodforge` or substitute `bin/bloodforge` after `make`. `stage inspect`, `stage snapshot --clay` / `--color`, and `stage beauty` open 64-bit little-endian Blender 4.5 LTS (`BLENDER-v405`) and Blender 5.2 files, raw or Zstandard-compressed, read-only. Source builds also support bounded video previews from 4.5 and 5.3; 4.5 excludes Layout and aligned control passes. See [finals](#resumable-path-traced-finals-source-build) for its narrower geometry and animation limits. No GLB conversion is required. 32-bit or big-endian files and gzip are unsupported.
