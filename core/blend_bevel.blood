@@ -14,6 +14,7 @@ priv struct BlendBevelPlan {
     settings: Option<BlendBevel>
     weighted: bool
     reason: str
+    modifier: Option<BlendRecord> = .None
 }
 
 priv struct BlendBeveledMesh {
@@ -71,6 +72,17 @@ priv fn blend_bevel_options(data: [u8], ctx: BlendContext, row: BlendRecord)
                       material: blend_integer(data, d, row, "mat")?.to_i32(), harden: flags < 0 })
 }
 
+priv fn blend_saved_modifier(ctx: BlendContext, object: BlendBlock, addr: u64)
+    -> (BlendRecord, BlendRecord) fails { StageError } {
+    let b = blend_owned_required(ctx, object, addr, "modifier")?
+    let d = ctx.dna
+    let _ = blend_typed_size(d, b)?
+    let kind = d.types[d.structs[b.struct_index].data_type]
+    let outer = blend_record(d, b, kind)?
+    let base = if kind == "ModifierData" { outer } else { blend_embedded(d, outer, "modifier", "ModifierData")? }
+    (outer, base)
+}
+
 priv fn blend_bevel_plan(data: [u8], ctx: BlendContext, object: BlendBlock, ob: BlendRecord,
                          stack: BlendList, keys: bool, name: str, validated_transforms: bool = false)
     -> BlendBevelPlan fails { StageError } {
@@ -81,24 +93,24 @@ priv fn blend_bevel_plan(data: [u8], ctx: BlendContext, object: BlendBlock, ob: 
     let weighted = false
     let seen = false
     let linked: u64 = 0
+    let modifier: Option<BlendRecord> = .None
     while addr != 0 {
         linked += 1
         if linked > 1024 { fail StageError { reason: "$name: Blender modifier list exceeds work limit or has a cycle" } }
-        let b = blend_owned_required(ctx, object, addr, "modifier")?
-        let _ = blend_typed_size(d, b)?
-        let kind = d.types[d.structs[b.struct_index].data_type]
-        let outer = blend_record(d, b, kind)?
-        let base = if kind == "ModifierData" { outer } else { blend_embedded(d, outer, "modifier", "ModifierData")? }
+        let (outer, base) = blend_saved_modifier(ctx, object, addr)?
+        let kind = d.types[d.structs[outer.struct_index].data_type]
         addr = blend_pointer(data, d, base, "next")?
         if (blend_integer(data, d, base, "mode")? & MOD_RENDER) == 0 { continue }
         let t = blend_integer(data, d, base, "type")?
         if t == MOD_BEVEL && kind == "BevelModifierData" && !seen {
             seen = true
+            if reason.is_empty() { modifier = .Some(base) }
             settings = blend_bevel_options(data, ctx, outer)?
             if settings.is_none() && reason.is_empty() { reason = "unsupported Bevel configuration" }
         } else if t == MOD_WEIGHTED_NORMAL && seen && kind == "WeightedNormalModifierData" {
             weighted = true
         } else if reason.is_empty() {
+            modifier = .Some(base)
             let modifier_name = blend_bevel_label(blend_name(data, d, base, "")?)
             reason = "unsupported modifier stack ($modifier_name)"
         }
@@ -109,7 +121,7 @@ priv fn blend_bevel_plan(data: [u8], ctx: BlendContext, object: BlendBlock, ob: 
        blend_pointer(data, d, ob, "adt")? != 0 {
         reason = "object animation/drivers"
     }
-    BlendBevelPlan { settings, weighted, reason: move reason }
+    BlendBevelPlan { settings, weighted, reason: move reason, modifier }
 }
 
 priv fn blend_static_bevel(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock,

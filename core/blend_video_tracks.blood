@@ -45,7 +45,7 @@ priv fn blend_mesh_location_frames(data: [u8], ctx: BlendContext, ob: BlendBlock
 }
 
 priv fn blend_track45(data: [u8], ctx: BlendContext, ob: BlendBlock, depth: u64,
-                      mut cache: BlendTrackCache) fails { StageError } {
+                      mut cache: BlendTrackCache, mut action_owner: Option<BlendBlock>) fails { StageError } {
     if cache.tracks.contains(ob.index) { return }
     if depth >= 64 || ob.code == BLEND_LINK_PLACEHOLDER { fail blend_video_error("invalid or linked parent chain") }
     let dna = ctx.dna
@@ -63,9 +63,9 @@ priv fn blend_track45(data: [u8], ctx: BlendContext, ob: BlendBlock, depth: u64,
         let p = blend_id(data, ctx, addr, BLEND_OB, "parent object")?
         if kind == 7 {
             count = cache.frames
-            bone = blend_bone_parent45(data, ctx, p, row, cache.first, count)?
+            bone = blend_bone_parent45(data, ctx, p, row, cache.first, count, mut action_owner)?
         } else if kind == 0 {
-            blend_track45(data, ctx, p, depth+1, mut cache)?
+            blend_track45(data, ctx, p, depth+1, mut cache, mut action_owner)?
             parent = .Some(p.index)
             let .Some(track) = cache.tracks.get_view(p.index) else { fail blend_video_error("missing parent track") }
             count = track.world.len()
@@ -75,7 +75,12 @@ priv fn blend_track45(data: [u8], ctx: BlendContext, ob: BlendBlock, depth: u64,
     }
     let curves: Vec<BlendCameraCurve> = []
     if blend_pointer(data, dna, row, "adt")? != 0 {
-        curves = blend_channels45(data, ctx, ob, false)?
+        curves = blend_channels45(data, ctx, ob, false) catch {
+            err => {
+                action_owner = .Some(ob)
+                fail err
+            }
+        }
         for curve in curves {
             if curve.keys.len() > cache.keys { fail blend_video_error("object key budget exceeded") }
             cache.keys -= curve.keys.len()
@@ -119,8 +124,8 @@ priv fn blend_track45(data: [u8], ctx: BlendContext, ob: BlendBlock, depth: u64,
 }
 
 priv fn blend_visible_track45(data: [u8], ctx: BlendContext, mut item: BlendVideoObject,
-                              mut cache: BlendTrackCache) fails { StageError } {
-    blend_track45(data, ctx, item.object, 0, mut cache)?
+                              mut cache: BlendTrackCache, mut action_owner: Option<BlendBlock>) fails { StageError } {
+    blend_track45(data, ctx, item.object, 0, mut cache, mut action_owner)?
     let .Some(track) = cache.tracks.get_view(item.object.index) else { fail blend_video_error("missing object track") }
     // A degenerate transform submits no fragments in either pass (including shadows).
     let collapsed = StageMatrix { rows: [[0.0; 4]; 3] }

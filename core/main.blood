@@ -304,6 +304,9 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "inspect" {
         return stage_inspect(argv)
     }
+    if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "preflight" {
+        return stage_blend_video_preflight(argv)
+    }
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "export" {
         return stage_export(argv)
     }
@@ -317,7 +320,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         return stage_blend_finals(argv)
     }
     if argv.len() != 1 {
-        std.sys.Stdio.eprintln("usage: bloodforge INPUT.bf | bloodforge stage <inspect|export|snapshot|video|beauty|finals> ...")
+        std.sys.Stdio.eprintln("usage: bloodforge INPUT.bf | bloodforge stage <inspect|export|snapshot|video|preflight|beauty|finals> ...")
         return 2
     }
     let path = argv[0]

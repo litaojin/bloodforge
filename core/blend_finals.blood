@@ -126,7 +126,8 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     let (data, source_hash) = blend_read_source(path, !options.probe)?
     // Enable the video reader's static-material checks, not its raster renderer.
     options.preview.color = true
-    let (source, timeline, fps, frames) = prepare_blend_video(move data, mut options.preview, true)?
+    let admission = BlendVideoAdmission {}
+    let (source, timeline, fps, frames) = prepare_blend_video(move data, mut options.preview, mut admission, true)?
     let w = options.preview.width
     let h = options.preview.height
     let aspect = timeline.pixel_aspect.to_f32()

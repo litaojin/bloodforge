@@ -119,33 +119,36 @@ priv struct BlendPreparedMesh {
     uv: Vec<[f64; 2]>
 }
 
-priv fn blend_video_camera(data: [u8], ctx: BlendContext, block: BlendBlock, aspect: f64, first: i64, last: i64)
+priv fn blend_video_camera(data: [u8], ctx: BlendContext, block: BlendBlock, aspect: f64, first: i64, last: i64,
+                           mut admission: BlendVideoAdmission)
     -> BlendVideoCamera fails { StageError } {
     let obj = blend_object(data, ctx, block)?
     let name = obj.name
     if obj.linked || obj.kind != 11 { fail blend_video_error("$name: requires a local Camera object") }
     let .Some(ci) = obj.data_block else { fail blend_video_error("$name: requires local Camera data") }
-    let camera_data = blend_record(ctx.dna, ctx.blocks.rows[ci], "Camera")?
+    let camera = ctx.blocks.rows[ci]
+    let camera_data = blend_record(ctx.dna, camera, "Camera")?
     if ctx.blocks.version is .V45 {
         let optics = blend_snapshot_camera(data, ctx, obj, aspect)?
-        return blend_camera45(data, ctx, block, ctx.blocks.rows[ci], optics, name, first, last)?
+        return blend_camera45(data, ctx, block, camera, optics, name, first, last, mut admission.action_owner)?
     }
     if blend_pointer(data, ctx.dna, camera_data, "adt")? != 0 {
+        admission.action_owner = .Some(camera)
         fail blend_video_error("$name: Camera data animation and drivers are not supported")
     }
     if blend_integer(data, ctx.dna, camera_data, "type")? != 0 { fail blend_video_error("$name: requires a perspective camera") }
     let optics = blend_snapshot_camera(data, ctx, obj, aspect)?
-    let view = blend_video_camera_view(data, ctx, block) catch {
+    let view = blend_video_camera_view(data, ctx, block, mut admission) catch {
         StageError { reason } => fail StageError { reason: "$name: $reason" },
     }
     BlendVideoCamera { name: name.clone(), optics, view: move view }
 }
 
-priv fn blend_video_camera_view(data: [u8], ctx: BlendContext, block: BlendBlock)
+priv fn blend_video_camera_view(data: [u8], ctx: BlendContext, block: BlendBlock, mut admission: BlendVideoAdmission)
     -> BlendVideoCameraView fails { StageError } {
     let dna = ctx.dna
     let row = blend_video_camera_object(data, dna, block)?
-    if blend_pointer(data, dna, row, "adt")? != 0 { return .Animated(blend_camera_motion(data, ctx, block)?) }
+    if blend_pointer(data, dna, row, "adt")? != 0 { return .Animated(blend_camera_motion(data, ctx, block, mut admission)?) }
     let scale = blend_float_array(data, dna, row, "size", 3)?
     let delta = blend_float_array(data, dna, row, "dscale", 3)?
     for i in 0..3 {
@@ -156,7 +159,7 @@ priv fn blend_video_camera_view(data: [u8], ctx: BlendContext, block: BlendBlock
 }
 
 priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: BlendRecord,
-                            aspect: f64, switch_cameras: bool, first: i64, last: i64)
+                            aspect: f64, switch_cameras: bool, first: i64, last: i64, mut admission: BlendVideoAdmission)
     -> (Vec<BlendVideoCamera>, Vec<BlendCameraCut>) fails { StageError } {
     let cameras: Vec<BlendVideoCamera> = []
     let cuts: Vec<BlendCameraCut> = []
@@ -199,14 +202,17 @@ priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: Bl
         if !markers.is_empty() && (marker.frame > std.num.max(last, markers[0].frame) ||
            (markers[0].frame <= first && marker.frame < markers[start].frame)) { continue }
         let block = blend_id(data, ctx, marker.address, BLEND_OB, "camera marker target")?
+        blend_video_admission_object(mut admission, block)
         let name = blend_id_name(data, dna, blend_record(dna, block, "Object")?, "OB")?
+        admission.action_owner = .Some(block)
         fail blend_video_error("$name: render-hidden camera marker targets must not have Object animation or drivers")
     }
     if markers.is_empty() {
         let address = blend_pointer(data, dna, scene, "camera")?
         if address == 0 { fail blend_video_error("scene has no saved active camera") }
         let block = blend_id(data, ctx, address, BLEND_OB, "active camera object")?
-        cameras.push(blend_video_camera(data, ctx, block, aspect, first, last)?)
+        blend_video_admission_object(mut admission, block)
+        cameras.push(blend_video_camera(data, ctx, block, aspect, first, last, mut admission)?)
     } else {
         let indices: Map<u64, u64> = Map.new()
         let keys: u64 = 0
@@ -217,8 +223,9 @@ priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: Bl
             if i != start && marker.frame > last { break }
             let index = if indices.lookup(marker.address) is .Some(index) { index } else {
                 let block = blend_id(data, ctx, marker.address, BLEND_OB, "camera marker target")?
+                blend_video_admission_object(mut admission, block)
                 if ctx.blocks.version is .V45 && cameras.len() >= 128 { fail blend_video_error("camera sampling budget exceeded") }
-                let camera = blend_video_camera(data, ctx, block, aspect, first, last)?
+                let camera = blend_video_camera(data, ctx, block, aspect, first, last, mut admission)?
                 if camera.view is .Animated(motion) {
                     for curve in motion.curves { keys += curve.keys.len() }
                 }
@@ -226,6 +233,7 @@ priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: Bl
                 let index = cameras.len()
                 indices.insert(marker.address, index)
                 cameras.push(move camera)
+                admission.object = .None
                 index
             }
             cuts.push(BlendCameraCut { frame: marker.frame, camera: index })
@@ -260,7 +268,7 @@ priv fn blend_video_material_static(data: [u8], ctx: BlendContext, addr: u64, sa
     }
 }
 
-priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions, allow_preview_geometry: bool, first: i64, frames: u64, mut fonts: u64, diffuse: bool)
+priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions, allow_preview_geometry: bool, first: i64, frames: u64, mut fonts: u64, diffuse: bool, mut admission: BlendVideoAdmission)
     -> Vec<BlendVideoObject> needs { std.sys.Stdio } fails { StageError } {
     let objects: Vec<BlendVideoObject> = []
     let pose_budget: u64 = 65536
@@ -276,7 +284,9 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
     let metadata: u64 = 0
     for link in links {
         if !seen.insert(link.address) { continue }
+        admission.object = .None
         let ob = blend_id(data, ctx, link.address, BLEND_OB, "object")?
+        blend_video_admission_object(mut admission, ob)
         if ob.code == BLEND_LINK_PLACEHOLDER { fail blend_video_error("linked visible objects are not supported") }
         let row = blend_record(ctx.dna, ob, "Object")?
         let kind = blend_integer(data, ctx.dna, row, "type")?
@@ -285,11 +295,15 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
                             else { blend_pointer(data, ctx.dna, row, "adt")? != 0 }
         let location_track = kind == 1 && mesh_location && object_action
         if !legacy && !location_track && object_action {
+            admission.action_owner = .Some(ob)
             if kind == 2 && allow_preview_geometry { fail blend_video_curve_error("object animation or drivers") }
             fail blend_video_error("static mesh scenes cannot have object animation outside the cameras")
         }
         let hidden = (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0
-        if hidden && location_track { fail blend_video_error("Blender 5.2 animated meshes must be render-visible") }
+        if hidden && location_track {
+            admission.action_owner = .Some(ob)
+            fail blend_video_error("Blender 5.2 animated meshes must be render-visible")
+        }
         if hidden && !(legacy && object_action) { continue }
         // Base.flag folds in the saved object's hide_render. Its animation
         // can undo that restriction, never the collection's. Non-Base links
@@ -341,7 +355,16 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
             fail blend_video_error("only static mesh geometry is supported")
         }
         let stack = blend_list(data, ctx.dna, row, "modifiers")?
-        if location_track && stack.first != 0 { fail blend_video_error("Blender 5.2 animated meshes must have no modifiers") }
+        if location_track && stack.first != 0 {
+            if admission.enabled {
+                admission.action_owner = .Some(ob)
+                admission.modifier = try {
+                    let (_, modifier) = blend_saved_modifier(ctx, ob, stack.first)?
+                    Option.Some(modifier)
+                } catch { StageError { .. } => .None }
+            }
+            fail blend_video_error("Blender 5.2 animated meshes must have no modifiers")
+        }
         let parented = blend_pointer(data, ctx.dna, row, "parent")? != 0
         if parented && ctx.blocks.version is .V53 && !parent_preview {
             fail blend_video_error("parent transforms require a Clay, Color or lit Color preview")
@@ -425,11 +448,15 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
             let name = blend_bevel_label(blend_id_name(data, ctx.dna, row, "OB")?)
             let plan = blend_bevel_plan(data, ctx, ob, row, stack, false, name, legacy)?
             if !plan.reason.is_empty() {
-                if !legacy { fail blend_video_error("$name: ${plan.reason}") }
+                if !legacy {
+                    admission.modifier = plan.modifier
+                    fail blend_video_error("$name: ${plan.reason}")
+                }
                 std.sys.Stdio.eprintln("bloodforge stage: $name: ${plan.reason} not evaluated; using base mesh")
             } else if plan.settings is .Some(settings) {
                 // Only 4.5 previews accept the full still profile set.
                 if !legacy && settings.segments != 3 && !(settings.segments == 2 && ctx.blocks.version is .V53) {
+                    admission.modifier = plan.modifier
                     fail blend_video_error("$name: unsupported Bevel configuration for video")
                 }
                 bevel = .Some(settings)
@@ -441,6 +468,7 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         let matrix = blend_local_matrix(data, ctx.dna, row)?
         let poses: Vec<StageMatrix> = []
         if location_track {
+            admission.action_owner = .Some(ob)
             if frames > pose_budget { fail blend_video_error("mesh location sampling work limit exceeded") }
             pose_budget -= frames
             poses = blend_mesh_location_frames(data, ctx, ob, row, matrix, first, frames, mut location_key_budget)?
@@ -450,8 +478,9 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
     }
     let cache = BlendTrackCache { first, frames }
     for item in mut objects {
+        blend_video_admission_object(mut admission, item.object)
         if legacy {
-            blend_visible_track45(data, ctx, mut item, mut cache)?
+            blend_visible_track45(data, ctx, mut item, mut cache, mut admission.action_owner)?
             continue
         }
         let child = blend_record(ctx.dna, item.object, "Object")?
@@ -461,6 +490,7 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
             item.poses = blend_parent_frames(data, ctx, child, first, frames)?
         }
     }
+    admission.object = .None
     if objects.is_empty() { fail blend_video_error("no visible local static mesh objects") }
     objects
 }
@@ -663,7 +693,8 @@ priv fn blend_cache_video_topology(source: BlendVideoInput, item: BlendVideoObje
                               triangles: move triangles, uv: move uv })
 }
 
-priv fn blend_prepare_video_geometry(move source: BlendVideoInput, color: bool, data_pass: bool, handle: u64)
+priv fn blend_prepare_video_geometry(move source: BlendVideoInput, color: bool, data_pass: bool, handle: u64,
+                                     mut admission: BlendVideoAdmission)
     -> Vec<BlendPreparedMesh> needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let masks: Map<u64, bool> = Map.new()
     let beauty = BlendBeauty { handle, material_output: source.material_output, preview_emission: source.ctx.blocks.version is .V45,
@@ -673,11 +704,20 @@ priv fn blend_prepare_video_geometry(move source: BlendVideoInput, color: bool, 
     let tessellation_left: Option<u64> = .Some(BLEND_VIDEO_GEOMETRY_WORK)
     let bevel_work = BEVEL_WORK_LIMIT
     for item in source.objects {
-        if item.curve is .Some(curve) {
-            prepared.push(blend_prepare_video_curve(source, item, curve, color, mut masks, mut beauty, mut bytes_left, mut tessellation_left)?)
-            continue
+        let mesh: Option<BlendPreparedMesh> = try {
+            if item.curve is .Some(curve) {
+                Option.Some(blend_prepare_video_curve(source, item, curve, color, mut masks, mut beauty, mut bytes_left, mut tessellation_left)?)
+            } else {
+                blend_prepare_video_mesh(source, item, color, data_pass, mut masks, mut beauty, mut bytes_left, mut tessellation_left, mut bevel_work)?
+            }
+        } catch {
+            err => {
+                blend_video_admission_object(mut admission, item.object)
+                blend_video_failure_context(source.data, source.ctx, mut admission)
+                fail err
+            }
         }
-        if blend_prepare_video_mesh(source, item, color, data_pass, mut masks, mut beauty, mut bytes_left, mut tessellation_left, mut bevel_work)? is .Some(mesh) {
+        if move mesh is .Some(mesh) {
             prepared.push(move mesh)
         }
     }
@@ -837,7 +877,8 @@ priv fn blend_video_raster(camera: PreviewCamera, view: StageMatrix, options: Pr
     move raster
 }
 
-priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, finals: bool = false)
+priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut admission: BlendVideoAdmission,
+                            finals: bool = false)
     -> (BlendVideoInput, BlendVideoTimeline, u64, u64) needs { std.sys.Stdio } fails { StageError } {
     if !options.camera.is_empty() { fail blend_video_error("uses the saved active camera or timeline cameras; omit --camera") }
     let ctx = blend_context(data, !finals && options.data_pass == .Off && !options.layout)?
@@ -906,7 +947,12 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, fin
     let last_frame = first + stop.to_i64() - 1
     // R_NO_CAMERA_SWITCH leaves Scene.camera in effect even if markers exist.
     let (cameras, cuts) = blend_video_cameras(data, ctx, scene_block.owner, scene,
-        width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame)?
+        width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame, mut admission) catch {
+        err => {
+            blend_video_failure_context(data, ctx, mut admission)
+            fail err
+        }
+    }
     let extended_geometry = !finals && options.data_pass == .Off && !options.layout
     let fonts: u64 = 0
     let material_output = if options.color || options.data_pass != .Off { blend_color_output(data, dna, r) } else { BlendOutputPolicy.Clay }
@@ -919,7 +965,12 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, fin
         object_color = blend_integer(data, dna, shading, "color_type")? == 4
         diffuse = blend_integer(data, dna, shading, "color_type")? == 0
     }
-    let objects = blend_video_objects(data, ctx, links, options, extended_geometry, first_frame, frames, mut fonts, diffuse)?
+    let objects = blend_video_objects(data, ctx, links, options, extended_geometry, first_frame, frames, mut fonts, diffuse, mut admission) catch {
+        err => {
+            blend_video_failure_context(data, ctx, mut admission)
+            fail err
+        }
+    }
     let input = BlendVideoInput { first: first_frame, frames, object_color, diffuse, data: move data, ctx: move ctx, objects: move objects, material_output, omitted_fonts: fonts, allow_folded_quad: extended_geometry }
     let timeline = BlendVideoTimeline { cameras: move cameras, cuts: move cuts, first_frame, meters_per_unit, pixel_aspect: xasp/yasp }
     (move input, move timeline, fps.to_u64(), frames)
@@ -930,7 +981,8 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
     let start = preview_timing_start(options.timings)
-    let (input, timeline, fps, frames) = prepare_blend_video(move data, mut options) catch {
+    let admission = BlendVideoAdmission {}
+    let (input, timeline, fps, frames) = prepare_blend_video(move data, mut options, mut admission) catch {
         err => {
             preview_timing("prepare", start, false, .None)
             fail err

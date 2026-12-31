@@ -71,6 +71,12 @@ priv fn preview_write_rgb(mut child: std.sys.PipeChild, rgb: [u8], timings: bool
     preview_timing("encoder_write", started, true, .Some(frame))
 }
 
+priv fn preview_video_materials(color: bool) -> u64 needs { BeautyCpu } fails { StageError } {
+    let handle = if color { BeautyCpu.create_video() } else { 0 }
+    if color && handle == 0 { fail blend_video_error("unable to allocate color materials") }
+    handle
+}
+
 priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<BlendVideoInput>,
                              options: PreviewOptions, fps: u64, frames: u64, staging_path: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } fails { StageError, std.sys.IoError } {
@@ -83,8 +89,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
     defer BeautyCpu.egl_close(egl)
     // Keep material graphs and packed-image decode results (including failed
     // decodes) across frames. Only camera-dependent raster data is rebuilt.
-    let handle = if options.color { BeautyCpu.create_video() } else { 0 }
-    if options.color && handle == 0 { fail blend_video_error("unable to allocate color materials") }
+    let handle = preview_video_materials(options.color)?
     defer BeautyCpu.destroy(handle)
     let state = BlendVideoRender { handle, egl }
     let prepared = ProjectEgl { models: [], lights: ProjectEglLights { sun: .None, point: .None, point_range: 0.0 } }
@@ -114,7 +119,8 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         let start_cache = preview_timing_start(options.timings)
         // All prepared geometry and packed textures own their data. The
         // build consumes the raw file and index before upload or rendering.
-        state.prepared = blend_prepare_video_geometry(move blend, options.color, false, handle) catch {
+        let admission = BlendVideoAdmission {}
+        state.prepared = blend_prepare_video_geometry(move blend, options.color, false, handle, mut admission) catch {
             err => {
                 preview_timing("geometry_cache", start_cache, false, .None)
                 fail err

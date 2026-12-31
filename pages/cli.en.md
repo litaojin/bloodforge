@@ -11,6 +11,7 @@ Native commands need no Python, Blender, or Blood compiler. Only MP4 needs FFmpe
 | Task | Command | Result |
 |---|---|---|
 | Inspect a scene | `bloodforge stage inspect INPUT [--time SECONDS]` | JSON on stdout |
+| Check Blender video admission | `bloodforge stage preflight ANIMATED.blend --color` | JSON on stdout; no video |
 | Render a clay or color preview | `bloodforge stage snapshot SCENE.blend --clay -o OUT.png` | PNG; use `--color` for unlit color |
 | Path-trace a still | `bloodforge stage beauty SCENE.blend -o OUT.png` | PNG |
 | Preview camera motion | `bloodforge stage video ANIMATED.blend --color -o OUT.mp4` | H.264 MP4; `--clay` is also available |
@@ -25,9 +26,11 @@ bloodforge stage snapshot 'Scene.blend' --clay --width 640 -o 'clay.png'
 bloodforge stage snapshot 'Scene.blend' --color --width 640 -o 'color.png'
 bloodforge stage beauty 'Scene.blend' --width 640 --spp 24 --depth 4 -o 'beauty.png'
 bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
+bloodforge stage preflight 'Animated.blend' --color --width 640
 ```
 
 - **Inspect** supports `.blend`, `.bfs.json`, and `.glb`. Blender inspection reports the saved scene, camera, frame range, and object inventory, not evaluated animation. Use `--time` to sample supported `.bfs.json` or GLB timelines.
+- **Video preflight** (source builds) supports native `.blend` with `--clay`, `--color`, or `--lit-color --backend egl|egl-software`. Use the same trim and dimensions as `stage video`, without `-o`. JSON reports scene admission (exit 0) or the first confirmed blocker (exit 1); usage errors exit 2 without JSON. No frames are rendered, no graphics context is opened, and no encoder runs. See [the Stage guide](../stage/README.md#blender-video-preflight-source-builds) for the JSON fields and what admission does not guarantee.
 - **Stills** use the saved current frame. Set `--width W` or `--height H` to derive the other dimension from the saved aspect ratio, or provide both. Use `--camera NAME` to select another saved perspective camera. For a snapshot, choose exactly one of `--clay` (geometry and framing) or `--color` (supported unlit colors and packed textures).
 - **Beauty** accepts `--spp N` (samples per pixel), `--depth N` (path depth), `--threads N` (1–64, automatic by default), and `--exposure STOPS`. It approximates Blender materials and lighting; it is not Cycles. `--look`, `--denoise`, and beauty video are unsupported.
 - **Video** uses camera-bound timeline markers and cuts on the marker frame, without blending. The earliest eligible marker also supplies the opening shot before its frame. Unbound markers and statically render-hidden targets do not cut; on a tie, the first eligible marker in saved order wins. If switching is disabled or no marker is eligible, the saved active camera is used. Omit `--camera`: the cameras actually sampled must be local, unparented, unconstrained perspective cameras.

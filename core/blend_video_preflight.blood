@@ -1,0 +1,128 @@
+namespace bloodforge
+
+@derive(Copy, std.Json)
+priv struct BlendVideoClip {
+    first_frame: i64
+    last_frame: i64
+    frames: u64
+    fps: u64
+    width: u64
+    height: u64
+    cameras: u64
+}
+
+@derive(std.Json)
+priv struct BlendVideoPreflight {
+    schema_version: u64 = 1
+    mode: str
+    backend: str
+    admitted: bool = false
+    diagnostic: Option<str> = .None
+    context: Option<BlendVideoBlocker> = .None
+    clip: Option<BlendVideoClip> = .None
+}
+
+@derive(std.Json)
+priv struct BlendVideoBlocker {
+    object: Option<str> = .None
+    action: Option<str> = .None
+    modifier: Option<str> = .None
+}
+
+// Track saved provenance without replacing or parsing the render diagnostic.
+// Look up display names only on refusal, and never let lookup mask the blocker.
+priv struct BlendVideoAdmission {
+    enabled: bool = false
+    object: Option<BlendBlock> = .None
+    // The saved ID whose animation validation failed (may differ from object).
+    action_owner: Option<BlendBlock> = .None
+    modifier: Option<BlendRecord> = .None
+    blocker: Option<BlendVideoBlocker> = .None
+}
+
+priv fn blend_video_admission_object(mut admission: BlendVideoAdmission, block: BlendBlock) {
+    if !admission.enabled { return }
+    admission.object = .Some(block)
+    admission.action_owner = .None
+    admission.modifier = .None
+}
+
+priv fn blend_video_action_name(data: [u8], ctx: BlendContext, block: BlendBlock) -> str fails { StageError } {
+    let row = blend_record(ctx.dna, block, if block.code == BLEND_CA { "Camera" } else { "Object" })?
+    let addr = blend_pointer(data, ctx.dna, row, "adt")?
+    let adt = blend_record(ctx.dna, blend_owned_required(ctx, block, addr, "AnimData")?, "AnimData")?
+    let ac = blend_id(data, ctx, blend_pointer(data, ctx.dna, adt, "action")?, BLEND_AC, "action")?
+    blend_id_name(data, ctx.dna, blend_record(ctx.dna, ac, "bAction")?, "AC")?
+}
+
+priv fn blend_video_failure_context(data: [u8], ctx: BlendContext, mut admission: BlendVideoAdmission) {
+    if !admission.enabled { return }
+    // An Object action may belong to an ancestor of the selected camera or
+    // mesh. Camera data actions still use the selected camera's Object name.
+    let object = match admission.action_owner {
+        .Some(owner) if owner.code == BLEND_OB => Option.Some(owner),
+        _ => admission.object,
+    }
+    let .Some(block) = object else { return }
+    let row = blend_record(ctx.dna, block, "Object") catch { StageError { .. } => return }
+    let name = blend_id_name(data, ctx.dna, row, "OB") ?? ""
+    let action = if admission.action_owner is .Some(owner) { blend_video_action_name(data, ctx, owner) ?? "" } else { "" }
+    let modifier = if admission.modifier is .Some(base) { blend_name(data, ctx.dna, base, "") ?? "" } else { "" }
+    if name.is_empty() && action.is_empty() && modifier.is_empty() { return }
+    admission.blocker = .Some(BlendVideoBlocker {
+        object: if name.is_empty() { .None } else { .Some(blend_bevel_label(name)) },
+        action: if action.is_empty() { .None } else { .Some(blend_bevel_label(action)) },
+        modifier: if modifier.is_empty() { .None } else { .Some(blend_bevel_label(modifier)) },
+    })
+}
+
+priv fn preflight_blend_video(path: str, move options: PreviewOptions, mut admission: BlendVideoAdmission) -> BlendVideoClip
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } fails { StageError, std.sys.IoError } {
+    let data = blend_read(path)?
+    let (input, timeline, fps, frames) = prepare_blend_video(move data, mut options, mut admission)?
+    // Use the real CPU-side geometry/material preparation, even for lit
+    // Color. Do not open EGL, stage a destination, draw, or spawn FFmpeg.
+    let handle = preview_video_materials(options.color)?
+    defer BeautyCpu.destroy(handle)
+    let _ = blend_prepare_video_geometry(move input, options.color, false, handle, mut admission)?
+    BlendVideoClip { first_frame: timeline.first_frame, last_frame: timeline.first_frame + frames.to_i64() - 1,
+                     width: options.width, height: options.height, frames, fps, cameras: timeline.cameras.len() }
+}
+
+priv fn stage_blend_video_preflight(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } {
+    if argv.len() < 3 {
+        std.sys.Stdio.eprintln("usage: bloodforge stage preflight FILE.blend (--clay | --color | --lit-color --backend BACKEND) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
+        return 2
+    }
+    let path = argv[2]
+    if !std.text.lower(path).ends_with(".blend") {
+        std.sys.Stdio.eprintln("bloodforge stage preflight: expected a .blend file")
+        return 2
+    }
+    let options = preview_options(argv, true, true, true) catch {
+        StageError { reason } => {
+            std.sys.Stdio.eprintln("bloodforge stage preflight: ${blend_bevel_label(reason)}")
+            return 2
+        }
+    }
+    let mode = if options.egl_backend != 0 { "lit-color" } else if options.color { "color" } else { "clay" }
+    let backend = match options.egl_backend { 1 => "egl", 2 => "egl-software", _ => "cpu" }
+    let report = BlendVideoPreflight { mode, backend }
+    let admission = BlendVideoAdmission { enabled: true }
+    try {
+        report.clip = .Some(preflight_blend_video(path, move options, mut admission)?)
+        report.admitted = true
+    } catch {
+        StageError { reason } => { report.diagnostic = .Some(blend_bevel_label(reason)) }
+        std.sys.IoError { .. } => { report.diagnostic = .Some("unable to read Blender input") }
+    }
+    report.context = move admission.blocker
+    let json = std.json.encode(report)
+    std.sys.Stdio.write_out("$json\n") catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodforge stage preflight: unable to write stdout")
+            return 1
+        }
+    }
+    if report.admitted { 0 } else { 1 }
+}

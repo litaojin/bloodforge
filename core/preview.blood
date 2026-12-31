@@ -88,13 +88,17 @@ priv fn blend_preview_dimension(word: str) -> u64 fails { StageError } {
     n
 }
 
-priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOptions fails { StageError } {
+priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: bool = false) -> PreviewOptions fails { StageError } {
     let options = PreviewOptions {}
     let seen: Set<str> = Set.new()
     let i: u64 = 3
     while i < argv.len() {
         let raw = argv[i]
         let flag = if raw == "-o" { "--output" } else { raw.clone() }
+        if preflight && (flag == "--output" || flag == "--layout" || flag == "--timings" ||
+                         flag == "--linear-depth" || flag == "--camera-normals" || flag == "--object-ids") {
+            fail StageError { reason: "$flag does not apply to video preflight" }
+        }
         if !seen.insert(flag.clone()) { fail StageError { reason: "duplicate option: $flag" } }
         i += 1
         if flag == "--clay" { continue }
@@ -175,10 +179,12 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool) -> PreviewOpti
     }
     if options.color && seen.contains("--clay") { fail StageError { reason: "--clay and --color are mutually exclusive" } }
     if options.data_pass == .Off && !options.layout && !options.color && !seen.contains("--clay") {
+        if preflight { fail StageError { reason: "specify --clay, --color or --lit-color with an explicit backend" } }
         let more = if video { "; video also accepts --layout or --lit-color with an explicit backend" } else { "" }
         fail StageError { reason: "native previews require explicit --clay (or --color for .blend)$more" }
     }
     if !blend && options.camera.is_empty() { fail StageError { reason: "specify --camera NAME" } }
+    if preflight { return options }
     if options.output.is_empty() { fail StageError { reason: "specify -o or --output" } }
     let expected = match options.data_pass {
         .LinearDepth => "bdepth",
@@ -316,6 +322,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
         let mode = if video { "(--clay | --layout)" } else { "--clay" }
         std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json --camera NAME [--time SECONDS]$end [--width W] [--height H] $mode -o OUTPUT.$extension")
         if video {
+            std.sys.Stdio.eprintln("       bloodforge stage preflight FILE.blend (--clay | --color | --lit-color --backend BACKEND) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--timings] [--extended-work] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("         CPU .blend video also accepts --cpu-frame-workers (1 | 2); default 1")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --lit-color --backend (egl | egl-software) [same video options]")

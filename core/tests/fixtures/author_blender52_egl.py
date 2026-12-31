@@ -53,16 +53,25 @@ plane('Receiver', 6, 4, (1, 1, 1))
 caster.location = (0, .12, 3)
 caster.delta_location.x = .15
 caster.scale.x = .9
+a = camera('A', 0)
+scene.camera = a
+save('static')
 for frame, x in ((11, -1.8), (16, 1.5)):
     caster.location.x = x
     caster.keyframe_insert(data_path='location', index=0, frame=frame)
-a = camera('A', 0)
-scene.camera = a
+caster.animation_data.action.name = 'Caster Position'
 save('fixed')
 b = camera('B', 1.4)
 scene.timeline_markers.new('Start', frame=11).camera = a
 scene.timeline_markers.new('Cut', frame=14).camera = b
 save('cut')
+receiver = bpy.data.objects['Receiver']
+modifier = receiver.modifiers.new('Saved Subdivision', 'SUBSURF')
+save('modifier')
+receiver.modifiers.remove(modifier)
+modifier = caster.modifiers.new('Animated Subdivision', 'SUBSURF')
+save('animated-modifier')
+caster.modifiers.remove(modifier)
 for frame, angle in ((11, 0), (16, .3)):
     caster.rotation_euler.z = angle
     caster.keyframe_insert(data_path='rotation_euler', index=2, frame=frame)
@@ -96,7 +105,7 @@ def sample(scene, frame):
 
 oracle = {'build': bpy.app.build_hash.decode(), 'samples': {}}
 for path in sorted(out.glob('*.blend')):
-    if path.name.startswith('rotation'):
+    if not path.name.startswith(('fixed-', 'cut-')):
         continue
     bpy.ops.wm.open_mainfile(filepath=str(path), use_scripts=False, load_ui=False)
     oracle['samples'][path.name] = [sample(bpy.context.scene, frame) for frame in range(11, 17)]

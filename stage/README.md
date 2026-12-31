@@ -40,6 +40,7 @@ bloodforge stage snapshot /path/to/scene.blend --color --width 800 -o color.png
 bloodforge stage beauty /path/to/scene.blend --width 800 --spp 24 -o beauty.png
 bloodforge stage video /path/to/animated.blend --color --width 640 -o preview.mp4
 bloodforge stage video /path/to/animated.blend --lit-color --backend egl --width 640 -o lit.mp4
+bloodforge stage preflight /path/to/animated.blend --color --width 640
 ```
 
 - **Inspect** returns JSON with `scope: "saved_scene_inventory"`: saved active scene and view layer, camera, resolution, current frame and frame range, and object and mesh data inventory. It does not decode geometry, evaluate animation, or open external libraries.
@@ -70,6 +71,40 @@ For Blender 5.2 MP4 only, `--clay`, `--color`, and `--lit-color` also accept the
 Blender 5.2 的 `--clay`、`--color` 和 `--lit-color` MP4 预览另支持上述闭环或有端盖的开放圆截面 3D POLY 曲线。按每条样条保存的材质索引取槽，支持曲线数据槽和物体覆盖槽；白模沿用网格的表面取舍规则，两种彩色模式沿用网格的基础颜色和回退规则，但拒绝需要生成 UV 的曲线贴图材质以及带动画或驱动器的曲线材质。使用物体保存的局部变换，不求值父级、跟踪、修改器、约束或动画。不支持的渲染可见曲线会使任务失败，不会静默跳过。生成的几何只三角化一次，计入现有准备、缓存和绘制预算。使用此曲线或下述网格 Bevel 子集时，若选定区间只采样同一台固定相机，则只绘制、计费一次，仍按全部保存时间戳逐帧编码，帧数、总输出像素和编码限制不变；动画相机或切换不同相机时仍逐帧绘制。EGL 使用内置预览灯光，不求值 Blender 灯光或着色。`--layout`、对齐数据通道和终稿不支持此扩展。
 
 For CPU `.blend` video (`--clay`, `--color`, or `--layout`), `--cpu-frame-workers 2` allows up to two in-flight frames; the default is `1`. The default job budget cannot reserve two full per-frame raster budgets, so pairing is useful with `--extended-work` on trusted local clips. The worker option itself does not change any work limit or render setting. A final unpaired frame or a frame without enough remaining budget to reserve a pair runs serially. Frames are encoded in timeline order. With `--timings`, `raster_pair` measures both frames together at the first frame's index; `raster` measures one serial frame. These stages exclude the `--layout` overlay. The worker option does not apply to EGL.
+
+### Blender video preflight (source builds)
+
+Use `stage preflight FILE.blend` with `--clay`, `--color`, or `--lit-color --backend egl|egl-software` to check **scene admission** before starting a preview. Pass the same `--time`, `--end`, `--width`, and `--height` you plan to render. These select the same saved camera(s), clip interval, and resolution as `stage video`, including its refusal of `--camera`. `--extended-work` and the applicable `--cpu-frame-workers` are accepted as in video, but affect only later rendering. There is no `-o`, `--timings`, Layout, data pass, project file, or finals preflight. `stage inspect` is still an inventory and its JSON is unchanged.
+
+Preflight reads and decompresses the `.blend` and runs the selected mode's native saved-scene checks: timing and frame/pixel limits, camera cuts and supported animation in the selected interval, visible object and material admission, and CPU-side geometry preparation (including mesh/curve conversion, supported modifiers, tessellation, and applicable packed-material decoding). It can do substantial CPU work. It reports the **first confirmed blocker**. Existing warnings about supported fallbacks or omissions can appear on stderr without causing a refusal.
+
+This command creates no destination, renders no frames, opens no graphics context or device, and starts no encoder. Admission does **not** check EGL staging/upload limits, draw-time work limits, hardware/driver availability, FFmpeg/libx264, output publication, or whether the picture matches Blender. Normal rendering can still fail at those later stages or show approximations and omissions. A lit admission does not imply that a Linux EGL backend is usable on the current machine.
+
+Stdout is one JSON object followed by a newline on admission (exit **0**) or an input/scene refusal (exit **1**):
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | `1` |
+| `mode`, `backend` | `clay`, `color`, or `lit-color`; `cpu`, `egl`, or `egl-software` |
+| `admitted` | Boolean scene admission result |
+| `diagnostic` | Human-readable reason for refusal, or `null`; do not match on its exact wording |
+| `context` | `null` or an object with `object`, `action`, `modifier` (each a saved name or `null` if unknown); control characters in names are displayed as escape sequences |
+| `clip` | On admission: `first_frame`, `last_frame` (inclusive saved frame numbers), `frames`, `fps`, `width`, `height`, `cameras` (distinct selected cameras). On refusal: `null` |
+
+Usage errors exit **2**, with a diagnostic on stderr and no JSON. A failure to write stdout exits **1** without a complete report.
+
+Read-only smoke tests with checked-in public fixtures (expected exit 0, then 1; neither needs Blender, FFmpeg, or EGL):
+
+```sh
+env -i PATH=/nonexistent bin/bloodforge stage preflight core/tests/fixtures/video-folded-quad.blend --color --width 160 --height 96
+env -i PATH=/nonexistent bin/bloodforge stage preflight core/tests/fixtures/video-bevel-unsupported.blend --lit-color --backend egl
+```
+
+To repeat the generated 5.2 raw/Zstandard suite, set `BLENDER52_LTS` to Blender 5.2.6 and run the following from the checkout after `make`. With FFmpeg and ffprobe it compares CPU admissions with real video; `BLOODFORGE_TEST_EGL=1` also runs the positive lit cases through software EGL on Linux. On Linux with `strace`, the suite checks that lit preflight opens no EGL/GL libraries or devices and starts no child processes.
+
+```sh
+BLOODFORGE_CORE="$PWD/bin/bloodforge" PYTHONPATH=core/tests python3 -m unittest -v test_blend_video_preflight
+```
 
 ### Static mesh bevels
 

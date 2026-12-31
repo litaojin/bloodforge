@@ -113,7 +113,8 @@ priv fn blend_bone_armature45(ctx: BlendContext, address: u64) -> BlendBlock fai
     arm
 }
 
-priv fn blend_bone_parent45(data: [u8], ctx: BlendContext, rig: BlendBlock, child: BlendRecord, first: i64, frames: u64)
+priv fn blend_bone_parent45(data: [u8], ctx: BlendContext, rig: BlendBlock, child: BlendRecord, first: i64, frames: u64,
+                            mut action_owner: Option<BlendBlock>)
     -> Vec<StageMatrix> fails { StageError } {
     let dna = ctx.dna
     let row = blend_record(dna, rig, "Object")?
@@ -170,7 +171,12 @@ priv fn blend_bone_parent45(data: [u8], ctx: BlendContext, rig: BlendBlock, chil
             if blend_pointer(data, dna, up, "bone")? != parent { fail blend_video_error("inconsistent pose hierarchy") }
         }
     }
-    let curves = blend_bone_curves45(data, ctx, rig, row, paths)?
+    let curves = blend_bone_curves45(data, ctx, rig, row, paths) catch {
+        err => {
+            action_owner = .Some(rig)
+            fail err
+        }
+    }
     let fixed = blend_local_matrix(data, dna, row)?
     let delta = blend_float_array(data, dna, row, "dloc", 3)?
     let values: Vec<f64> = Vec.filled(3 + 4*chain.len(), 0.0)
