@@ -116,6 +116,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
                 }
             }
         }
+        let egl_sun = blend.egl_sun
         let start_cache = preview_timing_start(options.timings)
         // All prepared geometry and packed textures own their data. The
         // build consumes the raw file and index before upload or rendering.
@@ -129,6 +130,12 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         preview_timing("geometry_cache", start_cache, true, .None)
         if egl != 0 {
             let start_upload = preview_timing_start(options.timings)
+            if egl_sun is .Some(sun) {
+                if BeautyCpu.egl_sun(egl, sun) == 0 {
+                    preview_timing("egl_upload", start_upload, false, .None)
+                    fail blend_video_error("unable to stage the saved Sun for EGL")
+                }
+            }
             blend_egl_stage(mut state, if reuse_fixed_rgb { 1 } else { frames }) catch {
                 err => {
                     preview_timing("egl_upload", start_upload, false, .None)

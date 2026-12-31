@@ -30,6 +30,7 @@ priv struct BlendVideoInput {
     ctx: BlendContext
     objects: Vec<BlendVideoObject>
     material_output: BlendOutputPolicy
+    egl_sun: Option<[f64; 6]> = .None
     omitted_fonts: u64 = 0
     allow_folded_quad: bool = false
     reject_folded_quad: bool = false
@@ -974,6 +975,16 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
         object_color = blend_integer(data, dna, shading, "color_type")? == 4
         diffuse = blend_integer(data, dna, shading, "color_type")? == 0
     }
+    let egl_sun: Option<[f64; 6]> = .None
+    if extended_geometry && options.egl_backend != 0 && ctx.blocks.version is .V52 {
+        admission.object = .None
+        egl_sun = blend_video_sun(data, ctx, links, mut admission) catch {
+            err => {
+                blend_video_failure_context(data, ctx, mut admission)
+                fail err
+            }
+        }
+    }
     let objects = blend_video_objects(data, ctx, links, options, extended_geometry, first_frame, frames, mut fonts, diffuse, mut admission) catch {
         err => {
             blend_video_failure_context(data, ctx, mut admission)
@@ -989,7 +1000,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
         }
     }
     let input = BlendVideoInput { first: first_frame, frames, object_color, diffuse, data: move data, ctx: move ctx,
-                                  objects: move objects, material_output, omitted_fonts: fonts,
+                                  objects: move objects, material_output, egl_sun, omitted_fonts: fonts,
                                   allow_folded_quad: extended_geometry, reject_folded_quad }
     let timeline = BlendVideoTimeline { cameras: move cameras, cuts: move cuts, first_frame, meters_per_unit, pixel_aspect: xasp/yasp }
     (move input, move timeline, fps.to_u64(), frames)

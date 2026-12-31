@@ -23,6 +23,7 @@ BloodForge 是面向视频制作的脚本式 3D 搭景和预演工具。几何�
 - 源码版 Blender 4.5 `stage video` 预览支持保存的切镜、焦距关键帧、物体变换和显隐，以及部分刚性骨骼父子关系、网格相对形态键和 POLY 生长动画。硬件预览用 `--lit-color --backend egl`，CPU 彩色预览用 `--color`。无相机时不会自行添加机位。请检查文字省略和回退到基础网格的提示；这不是 Cycles 或完整依赖图求值。
 - 直接检查 Blender 4.5 LTS 和 5.2 的 `.blend` 文件，也可用保存的相机渲染基础网格白模、无光照彩色静帧或路径追踪 Beauty 静帧；支持未压缩和 Zstandard 压缩。彩色和 Beauty 静帧支持使用保存的渲染 UV 图层对简单的内嵌 sRGB PNG/JPEG 基础颜色贴图采样。Stage 直接读取场景，无需转成 GLB 或另配外观文件。
 - 源码版新增 Blender 5.3 原始及 Zstandard 文件检查和 CPU 白模、无光照彩色预览。视频按保存机位切镜，支持单层普通空物体带动网格子物体，读取位置及可选的四元数关键帧（单位缩放、无增量变换、约束、驱动或 NLA）。网格局部顶点保持不变。支持预览范围内的两段倒角及开口无端盖圆截面三维 POLY 曲线。文字会跳过并提示。GPU 视频用 `--lit-color --backend egl` 替代 `--color`。局部网格只上传一次，随姿态更新模型矩阵和阴影，使用固定预览灯，不等于 Cycles 场馆光照。不支持任意对象动画。设置 `BLENDER53` 时再加 `BLOODFORGE_TEST_STRICT_EGL=1` 可测试硬件动画。较长的可信片段可用 `--extended-work`。用 `BLENDER53=/path/to/blender make test` 运行可选的制样回归。
+- 源码版 Linux Blender 5.2 光照彩色视频可读取一个[保存的太阳光](docs/native-migration.md#blender-52-saved-sun--blender-52-保存的太阳光)，使用其方向、颜色、强度和硬阴影。无可见太阳光时沿用内置预览光源，不等同于 Cycles 或 Eevee 光照。
 - 将 `.bfs.json` 工程导出为 GLB，并检查约定范围内的 GLB 文件。
 - 为 `.bfs.json` 工程渲染白模预览，为受支持的 `.blend` 渲染白模或无光照彩色预览，也可用内置 CPU 路径追踪器渲染 Blender 单帧。[秋林书房示例](examples/autumn/README.md)说明如何直接使用私有 `.blend` 场景。
 

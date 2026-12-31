@@ -1,0 +1,125 @@
+namespace bloodforge
+
+// Blender 5.2 writes a stock white, unit-strength Emission graph even for
+// a light created only through the properties panel. Accept that graph, not
+// arbitrary light shaders whose output can differ from the Lamp RGB/energy.
+priv fn blend_video_stock_sun_shader(data: [u8], ctx: BlendContext, lamp: BlendBlock, row: BlendRecord)
+    -> bool fails { StageError } {
+    let dna = ctx.dna
+    let .Some(tree_block) = blend_owned(ctx, lamp, blend_pointer(data, dna, row, "nodetree")?) else { return false }
+    let tree = blend_record(dna, tree_block, "bNodeTree")?
+    if blend_pointer(data, dna, tree, "adt")? != 0 { return false }
+    let nodes = blend_links(data, ctx, blend_list(data, dna, tree, "nodes")?, lamp.index, "bNode", "", false)?
+    if nodes.len() != 2 { return false }
+    let output = blend_graph_output(data, ctx, lamp, tree, "ShaderNodeOutputLight", .All)?
+    if output == 0 { return false }
+    let terminal = blend_owned_required(ctx, lamp, output, "light output")?
+    if !beauty_node(data, ctx, terminal, "ShaderNodeOutputLight")? ||
+       (blend_integer(data, dna, blend_record(dna, terminal, "bNode")?, "flag")? & BLEND_NODE_DO_OUTPUT) == 0 { return false }
+    let graph = blend_graph(data, ctx, lamp, tree)?
+    if graph.links.len() != 1 { return false }
+    let .Some(edge) = blend_graph_edge(data, ctx, graph, output, "Surface")? else { return false }
+    let src = blend_pointer(data, dna, edge, "fromnode")?
+    if src == output || (src != nodes[0].address && src != nodes[1].address) { return false }
+    let source = blend_owned_required(ctx, lamp, src, "light emission node")?
+    if !beauty_node(data, ctx, source, "ShaderNodeEmission")? || !beauty_output_socket(data, ctx, graph, edge, "Emission")? { return false }
+    let ports = beauty_ports(data, ctx, graph, source)?
+    beauty_scalar(data, ctx, graph, ports, "Strength", -1.0)? == 1.0 &&
+        beauty_color(data, ctx, graph, ports, "Color", [0.0; 3])? == [1.0; 3]
+}
+
+priv fn blend_video_sun_sample(data: [u8], ctx: BlendContext, object: BlendBlock, lamp: BlendBlock,
+                              mut admission: BlendVideoAdmission) -> [f64; 6] fails { StageError } {
+    let dna = ctx.dna
+    let ob = blend_record(dna, object, "Object")?
+    let row = blend_record(dna, lamp, "Lamp")?
+    let name = blend_bevel_label(blend_id_name(data, dna, ob, "OB")?)
+    if blend_pointer(data, dna, ob, "adt")? != 0 {
+        admission.action_owner = .Some(object)
+        fail blend_video_error("$name: Sun object animation or drivers are not supported")
+    }
+    if blend_pointer(data, dna, row, "adt")? != 0 {
+        admission.action_owner = .Some(lamp)
+        fail blend_video_error("$name: Sun light data animation or drivers are not supported")
+    }
+    if blend_pointer(data, dna, ob, "parent")? != 0 { fail blend_video_error("$name: Sun must be unparented") }
+    if blend_list(data, dna, ob, "constraints")?.first != 0 {
+        fail blend_video_error("$name: Sun constraints are not supported")
+    }
+    let visibility = blend_integer(data, dna, ob, "restrictflag")?
+    // DNA_object_types.h. Newly authored lights hide from camera rays and
+    // contribute to shadow catchers by default (unlike newly authored meshes).
+    let default_light_visibility = (1 << 3) | (1 << 10)
+    if (visibility & 2040) != default_light_visibility { fail blend_video_error("$name: Sun per-ray visibility is not supported") }
+    let linking = blend_pointer(data, dna, ob, "light_linking")?
+    if linking != 0 {
+        let ll = blend_record(dna, blend_owned_required(ctx, object, linking, "light linking")?, "LightLinking")?
+        if blend_pointer(data, dna, ll, "receiver_collection")? != 0 || blend_pointer(data, dna, ll, "blocker_collection")? != 0 {
+            fail blend_video_error("$name: Sun light and shadow linking are not supported")
+        }
+    }
+    if blend_float(data, dna, row, "sun_angle")? != 0.0 { fail blend_video_error("$name: Sun angular diameter must be zero") }
+    let mode = blend_integer(data, dna, row, "mode")?
+    // DNA_light_types.h: LA_SHADOW, LA_USE_TEMPERATURE, LA_SHADOW_JITTER,
+    // LA_UNNORMALIZED, LA_CUSTOM_ATTENUATION.
+    if (mode & 1) == 0 { fail blend_video_error("$name: Sun must cast shadows") }
+    if (mode & (1 << 24)) != 0 { fail blend_video_error("$name: Sun color temperature is not supported") }
+    if (mode & ((1 << 23) | (1 << 25) | (1 << 20))) != 0 {
+        fail blend_video_error("$name: Sun must use normalized power and no shadow jitter or custom attenuation")
+    }
+    for field in ["diff_fac", "spec_fac", "transmission_fac", "volume_fac"] {
+        if blend_float(data, dna, row, field)? != 1.0 {
+            fail blend_video_error("$name: Sun light contribution factors must be default")
+        }
+    }
+    if !blend_video_stock_sun_shader(data, ctx, lamp, row)? {
+        fail blend_video_error("$name: Sun requires the default light shader (unanimated white Emission at strength 1)")
+    }
+    let energy = blend_float(data, dna, row, "energy_new")?
+    let exposure = blend_float(data, dna, row, "exposure")?
+    let rgb = [blend_float(data, dna, row, "r")?, blend_float(data, dna, row, "g")?, blend_float(data, dna, row, "b")?]
+    if energy < 0.0 || exposure < -32.0 || exposure > 32.0 {
+        fail blend_video_error("$name: Sun energy/exposure is outside preview limits")
+    }
+    let power = energy * std.f64.exp2(exposure)
+    if power > 1e12 { fail blend_video_error("$name: Sun energy/exposure is outside preview limits") }
+    for c in rgb { if c < 0.0 || c > 1.0 { fail blend_video_error("$name: Sun linear RGB must be in [0, 1]") } }
+    let world = blend_local_matrix(data, dna, ob)?
+    // Blender emits along local -Z; EGL takes the opposite, toward the source.
+    let m = world.rows
+    let z = normalize([m[0][2], m[1][2], m[2][2], 0.0])?
+    [z[0], z[1], z[2], power*rgb[0], power*rgb[1], power*rgb[2]]
+}
+
+priv fn blend_video_sun(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, mut admission: BlendVideoAdmission)
+    -> Option<[f64; 6]> fails { StageError } {
+    let selected: Option<(BlendBlock, BlendBlock)> = .None
+    for link in links {
+        let object = blend_id(data, ctx, link.address, BLEND_OB, "object")?
+        let ob = blend_record(ctx.dna, object, "Object")?
+        if blend_integer(data, ctx.dna, ob, "type")? != 10 { continue }
+        let address = blend_pointer(data, ctx.dna, ob, "data")?
+        if address == 0 { continue }
+        let lamp = blend_id(data, ctx, address, BLEND_LA, "light data")?
+        let row = blend_record(ctx.dna, lamp, "Lamp")?
+        if blend_integer(data, ctx.dna, row, "type")? != 1 { continue }
+        if (blend_integer(data, ctx.dna, ob, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 {
+            // A saved hide_render value cannot establish a static omission if
+            // the object has animation or drivers during the sampled interval.
+            if blend_pointer(data, ctx.dna, ob, "adt")? != 0 {
+                blend_video_admission_object(mut admission, object)
+                admission.action_owner = .Some(object)
+                fail blend_video_error("render-hidden Sun object animation or drivers are not supported")
+            }
+            continue
+        }
+        if selected is .Some((previous, _)) {
+            if previous.index == object.index { continue }
+            fail blend_video_error("multiple render-visible Blender Suns; lit preview supports exactly one")
+        }
+        selected = .Some((object, lamp))
+    }
+    let .Some((object, lamp)) = selected else { return .None }
+    blend_video_admission_object(mut admission, object)
+    .Some(blend_video_sun_sample(data, ctx, object, lamp, mut admission)?)
+}
