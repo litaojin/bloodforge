@@ -1,14 +1,9 @@
 namespace bloodforge
 
 @derive(Copy)
-priv struct ProjectEglLight {
-    index: u64
-    radiance: [f64; 3]
-}
-
 priv struct ProjectEglLights {
-    sun: Option<ProjectEglLight>
-    point: Option<ProjectEglLight>
+    sun: Option<u64>
+    point: Option<u64>
     point_range: f64
 }
 
@@ -17,7 +12,7 @@ priv struct ProjectEgl {
     lights: ProjectEglLights
 }
 
-priv fn project_egl_find_lights(doc: std.json.DocNode, project: StageProject) -> ProjectEglLights
+priv fn project_egl_find_lights(doc: std.json.DocNode, project: StageProject, stage: StageWorld) -> ProjectEglLights
     needs { std.sys.Stdio } fails { StageError } {
     let lights = ProjectEglLights { sun: .None, point: .None, point_range: 0.0 }
     let .Some(rows) = doc.get("nodes") else { return lights }
@@ -27,16 +22,14 @@ priv fn project_egl_find_lights(doc: std.json.DocNode, project: StageProject) ->
         let .Some(light) = row.get("light") else { continue }
         let name = required_string(row, "name", "node")?
         let kind = required_string(light, "type", name)?
+        let .Some(index) = project.indices.lookup(name) else { fail StageError { reason: "light has no stage node" } }
         if !(kind == "directional" && lights.sun.is_none()) && !(kind == "point" && lights.point.is_none()) {
+            if stage.animated_lights.contains(index) { fail StageError { reason: "$name: unsupported animated light in EGL preview" } }
             skipped += 1
             continue
         }
-        let .Some(index) = project.indices.lookup(name) else { fail StageError { reason: "light has no stage node" } }
-        let intensity = number_or(light, "intensity", 1.0, name)?
-        let color: [f64; 4] = if light.get("color") is .Some(value) { vector(value, 3, name)? } else { [1.0; 4] }
-        let sample = ProjectEglLight { index, radiance: [color[0]*intensity, color[1]*intensity, color[2]*intensity] }
-        if kind == "directional" { lights.sun = .Some(sample) } else {
-            lights.point = .Some(sample)
+        if kind == "directional" { lights.sun = .Some(index) } else {
+            lights.point = .Some(index)
             lights.point_range = number_or(light, "range", 0.0, name)?
         }
     }
@@ -47,17 +40,17 @@ priv fn project_egl_find_lights(doc: std.json.DocNode, project: StageProject) ->
 }
 
 priv fn project_egl_lights(egl: u64, lights: ProjectEglLights, stage: StageWorld) needs { BeautyCpu } fails { StageError } {
-    if lights.sun is .Some(light) {
-        let rows = stage.matrices[light.index].rows
-        let rgb = light.radiance
+    if lights.sun is .Some(index) {
+        let rows = stage.matrices[index].rows
+        let .Some(rgb) = stage.radiance.lookup(index) else { fail StageError { reason: "missing directional radiance" } }
         // The local -Z axis points along emission; +Z points toward the light.
         if BeautyCpu.egl_sun(egl, [rows[0][2], rows[1][2], rows[2][2], rgb[0], rgb[1], rgb[2]]) == 0 {
             fail StageError { reason: "invalid project EGL directional light transform or radiance" }
         }
     }
-    if lights.point is .Some(light) {
-        let rows = stage.matrices[light.index].rows
-        let rgb = light.radiance
+    if lights.point is .Some(index) {
+        let rows = stage.matrices[index].rows
+        let .Some(rgb) = stage.radiance.lookup(index) else { fail StageError { reason: "missing point radiance" } }
         if BeautyCpu.egl_point(egl, [rows[0][3], rows[1][3], rows[2][3], rgb[0], rgb[1], rgb[2], lights.point_range]) == 0 {
             fail StageError { reason: "invalid project EGL point light position, radiance or range" }
         }
@@ -80,11 +73,16 @@ priv fn preview_egl_model(egl: u64, index: u64, matrix: StageMatrix) needs { Bea
     }
 }
 
-priv fn project_egl_texture(doc: std.json.DocNode, base: str, name: str, handle: u64) -> u32
-    needs { std.sys.Fs, BeautyCpu } fails { StageError, std.sys.IoError } {
+priv fn project_texture_bytes(doc: std.json.DocNode, base: str, name: str) -> std.bytes.Bytes
+    needs { std.sys.Fs } fails { StageError, std.sys.IoError } {
     let .Some(textures) = doc.get("textures") else { fail StageError { reason: "missing project textures" } }
     let file = safe_asset(base, required_string(textures, name, "texture $name")?)?
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 32 * 1024 * 1024)?
+    std.sys.Fs.read_regular_bounded_nofollow(file, 32 * 1024 * 1024)?
+}
+
+priv fn project_egl_texture(doc: std.json.DocNode, base: str, name: str, handle: u64) -> u32
+    needs { std.sys.Fs, BeautyCpu } fails { StageError, std.sys.IoError } {
+    let bytes = project_texture_bytes(doc, base, name)?
     let image = BeautyCpu.texture(handle, bytes.view_of())
     if image == 0 { fail StageError { reason: "$name: unable to decode project PNG/JPEG texture within preview limits" } }
     image
@@ -135,7 +133,7 @@ priv fn project_egl_upload(doc: std.json.DocNode, project: StageProject, time: f
     for i in 0..objects.len() { mesh_indices.insert(objects[i].name.clone(), i) }
     let bindings = glb_mesh_bindings(doc, project.meshes, mesh_indices)?
     let stage = project_preview_world(doc, project, time)?
-    let lights = project_egl_find_lights(doc, project)?
+    let lights = project_egl_find_lights(doc, project, stage)?
     project_egl_lights(egl, lights, stage)?
     let indices: Vec<u64> = []
     let images: Map<str, u32> = Map.new()

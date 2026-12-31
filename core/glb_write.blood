@@ -314,6 +314,7 @@ priv fn glb_lights(mut w: std.json.Writer, doc: std.json.DocNode) fails { StageE
 
 priv fn glb_track_sampler(mut w: std.json.Writer, mut buffer: GlbBuffer, row: std.json.DocNode,
     path: str, root: bool) fails { StageError } {
+    if path == "look_at" { fail StageError { reason: "GLB export does not support look_at tracks" } }
     let .Some(times) = row.get("times") else { fail StageError { reason: "track missing times" } }
     let .Some(values) = row.get("values") else { fail StageError { reason: "track missing values" } }
     let size: u64 = if path == "rotation" { 4 } else { 3 }
@@ -356,6 +357,9 @@ priv fn glb_track_sampler(mut w: std.json.Writer, mut buffer: GlbBuffer, row: st
     let interpolation = if row.get("interpolation").is_some() {
         required_string(row, "interpolation", "track")?
     } else { "LINEAR" }
+    if interpolation == "SMOOTHSTEP" || interpolation == "SPLINE" {
+        fail StageError { reason: "GLB export does not support $interpolation" }
+    }
     w.begin_object()
     w.field_u64("input", input)
     w.field_u64("output", output)
@@ -368,6 +372,9 @@ priv fn glb_animation(mut w: std.json.Writer, mut buffer: GlbBuffer, doc: std.js
     // Validate all original keys with the same rules as inspect. Static TRS is already emitted.
     let count = animate(doc, project.indices, mut project.nodes, project.timeline, 0.0)?
     if count == 0 { return }
+    for node in project.nodes {
+        if node.emission.animated { fail StageError { reason: "GLB export does not support light animation" } }
+    }
     let .Some(tracks) = doc.get("tracks") else { return }
     w.key("animations")
     w.begin_array()

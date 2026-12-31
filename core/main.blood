@@ -132,6 +132,37 @@ priv fn cylinder_mesh(name: str, radius: f64, height: f64, sides: u64) -> Mesh {
     Mesh { name: name.clone(), vertices: move vertices, faces: move faces }
 }
 
+// XY arc, CCW about Z. Radial cross -Z gives the path tangent, so each
+// section has the orientation join_rings expects. Snap the two ends to X=0.
+priv fn torus_mesh(name: str, radius: f64, tube: f64, segments: u64, sides: u64, half: bool) -> Mesh {
+    let vertices: Vec<[f64; 3]> = []
+    let faces: Vec<[u64; 3]> = []
+    let rings = if half { segments + 1 } else { segments }
+    for k in 0..rings {
+        let t = k.to_f64() / segments.to_f64()
+        let (s, c) = std.f64.sin_cos(if half { PI * (t - 0.5) } else { 2.0 * PI * t })
+        if half && (k == 0 || k == segments) { c = 0.0 }
+        for i in 0..sides {
+            let (v, u) = std.f64.sin_cos(2.0 * PI * i.to_f64() / sides.to_f64())
+            let r = radius + tube * u
+            vertices.push([r * c, r * s, -tube * v])
+        }
+        if k < segments { join_rings(mut faces, k * sides, ((k + 1) % rings) * sides, sides) }
+    }
+    if half {
+        let start = vertices.len()
+        let last = segments * sides
+        vertices.push([0.0, -radius, 0.0])
+        vertices.push([0.0, radius, 0.0])
+        for i in 0..sides {
+            let j = (i + 1) % sides
+            faces.push([start, j, i])
+            faces.push([start + 1, last + i, last + j])
+        }
+    }
+    Mesh { name: name.clone(), vertices: move vertices, faces: move faces }
+}
+
 priv fn sphere_mesh(name: str, radius: f64, sides: u64, rings: u64) -> Mesh {
     let vertices: Vec<[f64; 3]> = []
     for k in 1..rings {
@@ -240,6 +271,7 @@ priv fn signature(cmd: str) -> str {
     match cmd {
         "box" => "box NAME XSIZE YSIZE ZSIZE",
         "cylinder" => "cylinder NAME RADIUS HEIGHT SIDES",
+        "torus" | "half_torus" => "$cmd NAME RADIUS TUBE SEGMENTS SIDES",
         "sphere" => "sphere NAME RADIUS SIDES RINGS",
         "move" => "move NAME X Y Z",
         "rotate" => "rotate NAME X Y Z",
@@ -254,6 +286,13 @@ priv fn primitive(cmd: str, name: str, args: Vec<str>, line: u64) -> Mesh fails 
         return box_mesh(name, xyz(args, "box dimension", line, MIN_LENGTH, MAX_LENGTH)?)
     }
     let radius = number(args[2], "radius", line, MIN_LENGTH, MAX_LENGTH)?
+    if cmd == "torus" || cmd == "half_torus" {
+        let tube = number(args[3], "tube radius", line, MIN_LENGTH, MAX_LENGTH)?
+        if tube >= radius { fail ScriptError { line, reason: "tube radius must be smaller than path radius" } }
+        let segments = count(args[4], "segments", line, 3, MAX_SEGMENTS)?
+        let sides = count(args[5], "sides", line, 3, MAX_SEGMENTS)?
+        return torus_mesh(name, radius, tube, segments, sides, cmd == "half_torus")
+    }
     if cmd == "cylinder" {
         let height = number(args[3], "height", line, MIN_LENGTH, MAX_LENGTH)?
         let sides = count(args[4], "sides", line, 3, MAX_SEGMENTS)?
@@ -280,11 +319,13 @@ priv fn parse_meshes(source: str, vertex_limit: u64) -> Scene fails { ScriptErro
         let cmd = args[0]
         let usage = signature(cmd)
         if usage.is_empty() { fail ScriptError { line, reason: "unknown command: $cmd" } }
-        if args.len() != 5 { fail ScriptError { line, reason: "expected $usage" } }
+        let sweep = cmd == "torus" || cmd == "half_torus"
+        let arity: u64 = if sweep { 6 } else { 5 }
+        if args.len() != arity { fail ScriptError { line, reason: "expected $usage" } }
         let name = args[1]
         if !valid_name(name) { fail ScriptError { line, reason: "invalid name: expected [A-Za-z_][A-Za-z0-9_-]*" } }
         let index = indices.lookup(name)
-        if cmd == "box" || cmd == "sphere" || cmd == "cylinder" {
+        if cmd == "box" || cmd == "sphere" || cmd == "cylinder" || sweep {
             if index.is_some() { fail ScriptError { line, reason: "duplicate object: $name" } }
             let obj = primitive(cmd, name, args, line)?
             if obj.vertices.len() > remaining { fail ScriptError { line, reason: "geometry vertex limit exceeded" } }
@@ -315,6 +356,12 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
     }
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "review" {
         return stage_review(argv)
+    }
+    if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "attach" {
+        return stage_attach(argv)
+    }
+    if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "ik" {
+        return stage_ik(argv)
     }
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "preflight" {
         return stage_blend_video_preflight(argv)

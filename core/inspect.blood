@@ -6,6 +6,7 @@ priv struct StageNode {
     name: str
     camera: bool = false
     light: bool = false
+    emission: StageLight = StageLight {}
     parent: Option<str> = .None
     transform: StageTransform = StageTransform {}
 }
@@ -65,9 +66,54 @@ priv fn safe_asset(base: str, relative: str) -> str needs { std.sys.Fs }
     resolved
 }
 
+priv fn geometry_asset(base: str, relative: str, bytes: u64) -> str needs { std.sys.Fs } fails { StageError } {
+    let path = safe_asset(base, relative) catch {
+        std.sys.IoError { .. } => fail StageError { reason: "geometry: cannot resolve $relative" }
+        StageError { reason } => fail StageError { reason }
+    }
+    if !path.ends_with(".bf") { fail StageError { reason: "geometry must reference a .bf script: $relative" } }
+    let data = std.sys.Fs.read_regular_bounded(path, bytes) catch {
+        std.sys.IoError { .. } => fail StageError { reason: "geometry: cannot read $relative within remaining $bytes bytes" }
+    }
+    data.to_str() catch {
+        std.Malformed { .. } => fail StageError { reason: "geometry: invalid UTF-8 in $relative" }
+    }
+}
+
+priv fn geometry_list(geometry: std.json.DocNode, base: str, mut digest: [u8; 32]) -> Scene needs { std.sys.Fs }
+    fails { StageError } {
+    if geometry.len() == 0 || geometry.len() > 64 { fail StageError { reason: "geometry: expected 1 to 64 assets" } }
+    let objects: Vec<Mesh> = []
+    let names: Set<str> = Set.new()
+    let bytes: u64 = 1048576
+    let vertices: u64 = 1000000
+    // The project hash already covers paths. Bind ordered fixed-width file
+    // digests from the exact parser inputs; keep legacy checkpoints intact.
+    let assets = std.hash.Blake3.new()
+    assets.update("bloodforge-stage-geometry-list-v1")
+    let entries = geometry.elems()
+    while entries.next(geometry) is .Some(entry) {
+        let .Some(path) = entry.as_str() else { fail StageError { reason: "geometry: expected asset path" } }
+        let source = geometry_asset(base, path, bytes)?
+        bytes -= source.len()
+        assets.update(std.hash.blake3(source))
+        let part = parse_meshes(source, vertices) catch {
+            ScriptError { line, reason } => fail StageError { reason: "$path: line $line: $reason" }
+        }
+        for mesh in part.objects {
+            if !names.insert(mesh.name.clone()) { fail StageError { reason: "$path: duplicate object: ${mesh.name}" } }
+            vertices -= mesh.vertices.len()
+        }
+        objects.append_move(move part.objects)
+    }
+    digest = assets.finish()
+    Scene { objects: move objects }
+}
+
 priv fn project_meshes(doc: std.json.DocNode, base: str, bounded: bool, mut digest: [u8; 32]) -> Scene needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed } {
-    if doc.get("geometry").is_none() { return Scene { objects: [] } }
+    let .Some(geometry) = doc.get("geometry") else { return Scene { objects: [] } }
+    if geometry.is_array() { return geometry_list(geometry, base, mut digest)? }
     let path = safe_asset(base, required_string(doc, "geometry", "project")?)?
     if !path.ends_with(".bf") { fail StageError { reason: "geometry must reference a .bf script" } }
     let source = if bounded { std.sys.Fs.read_regular_bounded(path, 1048576)?.to_str()? } else { std.sys.Fs.read_text(path)? }
@@ -92,14 +138,14 @@ priv fn project_nodes(doc: std.json.DocNode, meshes: Scene, mut materials: Map<s
                 fail StageError { reason: "node names must be nonempty and unique: $name" }
             }
             if row.get("camera") is .Some(camera) { check_camera(camera, name)? }
-            if row.get("light") is .Some(light) { check_light(light, name)? }
+            let emission = if row.get("light") is .Some(light) { check_light(light, name)? } else { StageLight {} }
             check_mesh_binding(row, name, meshes, geometry, mut materials)?
             let parent: Option<str> = if row.get("parent").is_some() {
                 .Some(required_string(row, "parent", name)?)
             } else { .None }
             result.push(StageNode {
                 name: name.clone(),
-                camera: row.get("camera").is_some(), light: row.get("light").is_some(),
+                camera: row.get("camera").is_some(), light: row.get("light").is_some(), emission,
                 parent: move parent, transform: node_transform(row, name)?,
             })
         }
@@ -118,6 +164,7 @@ priv fn animate(doc: std.json.DocNode, indices: Map<str, u64>, mut nodes: Vec<St
     let .Some(rows) = doc.get("tracks") else { return 0 }
     let track: u64 = 0
     let seen: Set<u64> = Set.new()
+    let aims: Vec<CameraAim> = []
     let elems = rows.elems()
     while elems.next(rows) is .Some(row) {
         let name = required_string(row, "node", "track")?
@@ -127,20 +174,38 @@ priv fn animate(doc: std.json.DocNode, indices: Map<str, u64>, mut nodes: Vec<St
         let channel: u64 = match path {
             "translation" => 0,
             "rotation" => 1,
+            "look_at" if nodes[index].camera => 1,
             "scale" => 2,
+            "light.intensity" => 3,
+            "light.color" => 4,
             _ => fail StageError { reason: "invalid track path: $path" },
         }
-        if !seen.insert(3*index+channel) { fail StageError { reason: "duplicate track: $label" } }
-        let value = sample_track(row, path, label, timeline.keys[track], time)?
+        if !seen.insert(5*index+channel) { fail StageError { reason: "duplicate track: $label" } }
+        if channel >= 3 && !nodes[index].light { fail StageError { reason: "$label: expected a light node" } }
+        let value = sample_track(row, path, label, timeline.keys[track], time, nodes[index].camera)?
         track += 1
         if channel == 0 { nodes[index].transform.translation = value }
-        if channel == 1 { nodes[index].transform.rotation = value }
+        if path == "look_at" { aims.push(CameraAim { index, value }) }
+        if path == "rotation" { nodes[index].transform.rotation = value }
         if channel == 2 { nodes[index].transform.scale = value }
+        if channel >= 3 { nodes[index].emission.animated = true }
+        if channel == 3 { nodes[index].emission.intensity = value[0] }
+        if channel == 4 { nodes[index].emission.color = value }
+    }
+    // Orientation shares the rotation slot, but depends on the final local eye.
+    for aim in aims {
+        let rotation = look_rotation(nodes[aim.index].transform.translation, aim.value)?
+        nodes[aim.index].transform.rotation = rotation
     }
     rows.len()
 }
 
+@derive(Copy)
+priv struct CameraAim { index: u64, value: [f64; 4] }
+
 priv struct StageWorld {
+    animated_lights: Set<u64>
+    radiance: Map<u64, [f64; 3]>
     matrices: Vec<StageMatrix>
     order: Vec<u64>
 }
@@ -185,7 +250,17 @@ priv fn world_matrices(nodes: Vec<StageNode>, indices: Map<str, u64>) -> StageWo
         }
         chain.clear()
     }
-    StageWorld { matrices: move matrices, order: move order }
+    let radiance: Map<u64, [f64; 3]> = Map.new()
+    let animated_lights: Set<u64> = Set.new()
+    for i in 0..nodes.len() {
+        if !nodes[i].light { continue }
+        let light = nodes[i].emission
+        if light.animated { let _ = animated_lights.insert(i) }
+        let c = light.color
+        let k = light.intensity
+        radiance.insert(i, [c[0]*k, c[1]*k, c[2]*k])
+    }
+    StageWorld { matrices: move matrices, order: move order, radiance: move radiance, animated_lights: move animated_lights }
 }
 
 priv struct StageShot {
@@ -258,6 +333,11 @@ priv fn load_stage_project(doc: std.json.DocNode, path: str) -> StageProject nee
 priv fn load_stage_inputs(doc: std.json.DocNode, path: str, bounded: bool) -> StageProject needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed } {
     timeline_fields(doc, ["version", "fps", "duration", "geometry", "nodes", "materials", "textures", "tracks", "shots", "events"], "project")?
+    load_stage_body(doc, path, bounded)?
+}
+
+priv fn load_stage_body(doc: std.json.DocNode, path: str, bounded: bool) -> StageProject needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed } {
     let .Some(version) = doc.get("version") else { fail StageError { reason: "expected project version 1" } }
     if (version.as_f64() ?? 0.0) != 1.0 { fail StageError { reason: "expected project version 1" } }
     let fps: u64 = 24
@@ -365,6 +445,17 @@ priv fn inspect_project(path: str, seconds: f64, frame: Option<u64>) -> str need
     for texture in textures { w.str(texture) }
     w.end_array()
     w.field_u64("tracks", tracks)
+    if world.animated_lights.len() != 0 {
+        w.key("light_radiance")
+        w.begin_object()
+        for i in world.radiance.keys_view() {
+            if world.radiance.lookup(i) is .Some(rgb) {
+                w.key(nodes[i].name)
+                write_xyz(mut w, rgb)
+            }
+        }
+        w.end_object()
+    }
     if frame is .Some(index) { write_frame_pose(mut w, index, project.shots, nodes, world, project.timeline.events)? }
     w.key("positions")
     w.begin_object()

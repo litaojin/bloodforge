@@ -1,10 +1,14 @@
 namespace bloodforge
 
 extern service BeautyCpu {
+    fn cuda_open(uuid: [u8], mut revision: [u8], lamps: u32) -> u32 = "bf_cuda_open";
+    fn cuda_close() = "bf_cuda_close";
+    fn cuda_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rows: [u8]) -> u32 = "bf_cuda_render";
     fn create() -> u64 = "bf_beauty_new";
     fn create_video() -> u64 = "bf_beauty_new_video";
     fn create_finals(motion_limit: u32) -> u64 = "bf_beauty_new_finals";
     fn destroy(handle: u64) = "bf_beauty_free";
+    fn project_reset(handle: u64) = "bf_beauty_project_reset";
     fn texture(handle: u64, data: [u8]) -> u32 = "bf_beauty_texture";
     fn material(handle: u64, values: [f64], image: u32) -> u32 = "bf_beauty_material";
     fn base_rgb(handle: u64, material: u32, u: f64, v: f64) -> u32 = "bf_preview_base_rgb";
@@ -18,6 +22,7 @@ extern service BeautyCpu {
     fn render_linear(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, threads: u32, mut rows: [u8]) -> u32 = "bf_beauty_render_linear";
     fn egl_open(backend: u32, w: u32, h: u32) -> u64 = "bf_egl_open";
     fn egl_close(egl: u64) = "bf_egl_close";
+    fn egl_identity(egl: u64, mut output: [u8]) -> u32 = "bf_egl_identity";
     fn egl_tint(egl: u64, index: u32, rgb: u32) -> u32 = "bf_egl_tint";
     fn egl_morph(egl: u64, index: u32, xyz: [f64]) -> u32 = "bf_egl_morph";
     fn egl_model(egl: u64, index: u32, rows: [f64]) -> u32 = "bf_egl_model";
@@ -41,6 +46,7 @@ priv struct BeautyTuning {
 }
 
 priv struct BeautyOptions {
+    device: str = ""
     preview: PreviewOptions
     tuning: BeautyTuning
     resume: bool = false
@@ -86,7 +92,19 @@ priv struct BlendBeauty {
     unsupported_world: bool = false
 }
 
+priv fn cuda_uuid(value: str) -> bool {
+    if value.len() != 40 || !value.starts_with("GPU-") { return false }
+    for i in 4..40 {
+        let b = value.byte(i)
+        if i == 12 || i == 17 || i == 22 || i == 27 {
+            if b != 45 { return false }
+        } else if !(b >= 48 && b <= 57) && !(b >= 97 && b <= 102) { return false }
+    }
+    true
+}
+
 priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> BeautyOptions fails { StageError } {
+    let cuda = false
     let result = BeautyOptions { preview: PreviewOptions {}, tuning: BeautyTuning {} }
     let seen: Set<str> = Set.new()
     let i: u64 = 3
@@ -118,6 +136,7 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
         }
         if (project || flag != "--camera") && flag != "--width" && flag != "--height" && flag != "--time" &&
            flag != "--spp" && flag != "--depth" && flag != "--threads" && flag != "--output" &&
+           !(project && finals && (flag == "--backend" || flag == "--device")) &&
            !(flag == "--exposure" && !finals) && !(flag == "--end" && finals) {
             if project { fail StageError { reason: "unsupported project finals option: $flag" } }
             fail StageError { reason: "unsupported native .blend beauty option: $flag" }
@@ -130,6 +149,11 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
             text
         }
         if value.is_empty() { fail StageError { reason: "missing value for $flag" } }
+        if flag == "--backend" {
+            if value != "cuda" && value != "cpu" { fail StageError { reason: "--backend expects cpu or cuda" } }
+            cuda = value == "cuda"
+        }
+        if flag == "--device" { result.device = value.clone() }
         if flag == "--camera" { result.preview.camera = value.clone() }
         if flag == "--width" { result.preview.width = if project { preview_dimension(value)? } else { blend_preview_dimension(value)? } }
         if flag == "--height" { result.preview.height = if project { preview_dimension(value)? } else { blend_preview_dimension(value)? } }
@@ -158,6 +182,10 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
         if flag == "--output" { result.preview.output = value.clone() }
     }
     if project {
+        if cuda && (!cuda_uuid(result.device) || seen.contains("--threads")) {
+            fail StageError { reason: "CUDA requires --device GPU-<full lowercase UUID> and no --threads" }
+        }
+        if !cuda && seen.contains("--device") { fail StageError { reason: "--device requires --backend cuda" } }
         if !result.preview.shots { fail StageError { reason: "project finals requires --shots" } }
         project_dimensions(mut result.preview, false)?
     }

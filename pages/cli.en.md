@@ -1,14 +1,16 @@
 # BloodForge command-line manual
 
-**English** · [简体中文](index.md) · [Project home](../README.md) · [v0.8.0 release page](https://github.com/litaojin/bloodforge/releases/tag/v0.8.0)
+**English** · [简体中文](index.md) · [Project home](../README.md) · [v0.10.0 release page](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0)
 
-This manual covers the **v0.8.0 prerelease** executable. Here `bloodforge` means the unpacked executable, not the identically named checkout script. Native commands need no Python, Blender, or Blood compiler. Only MP4 encoding needs FFmpeg with `libx264` on `PATH`; Linux lit Color also needs the selected EGL/OpenGL driver.
+This manual covers the **v0.10.0 prerelease** executable. Here `bloodforge` means the unpacked executable, not the identically named checkout script. Native commands need no Python, Blender, or Blood compiler. Only MP4 encoding needs FFmpeg with `libx264` on `PATH`; Linux lit Color also needs the selected EGL/OpenGL driver.
 
 ## Install the release
 
-Choose Linux x86-64 (`x86_64`), Linux ARM64 (`aarch64`), or macOS on Apple Silicon (`arm64`). There is no Windows or Intel Mac build. The [native CPU baseline](../docs/candidate-package-validation.md) is Ubuntu Base 24.04.4 on both Linux architectures and macOS 26.7.1 on Apple Silicon. This does not establish a minimum supported OS or Gatekeeper compatibility. The Mac executable is ad hoc signed, not notarized; leave system protections enabled if execution is refused.
+The [v0.10.0](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0) prerelease targets **Linux x86_64**. `bloodforge-v0.10.0-linux-x86_64.tar.gz` contains only `bloodforge`. No ARM build is promised; for older packages see [v0.9.0](https://github.com/litaojin/bloodforge/releases/tag/v0.9.0). FFmpeg is not bundled.
 
-Run the following in `sh`. No GitHub sign-in or `sudo` is needed. Verify exactly one matching entry in `SHA256SUMS` before extraction. An existing version directory stops the install rather than replacing it.
+CPU finals need no GPU. For experimental **single-GPU project finals** only, verify `bloodforge-v0.10.0-linux-x86_64-cuda-sm89.tar.gz` separately against its exact `SHA256SUMS` entry. Install its sole file, `bloodforge-cuda-v1.so`, beside the real CLI without replacing an existing file. Requires NVIDIA SM 8.9, a compatible driver, NVML and the CUDA 13 shared runtime. For `stage finals PROJECT.bfs.json --shots`, set `CUDA_VISIBLE_DEVICES` to the full UUID of one authorized idle GPU and pass that same UUID with `--backend cuda --device "$CUDA_VISIBLE_DEVICES"` after exporting it. Omit `--threads`. Even `--probe` uses the device. No automatic fallback, `.blend` CUDA rendering or cross-backend resume.
+
+Once the assets are available, download the CLI archive and `SHA256SUMS` from the release page to a fresh directory. Run this in `sh` there. No login or `sudo` is needed; an existing install directory stops the install.
 
 ```sh
 (
@@ -16,18 +18,14 @@ Run the following in `sh`. No GitHub sign-in or `sudo` is needed. Verify exactly
   platform=$(uname -sm)
   case "$platform" in
     'Linux x86_64') target=linux-x86_64 ;;
-    'Linux aarch64') target=linux-arm64 ;;
-    'Darwin arm64') target=macos-arm64 ;;
-    *) printf 'No v0.8.0 archive for %s\n' "$platform" >&2; exit 1 ;;
+    *) printf 'No v0.10.0 archive for %s\n' "$platform" >&2; exit 1 ;;
   esac
-  archive="bloodforge-v0.8.0-$target.tar.gz"
-  base=https://github.com/litaojin/bloodforge/releases/download/v0.8.0
-  dest="$HOME/.local/opt/bloodforge/v0.8.0"
+  archive="bloodforge-v0.10.0-$target.tar.gz"
+  dest="$HOME/.local/opt/bloodforge/v0.10.0"
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodforge.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT
+  cp "$archive" SHA256SUMS "$tmp/"
   cd "$tmp"
-  curl -fsSL "$base/$archive" -o "$archive"
-  curl -fsSL "$base/SHA256SUMS" -o SHA256SUMS
   awk -v file="$archive" '$2 == file { print; n++ } END { if (n != 1) exit 1 }' \
     SHA256SUMS > selected.sha256
   if command -v sha256sum >/dev/null 2>&1; then
@@ -44,11 +42,11 @@ Run the following in `sh`. No GitHub sign-in or `sudo` is needed. Verify exactly
 )
 ```
 
-After a successful install, run `export PATH="$HOME/.local/opt/bloodforge/v0.8.0:$PATH"` in the current shell or call `bloodforge` by its absolute path in that directory. This release has no standalone `--version` command: identify the version by the verified archive's release tag, then check execution with the inspection below.
+After a successful install, run `export PATH="$HOME/.local/opt/bloodforge/v0.10.0:$PATH"` in the current shell or call `bloodforge` by its absolute path in that directory. This release has no standalone `--version` command: identify the version by the verified archive's release tag, then check execution with the inspection below.
 
 ## Blender inspection and stills
 
-Create and enter a new output directory outside the checkout. Set `fixtures` to the absolute path to the v0.8.0 [public fixtures](https://github.com/litaojin/bloodforge/tree/v0.8.0/core/tests/fixtures), available in the release source archive without building it. Use unused output paths. The first command should write scene JSON.
+Create and enter a new output directory outside the checkout. Set `fixtures` to the absolute path to the v0.10.0 [public fixtures](https://github.com/litaojin/bloodforge/tree/v0.10.0/core/tests/fixtures), available in the release source archive without building it. Use unused output paths. The first command should write scene JSON.
 
 ```sh
 bloodforge stage inspect "$fixtures/color.blend" > scene.json
@@ -90,6 +88,8 @@ bloodforge stage video "$shot" --color --time .5 --end 2.25 --width 160 --height
 
 Run each CPU `.blend` export separately. It shares saved frames, camera and cuts with a matching preview, but writes one data file and needs no FFmpeg. Linear depth is camera-forward distance along −Z in metres; normals are camera-space geometric normals; IDs are saved-object integers. The 5.2 mesh location-key subset is supported within the [first-opaque-surface policy and format limits](../stage/README.md#data-pass-surface-policy); the passes do not evaluate glass refraction.
 
+For Blender 4.5, data passes and CPU finals accept a narrower subset than preview: saved camera timelines and local unparented base meshes, including bounded direct location and constant boolean render visibility keys.
+
 ```sh
 bloodforge stage video "$shot" --linear-depth --time .5 --end 2.25 --width 160 --height 96 -o shot.bdepth
 bloodforge stage video "$shot" --camera-normals --time .5 --end 2.25 --width 160 --height 96 -o shot.bnormals
@@ -111,9 +111,10 @@ If interrupted, wait for the writer to stop and resume with the same executable,
 bloodforge stage finals "$shot" --time .5 --end 2.25 --width 160 --height 96 --spp 4 --depth 2 --resume -o finals
 ```
 
-**Source build only, not v0.8.0:** [Project finals](../stage/README.md#project-finals-source-build) follow the native shot list, event keys and parent animation on CPU. Use rigid cameras, opaque solid colors and fixed studio lighting; textures and light nodes are rejected. Both trims are frame-aligned seconds, end exclusive. Replace `--probe` with `-o night-job` to render, or `--resume -o night-job` after interruption. Keep both the project and `.bf` bytes unchanged.
+From the v0.10.0 source root, use the installed executable. [Project finals](../stage/README.md#project-finals-source-build) follow the native shot list, event keys and parent animation on CPU. Use rigid cameras, opaque materials and optionally one unbounded point and one directional light. PNG/JPEG base-color maps require `uv_axes`; preserve texture bytes for resume. Both trims are frame-aligned seconds, end exclusive. Replace `--probe` with `-o night-job` to render, or `--resume -o night-job` after interruption. Keep both the project and `.bf` bytes unchanged.
 
 ```sh
+bloodforge stage inspect examples/night-shift/night.bfs.json --frame 108
 bloodforge stage finals examples/night-shift/night.bfs.json --shots --width 320 --height 180 --spp 4 --depth 2 --threads 4 --probe
 ```
 
@@ -147,20 +148,30 @@ bloodforge stage inspect out/room.glb --time 1.5
 
 These project clay examples select `--clay` and `--camera`. Stage supports GLB inspection and `.bfs.json` → GLB export, not GLB rendering or re-export. Run `.bf` scripts directly for mesh JSON; there are no top-level `build` or `inspect` subcommands or OBJ/STL output. See the [Stage guide](../stage/README.md) for format limits.
 
-**Source build only (not v0.8.0):** For project video use `--shots` instead of `--camera NAME` to follow the [shot list](../stage/README.md). Use frame-aligned seconds for `--time` and exclusive `--end`; trims preserve scene motion.
+For project video use `--shots` instead of `--camera NAME` to follow the [shot list](../stage/README.md). Use frame-aligned seconds for `--time` and exclusive `--end`; trims preserve scene motion.
 
-**Source build only:** `bloodforge stage video PROJECT.bfs.json --shots --linear-depth --width 320 --height 180 -o edit.bdepth` exports axial metres. Run again with `--camera-normals` and `.bnormals` for signed winding normals, or `--object-ids` and `.bids` for mesh IDs stable across cuts and trims. Use the same frame-aligned seconds and dimensions for each. `frames` gives clip `index`, scene `source_frame`, `shot` and `camera`. [CPU only, rigid cameras, 512 MiB per file](../stage/README.md#project-numeric-passes-source-build); no preview flags or encoder.
+`bloodforge stage video PROJECT.bfs.json --shots --linear-depth --width 320 --height 180 -o edit.bdepth` exports axial metres. Run again with `--camera-normals` and `.bnormals` for signed winding normals, or `--object-ids` and `.bids` for mesh IDs stable across cuts and trims. Use the same frame-aligned seconds and dimensions for each. `frames` gives clip `index`, scene `source_frame`, `shot` and `camera`. [CPU only, rigid cameras, 512 MiB per file](../stage/README.md#project-numeric-passes-source-build); no preview flags or encoder.
 
-In the source build, run `bloodforge stage inspect PROJECT.bfs.json --frame 108` instead of `--time` to see the shot ID, camera name (both null without cuts), event frames and 3×4 world matrices alongside positions. [Event keys](../stage/README.md#event-keys-source-build) use `frames` instead of `times` on a track. Each key is an integer or a single reference such as `{"event":"cup_lands","offset":-1}`. Use unique event IDs and strictly increasing resolved keys in `[0, duration × fps)`; duration must span whole frames. Cuts still use literal integers. GLB export refuses frame tracks.
+Run `bloodforge stage inspect PROJECT.bfs.json --frame 108` instead of `--time` to see the shot ID, camera name (both null without cuts), event frames and 3×4 world matrices alongside positions. [Event keys](../stage/README.md#event-keys-source-build) use `frames` instead of `times` on a track. Each key is an integer or a single reference such as `{"event":"cup_lands","offset":-1}`. Use unique event IDs and strictly increasing resolved keys in `[0, duration × fps)`; duration must span whole frames. Cuts still use literal integers. GLB export refuses frame tracks.
 
-### Director review (source build)
+### Motion, lighting and preview reuse
+
+[Shared geometry](../stage/README.md#shared-geometry-source-build) accepts a list of project-relative `.bf` files with unique object names. Preserve all of them for resume. On camera `translation` and `look_at`, `SMOOTHSTEP` stops at each key; `SPLINE` carries velocity through interior keys and may overshoot. `light.color` uses linear RGB, `light.intensity` a nonnegative scalar. Inspect `light_radiance` at keyed frames.
+
+See the [Stage guide](../stage/README.md) for argument order. In a **copy**, append the four tracks from `stage ik` for two untracked root segments. For `stage attach`, replace the target’s translation and rotation tracks with the two printed tracks. Both sample absolute integer frames `[start,end)`; rebake after changing controls. Neither is a live constraint or a collision test.
+
+For untextured project `stage video --shots --lit-color --backend egl`, add `--shot-cache DIR` with a dedicated, trusted directory and a fresh MP4 path each time. Check `bloodforge shot:` diagnostics after success. Cache hits still require hardware setup and FFmpeg encoding. Budget disk space for RGB frames; there is no eviction.
+
+For a finals-only copy, `finals_look` controls indirect environment color and strength, exposure in stops before EXR output and an optional disk emitter in place of the point. Other project commands reject this field. Start a new job after changing it.
+
+### Director review
 
 For a full shot-list project, use these [example files and limits](../stage/README.md#director-review-source-build). Keep clean footage unchanged; regenerate sidecars without rendering. `notes.json` v1 maps every shot ID to a `framing` label, covers the edit with contiguous `[start,end)` action/check cues (integer or event plus offset), and names a single contact event, object and surface.
 
 ```sh
-bloodforge stage review edit.bfs.json --notes notes.json --format json > review.json
-bloodforge stage review edit.bfs.json --notes notes.json --format srt > review.srt
-bloodforge stage review edit.bfs.json --notes notes.json --format ass --debug > debug.ass
+bloodforge stage review examples/night-shift/night.bfs.json --notes examples/night-shift/notes.json --format json > review.json
+bloodforge stage review examples/night-shift/night.bfs.json --notes examples/night-shift/notes.json --format srt > review.srt
+bloodforge stage review examples/night-shift/night.bfs.json --notes examples/night-shift/notes.json --format ass --debug > debug.ass
 ```
 
 Choose `json`, editable `srt` or styled `ass`; append `--debug` for world coordinates, displacement and signed gap. A level, axis-aligned box must support the whole upright box/cylinder. Compare measured `actual_frame` with `expected_frame`; `delta_frames` is positive for late contact, null for a miss. Check `passed`, not exit status. Play ASS over the same untrimmed video with a CJK font. White shows intent, green a verified landing, red a mismatch.

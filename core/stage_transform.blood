@@ -41,6 +41,10 @@ priv fn look_rotation(position: [f64; 4], target: [f64; 4]) -> [f64; 4] fails { 
     let x = normalize(cross(up, z))?
     let y = cross(z, x)
     let m: [[f64; 3]; 3] = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]]
+    basis_rotation(m)?
+}
+
+priv fn basis_rotation(m: [[f64; 3]; 3]) -> [f64; 4] fails { StageError } {
     let trace = m[0][0] + m[1][1] + m[2][2]
     if trace > 0.0 {
         let s = std.f64.sqrt(trace + 1.0) * 2.0
@@ -127,37 +131,81 @@ priv fn node_transform(row: std.json.DocNode, name: str) -> StageTransform fails
     transform
 }
 
-// Validate every key, but retain only the two keys bracketing the requested time.
-priv fn sample_track(row: std.json.DocNode, path: str, label: str, times: Vec<f64>, time: f64) -> [f64; 4]
+// Exact-key samples use this value directly (no interpolation).
+priv fn sample_key(raw: std.json.DocNode, path: str, label: str) -> [f64; 4] fails { StageError } {
+    let size: u64 = if path == "rotation" { 4 } else { 3 }
+    let value = vector(raw, size, label)?
+    if path == "rotation" { return normalize(value)? }
+    if path == "scale" { positive_scale(value, label)? }
+    value
+}
+
+// Retain only the bracket and its immediate neighbours.
+priv fn sample_track(row: std.json.DocNode, path: str, label: str, times: Vec<f64>, time: f64, camera: bool) -> [f64; 4]
     fails { StageError } {
     let interpolation = if row.get("interpolation").is_some() { required_string(row, "interpolation", label)? } else { "LINEAR" }
-    if interpolation != "LINEAR" && interpolation != "STEP" {
-        fail StageError { reason: "$label: interpolation must be LINEAR or STEP" }
+    if interpolation == "SMOOTHSTEP" || interpolation == "SPLINE" {
+        if !camera || (path != "translation" && path != "look_at") {
+            fail StageError { reason: "$label: $interpolation requires a camera translation or look_at track" }
+        }
+    } else if interpolation != "LINEAR" && interpolation != "STEP" {
+        fail StageError { reason: "$label: interpolation must be LINEAR or STEP (camera translation and look_at also accept SMOOTHSTEP or SPLINE)" }
     }
     let .Some(values) = row.get("values") else { fail StageError { reason: "$label: missing values" } }
-    let size: u64 = if path == "rotation" { 4 } else { 3 }
     let vi = values.elems()
     let previous: f64 = -1.0
     let left_at: f64 = -1.0
     let right_at: f64 = -1.0
     let left: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
     let right = left
+    let before = left
+    let after = left
+    let before_at: f64 = -1.0
+    let after_at: f64 = -1.0
     for at in times {
         let .Some(raw_value) = vi.next(values) else { fail StageError { reason: "$label: missing key value" } }
-        let value = vector(raw_value, size, label)?
-        if path == "rotation" { value = normalize(value)? }
-        if path == "scale" { positive_scale(value, label)? }
+        let value = if path == "light.intensity" {
+            let k = finite_number(raw_value, label)?
+            if k < 0.0 { fail StageError { reason: "$label: invalid light intensity" } }
+            [k, 0.0, 0.0, 0.0]
+        } else { sample_key(raw_value, path, label)? }
+        if path == "light.color" {
+            for c in value {
+                if c < 0.0 || c > 1.0 { fail StageError { reason: "$label: light color must be in [0, 1]" } }
+            }
+        }
         if at <= time || previous < 0.0 {
+            before = left
+            before_at = left_at
             left = value
             left_at = at
         } else if right_at < 0.0 {
             right = value
             right_at = at
+        } else if after_at < 0.0 {
+            after = value
+            after_at = at
         }
         previous = at
     }
     if time <= left_at || right_at < 0.0 || interpolation == "STEP" { return left }
     let weight = (time-left_at)/(right_at-left_at)
+    if interpolation == "SPLINE" {
+        // Shared Hermite velocities in scene seconds; zero at the outer keys.
+        let h = right_at-left_at
+        let u = weight
+        let v = 1.0-u
+        let a = if before_at < 0.0 { 0.0 } else { u*v*v*(h/(right_at-before_at)) }
+        let b = if after_at < 0.0 { 0.0 } else { u*u*v*(h/(after_at-left_at)) }
+        let p = mix(left, right, v*v*(1.0+2.0*u), u*u*(1.0+2.0*v))
+        for i in 0..3 {
+            p[i] += (a*right[i]-a*before[i]) + (b*left[i]-b*after[i])
+            if !std.f64.is_finite(p[i]) { fail StageError { reason: "$label: non-finite spline sample" } }
+        }
+        return p
+    }
+    // Cubic Hermite with zero velocity on both sides of each stop.
+    if interpolation == "SMOOTHSTEP" { weight = std.f64.smoothstep(0.0, 1.0, weight) }
     if path == "rotation" { return slerp(left, right, weight)? }
     mix(left, right, 1.0-weight, weight)
 }

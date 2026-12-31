@@ -22,15 +22,24 @@ priv fn check_camera(row: std.json.DocNode, name: str) fails { StageError } {
     }
 }
 
-priv fn check_light(row: std.json.DocNode, name: str) fails { StageError } {
+@derive(Copy)
+priv struct StageLight {
+    intensity: f64 = 1.0
+    color: [f64; 4] = [1.0; 4]
+    animated: bool = false
+}
+
+priv fn check_light(row: std.json.DocNode, name: str) -> StageLight fails { StageError } {
     check_fields(row, ["type", "color", "intensity", "range", "inner", "outer"], "light $name")?
     let kind = required_string(row, "type", name)?
     if kind != "point" && kind != "spot" && kind != "directional" {
         fail StageError { reason: "$name: invalid light type" }
     }
-    if number_or(row, "intensity", 1.0, name)? < 0.0 { fail StageError { reason: "$name: invalid light intensity" } }
+    let light = StageLight { intensity: number_or(row, "intensity", 1.0, name)? }
+    if light.intensity < 0.0 { fail StageError { reason: "$name: invalid light intensity" } }
     if row.get("color") is .Some(value) {
-        for c in vector(value, 3, "$name.color")? {
+        light.color = vector(value, 3, "$name.color")?
+        for c in light.color {
             if c < 0.0 || c > 1.0 { fail StageError { reason: "$name: light color must be in [0, 1]" } }
         }
     }
@@ -46,6 +55,7 @@ priv fn check_light(row: std.json.DocNode, name: str) fails { StageError } {
             fail StageError { reason: "$name: invalid spot light angles" }
         }
     }
+    light
 }
 
 priv fn project_textures(doc: std.json.DocNode, base: str) -> Vec<str> needs { std.sys.Fs }

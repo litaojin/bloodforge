@@ -1,0 +1,137 @@
+namespace bloodforge
+
+// Rigid inverse times child. Subtract the origins before rotating.
+priv fn relative_pose(base: StageMatrix, child: StageMatrix) -> StageMatrix {
+    let rows = child.rows
+    for i in 0..3 {
+        for j in 0..4 {
+            rows[i][j] = 0.0
+            for k in 0..3 {
+                let x = if j == 3 { child.rows[k][j]-base.rows[k][j] } else { child.rows[k][j] }
+                rows[i][j] += base.rows[k][i]*x
+            }
+        }
+    }
+    StageMatrix { rows }
+}
+
+priv fn rigid_pose(matrix: StageMatrix) -> StageTransform fails { StageError } {
+    let m = matrix.rows
+    let basis: [[f64; 3]; 3] = [[m[0][0], m[0][1], m[0][2]], [m[1][0], m[1][1], m[1][2]], [m[2][0], m[2][1], m[2][2]]]
+    StageTransform { translation: ik_origin(matrix), rotation: basis_rotation(basis)? }
+}
+
+priv fn check_attachment(doc: std.json.DocNode, project: StageProject, id: u64, reference: Option<u64>) fails { StageError } {
+    let _ = world_matrices(project.nodes, project.indices)?
+    if project.nodes[id].camera || project.nodes[id].light { fail StageError { reason: "camera or light output" } }
+    let chain: Set<str> = Set.new()
+    for side in 0..2 {
+        let current: Option<u64> = if side == 0 { .Some(id) } else { reference }
+        while current is .Some(i) {
+            if side == 1 && i == id { fail StageError { reason: "attachment feedback" } }
+            let node = project.nodes[i]
+            let s = node.transform.scale
+            if s[0] != 1.0 || s[1] != 1.0 || s[2] != 1.0 { fail StageError { reason: "attachment requires unit scale" } }
+            let _ = chain.insert(node.name.clone())
+            let .Some(name) = node.parent else { break }
+            current = project.indices.lookup(name)
+        }
+    }
+    if doc.get("tracks") is .Some(rows) {
+        let iter = rows.elems()
+        while iter.next(rows) is .Some(row) {
+            if chain.contains(required_string(row, "node", "track")?) && required_string(row, "path", "track")? == "scale" {
+                fail StageError { reason: "animated scale in attachment chain" }
+            }
+        }
+    }
+}
+
+priv fn check_attachment_pose(actual: StageMatrix, expected: StageMatrix, frame: u64) fails { StageError } {
+    for i in 0..3 {
+        for j in 0..4 {
+            if !(std.f64.abs(actual.rows[i][j]-expected.rows[i][j]) <= 1e-9) {
+                fail StageError { reason: "frame $frame: insufficient attachment precision" }
+            }
+        }
+    }
+}
+
+priv fn attachment_bake(args: Vec<str>) -> str needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = args[2]
+    if !std.text.lower(path).ends_with(".bfs.json") { fail StageError { reason: "expected .bfs.json" } }
+    let source = std.sys.Fs.read_text(path)?
+    let parsed = std.json.Doc.parse(source)?
+    let doc = parsed.root()
+    let project = load_stage_inputs(doc, path, true)?
+    let total = scene_frame(project.duration, project.fps)?
+    let start = std.num.parse_u64(args[6]) ?? std.u64.MAX
+    let end = std.num.parse_u64(args[7]) ?? std.u64.MAX
+    if start >= end || end > total { fail StageError { reason: "invalid absolute frame range" } }
+    let .Some(id) = project.indices.lookup(args[3]) else { fail StageError { reason: "unknown output" } }
+    let parent: Option<u64> = .None
+    if project.nodes[id].parent is .Some(name) {
+        if args[4] == "-" || args[4] != name { fail StageError { reason: "parent mismatch" } }
+        parent = project.indices.lookup(name)
+    } else if args[4] != "-" { fail StageError { reason: "parent mismatch" } }
+    let reference: Option<u64> = if args[5] == "-" { .None } else { project.indices.lookup(args[5]) }
+    if args[5] != "-" && reference.is_none() { fail StageError { reason: "unknown reference" } }
+    check_attachment(doc, project, id, reference)?
+    let identity = local_matrix(StageTransform {})?
+    let poses: Vec<StageTransform> = []
+    let parents: Vec<StageMatrix> = []
+    let targets: Vec<StageMatrix> = []
+    let anchor = identity.clone()
+    for frame in 0..total {
+        let nodes = project.nodes.clone()
+        let _ = animate(doc, project.indices, mut nodes, project.timeline, frame.to_f64()/project.fps.to_f64())?
+        let world = world_matrices(nodes, project.indices)?
+        let base = if parent is .Some(index) { world.matrices[index] } else { identity }
+        if frame >= start && frame < end {
+            let guide = if reference is .Some(index) { world.matrices[index] } else { identity }
+            if frame == start {
+                anchor = relative_pose(guide, world.matrices[id])
+                check_attachment_pose(compose(guide, anchor), world.matrices[id], frame)?
+            }
+            let target = compose(guide, anchor)
+            check_attachment_pose(relative_pose(guide, target), anchor, frame)?
+            poses.push(rigid_pose(relative_pose(base, target))?)
+            targets.push(move target)
+        } else {
+            poses.push(nodes[id].transform.clone())
+            targets.push(world.matrices[id].clone())
+        }
+        parents.push(base.clone())
+    }
+    let w = std.json.Writer.new()
+    w.begin_array()
+    write_pose_tracks(mut w, poses, 0, project.fps, args[3])
+    w.end_array()
+    w.newline()
+    let output = std.json.Writer.finish(move w)
+    let baked = std.json.Doc.parse(output)?
+    let channels = baked_channels(baked.root(), project, 0)?
+    for frame in 0..total {
+        let local = StageTransform { translation: channels[0][frame], rotation: channels[1][frame] }
+        check_attachment_pose(compose(parents[frame], local_matrix(local)?), targets[frame], frame)?
+    }
+    output
+}
+
+priv fn stage_attach(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if argv.len() != 8 {
+        std.sys.Stdio.eprintln("usage: bloodforge stage attach SCENE.bfs.json NODE PARENT|- REFERENCE|- START END")
+        return 2
+    }
+    let output = attachment_bake(argv) catch {
+        StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage attach: $reason"); return 1 }
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("unable to read project or asset"); return 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("invalid UTF-8"); return 1 }
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("invalid JSON"); return 1 }
+    }
+    std.sys.Stdio.write_out(output) catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("unable to write stdout"); return 1 }
+    }
+    0
+}
