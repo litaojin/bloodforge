@@ -151,8 +151,7 @@ class BlendVideoPreflight(unittest.TestCase):
 
     def test_argument_errors_and_unreadable_input(self):
         src = self.cwd / 'missing.blend'
-        for args in ((), ('--lit-color',), ('--layout',), ('--linear-depth',),
-                     ('--color', '-o', 'unused.mp4'), ('--clay', '--color'),
+        for args in ((), ('--lit-color',), ('--layout',), ('--color', '-o', 'unused.mp4'), ('--clay', '--color'),
                      ('--color', '--backend', 'egl'), ('--color', '--width', 'no')):
             with self.subTest(args=args):
                 result = self.run_cli('preflight', src, *args)
@@ -165,6 +164,16 @@ class BlendVideoPreflight(unittest.TestCase):
         self.assertIn('unable to read', report['diagnostic'])
         src.write_bytes(b'not a Blender container')
         self.assertIsNone(self.preflight(src, '--color', status=1)['context'])
+
+    def test_data_modes_are_still_not_preflight_options(self):
+        src = FIXTURES / 'camera-cuts-three-shot.blend'
+        for flag in ('--linear-depth', '--camera-normals', '--object-ids'):
+            with self.subTest(flag=flag):
+                result = self.run_cli('preflight', src, flag)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f'{flag} does not apply to video preflight', result.stderr)
+                self.assertEqual(result.stdout, '')
+        self.assertEqual(list(self.cwd.iterdir()), [])
 
     def test_argv_diagnostic_escapes_controls_only_in_preflight(self):
         src = FIXTURES / 'video-folded-quad.blend'

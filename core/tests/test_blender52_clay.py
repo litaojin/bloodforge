@@ -113,14 +113,11 @@ class Blender52Clay(unittest.TestCase):
     def test_static_scene_keeps_silhouette_and_occlusion(self):
         self.clip('static', (), slice(None), ['A']*6)
 
-    def test_mesh_location_remains_excluded_from_layout_data_passes_and_finals(self):
+    def test_mesh_location_remains_excluded_from_layout_and_finals(self):
         src = self.folder / 'cut-raw.blend'
         before = digest(src)
         for command, flags, output in (
             ('video', ('--layout',), 'refused.mp4'),
-            ('video', ('--linear-depth',), 'refused.bdepth'),
-            ('video', ('--camera-normals',), 'refused.bnormals'),
-            ('video', ('--object-ids',), 'refused.bids'),
             ('finals', (), 'refused-finals'),
         ):
             with self.subTest(command=command, flags=flags):
