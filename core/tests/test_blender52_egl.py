@@ -3,6 +3,7 @@ from fractions import Fraction
 import json
 import os
 from pathlib import Path
+from shlex import quote
 import shutil
 import subprocess as sp
 import sys
@@ -15,6 +16,7 @@ from test_blender_lts import HEIGHT, VIDEO_EDGE, WIDTH, digest, run
 AUTHOR = Path(__file__).with_name('fixtures') / 'author_blender52_egl.py'
 MESA = '/usr/share/glvnd/egl_vendor.d/50_mesa.json'
 TIMING = 'bloodforge timing: '
+STRACE = shutil.which('strace')
 
 
 class Blender52EGL(unittest.TestCase):
@@ -53,12 +55,175 @@ class Blender52EGL(unittest.TestCase):
     def test_strict_hardware(self):
         self.check_backend('egl', 'hardware', os.getenv('BLOODFORGE_TEST_EGL_RENDERER'))
 
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_EGL') == '1', 'enable explicit software EGL')
+    def test_saved_sun_software(self):
+        self.check_saved_sun('egl-software', 'software', 'llvmpipe')
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_STRICT_EGL') == '1', 'enable strict hardware EGL')
+    def test_saved_sun_hardware(self):
+        self.check_saved_sun('egl', 'hardware', os.getenv('BLOODFORGE_TEST_EGL_RENDERER'))
+
+    def preflight(self, src, backend):
+        return sp.run([BIN, 'stage', 'preflight', self.folder / src, '--lit-color', '--backend', backend],
+                      cwd=self.cwd, env=dict(self.runtime, PATH='/nonexistent'), capture_output=True,
+                      text=True, timeout=30)
+
+    def test_saved_sun_refusals(self):
+        for stem, reason in (
+            ('multiple', 'multiple render-visible Blender Suns'),
+            ('angle', 'Sun angular diameter must be zero'),
+            ('shadowless', 'Sun must cast shadows'),
+            ('shadow-jitter', 'no shadow jitter or custom attenuation'),
+            ('temperature', 'Sun color temperature is not supported'),
+            ('energy-limit', 'Sun energy/exposure is outside preview limits'),
+            ('diffuse', 'Sun light contribution factors must be default'),
+            ('nodes', 'Sun requires the default light shader'),
+            ('ray-visibility', 'Sun per-ray visibility is not supported'),
+            ('parent', 'Sun must be unparented'),
+            ('constraint', 'Sun constraints are not supported'),
+            ('linking', 'Sun light and shadow linking are not supported'),
+            ('object-action', 'Sun object animation or drivers'),
+            ('hidden-action', 'render-hidden Sun object animation or drivers'),
+            ('data-action', 'Sun light data animation or drivers'),
+        ):
+            for encoding in ('raw', 'zstd'):
+                with self.subTest(stem=stem, encoding=encoding):
+                    src = f'sun-{stem}-{encoding}.blend'
+                    result = self.preflight(src, 'egl')
+                    self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
+                    report = json.loads(result.stdout)
+                    self.assertFalse(report['admitted'])
+                    self.assertIn(reason, report['diagnostic'])
+                    if stem != 'multiple':
+                        self.assertEqual(report['context']['object'], 'Public Sun')
+                    if stem.endswith('-action'):
+                        expected = 'Sun Energy' if stem == 'data-action' else 'Sun Rotation'
+                        self.assertEqual(report['context']['action'], expected)
+                    self.check_refusal(src, self.folder / 'must-not-exist.mp4', 'egl', reason)
+
+    @unittest.skipUnless(STRACE, 'requires Linux strace')
+    def test_sun_preflight_never_loads_egl(self):
+        for stem, status in (('base', 0), ('multiple', 1)):
+            path = self.folder / f'sun-{stem}-zstd.blend'
+            before = digest(path)
+            result = sp.run([STRACE, '-f', '-e', 'trace=%process,%file', BIN, 'stage',
+                             'preflight', path, '--lit-color', '--backend', 'egl'], cwd=self.cwd,
+                            capture_output=True, text=True, timeout=30, env=dict(self.runtime, PATH='/nonexistent'))
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['admitted'], status == 0)
+            self.assertEqual(result.stderr.count('execve('), 1)
+            self.assertNotRegex(result.stderr, r'execveat\(|(?:v?fork|clone3?)\(|ffmpeg|libEGL|libGL|/dev/dri|mkdir|O_WRONLY|O_RDWR')
+            self.assertEqual(digest(path), before)
+
+    def check_saved_sun(self, backend, mode, renderer):
+        def encode(linear):
+            return 255 * (12.92 * linear if linear <= .0031308 else 1.055 * linear**(1/2.4) - .055)
+
+        def decode(code):
+            v = code / 255
+            return v / 12.92 if v <= .04045 else ((v + .055) / 1.055)**2.4
+
+        def rgb(image, point):
+            x, y = map(int, point)
+            self.assertTrue(1 <= x < WIDTH-1 and 1 <= y < HEIGHT-1, point)
+            patch = [image[(row * WIDTH + col)*3:(row * WIDTH + col)*3+3]
+                     for row in range(y-1, y+2) for col in range(x-1, x+2)]
+            return [sum(c)/9 for c in zip(*patch)]
+
+        def predicted(sample, lit):
+            power = sample['energy'] * 2**sample['exposure']
+            return [encode(min(1, decode(round(encode(albedo))) * (.39 + (power * channel * sample['cosine'] if lit else 0))))
+                    for albedo, channel in zip(sample['base'], sample['rgb'])]
+
+        # Capture actual shader RGB before the real encoder, and independently
+        # verify the MP4 after encoding. No runtime test hook in BloodForge.
+        capture_bin = self.folder / f'{mode}-capture-bin'
+        capture_bin.mkdir()
+        capture = self.folder / f'{mode}-shader.rgb'
+        ffmpeg = capture_bin / 'ffmpeg'
+        ffmpeg.write_text(f'#!/bin/sh\n{quote(shutil.which("tee"))} {quote(str(capture))} | '
+                          f'{quote(shutil.which("ffmpeg"))} "$@"\n')
+        ffmpeg.chmod(0o700)
+        decoded = {}
+        for stem in ('base', 'turn', 'rgb', 'energy', 'exposure', 'off', 'hidden', 'static-caster'):
+            encodings = []
+            for encoding in ('raw', 'zstd'):
+                src = f'sun-{stem}-{encoding}.blend'
+                path = self.folder / src
+                before = digest(path)
+                self.assertEqual((run('zstd', '-dc', path) if encoding == 'zstd' else path.read_bytes())[:17], b'BLENDER17-01v0502')
+                admission = self.preflight(src, backend)
+                self.assertEqual(admission.returncode, 0, (admission.stdout, admission.stderr))
+                self.assertNotIn('renderer', admission.stderr)
+                output = self.folder / f'{mode}-{src}.mp4'
+                result = self.render(src, output, backend, env=dict(self.runtime, PATH=str(capture_bin)))
+                self.assertEqual(digest(path), before)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f'{output}\n')
+                devices = [line for line in result.stderr.splitlines() if line.startswith('bloodforge stage: EGL ')]
+                device, = devices
+                self.assertRegex(device, rf'EGL {mode} \d+\.\d+; OpenGL .+; renderer .+; DRM render node ' +
+                                 (r'/dev/dri/renderD\d+$' if mode == 'hardware' else 'none$'))
+                if renderer:
+                    self.assertIn(f'; renderer {renderer}', device)
+                if stem == 'base' and encoding == 'raw':
+                    print(device, file=sys.stderr)
+                self.assertNotIn('raster', result.stderr)
+                timings = [json.loads(line[len(TIMING):]) for line in result.stderr.splitlines() if line.startswith(TIMING)]
+                self.assertEqual([(e['ok'], e['frame']) for e in timings if e['stage'] == 'egl_render'],
+                                 [(True, i) for i in range(6)])
+                probe = json.loads(run('ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                                       'stream=codec_name,width,height,time_base:frame=best_effort_timestamp', '-of', 'json', output))
+                stream, = probe['streams']
+                self.assertEqual((stream['codec_name'], stream['width'], stream['height']), ('h264', WIDTH, HEIGHT))
+                self.assertEqual([f['best_effort_timestamp'] * Fraction(stream['time_base']) for f in probe['frames']],
+                                 [Fraction(i, 24) for i in range(6)])
+                pixels = run('ffmpeg', '-v', 'error', '-xerror', '-i', output, '-threads', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-')
+                stride = WIDTH * HEIGHT * 3
+                self.assertEqual(len(pixels), 6 * stride)
+                raw = capture.read_bytes()
+                self.assertEqual(len(raw), 6 * stride)
+                images = [pixels[i:i+stride] for i in range(0, len(pixels), stride)]
+                samples = self.oracle[f'sun-{"base" if stem == "hidden" else stem}-{encoding}.blend']
+                self.assertEqual([s['frame'] for s in samples], list(range(11, 17)))
+                self.assertEqual([s['camera'] for s in samples], ['A'] * 3 + ['B'] * 3)
+                bounds = [s['bounds'][0] for s in samples]
+                if stem == 'static-caster':
+                    self.assertEqual(bounds, [bounds[0]] * 3 + [bounds[3]] * 3)
+                else:
+                    self.assertGreater(bounds[2]-bounds[0], 2*VIDEO_EDGE)
+                    self.assertGreater(bounds[5]-bounds[3], 2*VIDEO_EDGE)
+                self.assertGreater(bounds[2]-bounds[3], 2*VIDEO_EDGE)
+                for i, (image, sample) in enumerate(zip(images, samples)):
+                    for tag in ('shadow', 'lit'):
+                        expected = predicted(sample, tag == 'lit')
+                        label = f'{src} saved {sample["frame"]} {tag}'
+                        for sample_image, tolerance in ((raw[i*stride:(i+1)*stride], 1), (image, 7)):
+                            for actual, target in zip(rgb(sample_image, sample[tag]), expected):
+                                self.assertAlmostEqual(actual, target, delta=tolerance, msg=label)
+                    l, t, r, b = sample['bounds']
+                    color = rgb(image, ((l+r)/2, (t+b)/2))
+                    self.assertGreater(color[0]-max(color[1:]), 130, f'{src} caster interior')
+                self.assertIn('one authored directional light', result.stderr)
+                encodings.append((raw, pixels))
+            self.assertEqual(*encodings, 'raw and Zstandard shader/decoded RGB differ')
+            decoded[stem] = (raw, images)
+        self.assertEqual(decoded['base'], decoded['hidden'])
+        self.assertEqual(decoded['energy'], decoded['exposure'])
+        for i, (base, turn) in enumerate(zip(self.oracle['sun-base-raw.blend'], self.oracle['sun-turn-raw.blend'])):
+            # Each position is shadowed only when its corresponding Sun is used.
+            for stem, other in (('base', turn), ('turn', base)):
+                own = base if stem == 'base' else turn
+                image = decoded[stem][1][i]
+                self.assertGreater(rgb(image, other['shadow'])[2] - rgb(image, own['shadow'])[2], 18)
+
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_EGL') == '1', 'requires Mesa-only EGL refusal control')
     def test_strict_hardware_refuses_software_only(self):
         self.assertTrue(Path(MESA).is_file(), MESA)
         output = self.folder / 'no-hardware.mp4'
         env = dict(self.runtime, __EGL_VENDOR_LIBRARY_FILENAMES=MESA, LIBGL_ALWAYS_SOFTWARE='1')
-        self.check_refusal('fixed-raw.blend', output, 'egl', 'requested EGL backend unavailable; no fallback', env)
+        for src in ('fixed-raw.blend', 'sun-base-zstd.blend'):
+            self.check_refusal(src, output, 'egl', 'requested EGL backend unavailable; no fallback', env)
 
     def render(self, src, output, backend, *window, env=None):
         return sp.run([BIN, 'stage', 'video', self.folder / src, '--lit-color', '--backend',
@@ -74,7 +239,7 @@ class Blender52EGL(unittest.TestCase):
         self.assertEqual(result.stdout, '')
         self.assertIn(diagnostic, result.stderr)
         self.assertNotIn('encoder_start', result.stderr)
-        self.assertNotIn('EGL software ', result.stderr)
+        self.assertNotIn('bloodforge stage: EGL ', result.stderr)
         self.assertFalse(output.exists())
         self.assertEqual(set(self.folder.iterdir()), files, 'staging residue')
         self.assertEqual(digest(self.folder / src), before)

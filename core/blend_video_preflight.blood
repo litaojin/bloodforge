@@ -48,7 +48,8 @@ priv fn blend_video_admission_object(mut admission: BlendVideoAdmission, block: 
 }
 
 priv fn blend_video_action_name(data: [u8], ctx: BlendContext, block: BlendBlock) -> str fails { StageError } {
-    let row = blend_record(ctx.dna, block, if block.code == BLEND_CA { "Camera" } else { "Object" })?
+    let kind = if block.code == BLEND_CA { "Camera" } else if block.code == BLEND_LA { "Lamp" } else { "Object" }
+    let row = blend_record(ctx.dna, block, kind)?
     let addr = blend_pointer(data, ctx.dna, row, "adt")?
     let adt = blend_record(ctx.dna, blend_owned_required(ctx, block, addr, "AnimData")?, "AnimData")?
     let ac = blend_id(data, ctx, blend_pointer(data, ctx.dna, adt, "action")?, BLEND_AC, "action")?
