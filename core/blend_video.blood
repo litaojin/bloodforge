@@ -270,7 +270,7 @@ priv fn blend_video_material_static(data: [u8], ctx: BlendContext, addr: u64, sa
     }
 }
 
-priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions, allow_preview_geometry: bool, first: i64, frames: u64, mut fonts: u64, diffuse: bool, mut admission: BlendVideoAdmission)
+priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions, allow_preview_geometry: bool, first: i64, frames: u64, mut fonts: u64, diffuse: bool, mut admission: BlendVideoAdmission, finals: bool = false)
     -> Vec<BlendVideoObject> needs { std.sys.Stdio } fails { StageError } {
     let objects: Vec<BlendVideoObject> = []
     let pose_budget: u64 = 65536
@@ -278,9 +278,9 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
     let shape_seen = false
     let legacy = allow_preview_geometry && ctx.blocks.version is .V45
     let parent_preview = legacy || (allow_preview_geometry && ctx.blocks.version is .V53)
-    // Data passes share the location samples, not extended preview geometry
+    // Data passes and finals share the location samples, not extended preview geometry
     // (curves, bevels, other versions' tracks) or preview material handling.
-    let mesh_location = ctx.blocks.version is .V52 && (allow_preview_geometry || options.data_pass != .Off)
+    let mesh_location = ctx.blocks.version is .V52 && (allow_preview_geometry || options.data_pass != .Off || finals)
     let seen: Set<u64> = Set.new()
     let materials: Set<u64> = Set.new()
     let geometry: u64 = 0
@@ -985,7 +985,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
             }
         }
     }
-    let objects = blend_video_objects(data, ctx, links, options, extended_geometry, first_frame, frames, mut fonts, diffuse, mut admission) catch {
+    let objects = blend_video_objects(data, ctx, links, options, extended_geometry, first_frame, frames, mut fonts, diffuse, mut admission, finals) catch {
         err => {
             blend_video_failure_context(data, ctx, mut admission)
             fail err

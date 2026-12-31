@@ -12,6 +12,8 @@ Use the Blood compiler already on your `PATH` for local development. Run `blood 
 
 Rendering changes should distinguish the native reader, render engine, and encoded output. Use the same scene, camera and timeline for A/B checks; report renderer/backend, unsupported features, cold load and steady render timings separately.
 
-On Linux, `python3 core/tests/verify_finals.py bin/bloodforge /absolute/new/evidence-directory` kills and resumes a real public-fixture finals job, compares it with an uninterrupted render, decodes the EXRs independently, and prepares display-mapped PPMs for a separate review encode. It requires system FFmpeg and `strace`, only for verification. Keep the evidence outside the checkout.
+With `BLENDER52_LTS` set, `make test` also authors and reopens public raw and Zstandard motion scenes for `stage finals`. It checks decoded linear EXR winners against Blender camera-space rays and the decoded Color preview through a saved cut and nonzero trim. On platforms with job-control signals it stops and kills a real moving render after publication, refuses a competing writer and incompatible resumes, then compares untouched files and the resumed sequence with an uninterrupted render. Blender and FFmpeg are test tools, not finals runtime dependencies.
+
+On Linux, `python3 core/tests/verify_finals.py bin/bloodforge /absolute/new/evidence-directory` separately checks interruption and resume on a checked-in static-mesh scene with saved camera motion, traces native execution with `strace`, and prepares display-mapped PPMs for a separate review encode. Keep the evidence outside the checkout.
 
 `main` is the integration branch. Use tagged prereleases for review baselines. No open-source license has been selected for BloodForge; third-party dependencies retain their own licenses.

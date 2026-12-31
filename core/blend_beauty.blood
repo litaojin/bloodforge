@@ -3,12 +3,14 @@ namespace bloodforge
 extern service BeautyCpu {
     fn create() -> u64 = "bf_beauty_new";
     fn create_video() -> u64 = "bf_beauty_new_video";
-    fn create_finals() -> u64 = "bf_beauty_new_finals";
+    fn create_finals(motion_limit: u32) -> u64 = "bf_beauty_new_finals";
     fn destroy(handle: u64) = "bf_beauty_free";
     fn texture(handle: u64, data: [u8]) -> u32 = "bf_beauty_texture";
     fn material(handle: u64, values: [f64], image: u32) -> u32 = "bf_beauty_material";
     fn base_rgb(handle: u64, material: u32, u: f64, v: f64) -> u32 = "bf_preview_base_rgb";
     fn triangle(handle: u64, vertices_uv: [f64], material: u32) -> u32 = "bf_beauty_triangle";
+    fn motion_mesh(handle: u64, track: u32, extrema: [f64]) -> u32 = "bf_beauty_motion_mesh";
+    fn motion_frame(handle: u64, offset: [f64]) -> u32 = "bf_beauty_motion_frame";
     fn light(handle: u64, values: [f64], kind: u32, disk: u32, normalize: u32) -> u32 = "bf_beauty_light";
     fn prepare(handle: u64) -> u32 = "bf_beauty_prepare";
     fn render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, threads: u32, mut rgb: [u8]) -> u32 = "bf_beauty_render";

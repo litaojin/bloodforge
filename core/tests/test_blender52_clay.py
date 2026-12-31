@@ -113,20 +113,14 @@ class Blender52Clay(unittest.TestCase):
     def test_static_scene_keeps_silhouette_and_occlusion(self):
         self.clip('static', (), slice(None), ['A']*6)
 
-    def test_mesh_location_remains_excluded_from_layout_and_finals(self):
+    def test_mesh_location_remains_excluded_from_layout(self):
         src = self.folder / 'cut-raw.blend'
         before = digest(src)
-        for command, flags, output in (
-            ('video', ('--layout',), 'refused.mp4'),
-            ('finals', (), 'refused-finals'),
-        ):
-            with self.subTest(command=command, flags=flags):
-                dst = self.cwd / output
-                result = self.cli(command, src, *flags, '-o', dst)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn('static mesh scenes cannot have object animation', result.stderr)
-                self.assertEqual(result.stdout, '')
-                self.assertEqual(list(self.cwd.iterdir()), [], 'refusal left output or staging files')
+        result = self.cli('video', src, '--layout', '-o', self.cwd / 'refused.mp4')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('static mesh scenes cannot have object animation', result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(list(self.cwd.iterdir()), [], 'refusal left output or staging files')
         self.assertEqual(digest(src), before)
 
     def check_video(self, dst, mode, expected):

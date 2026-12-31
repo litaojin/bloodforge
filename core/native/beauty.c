@@ -142,12 +142,16 @@ static int bounded(const double *a,size_t n,double cap) {
 }
 
 typedef struct { V p, ab, ac; float uv[6]; uint32_t m; } Tri;
+typedef struct { double origin[3]; uint32_t track; } MotionTri;
 typedef struct { V lo,hi; uint32_t first,count,right; } Node;
 typedef struct { V base, emission; float rough, metal; uint32_t tex; } Mat;
 typedef struct { V p, n, u, w, power; float area; uint8_t kind, disk; } Light;
 typedef struct { unsigned char *rgb; int w,h; } Tex;
 typedef struct {
     Tri *tri; uint32_t nt, ct;
+    MotionTri *motion; uint32_t cmotion, tracks, active_track;
+    double motion_extrema[6];
+    uint32_t motion_limit;
     Node *nodes; uint32_t nn, cn;
     Mat *mat; uint32_t nm, cm;
     Light lights[LIGHT_LIMIT]; uint32_t nl;
@@ -186,17 +190,20 @@ uint64_t bf_beauty_new_video(void) {
     }
     return id;
 }
-uint64_t bf_beauty_new_finals(void) {
+uint64_t bf_beauty_new_finals(uint32_t motion_limit) {
     uint64_t id = bf_beauty_new_video();
     Scene *s = (Scene *)(uintptr_t)id;
-    if (s) s->strict_decode = 1;
+    if (s) {
+        s->strict_decode = 1;
+        s->motion_limit = motion_limit;
+    }
     return id;
 }
 void bf_beauty_free(uint64_t id) {
     Scene *s=(Scene *)(uintptr_t)id;
     if (!s) return;
     for (uint32_t i=0;i<s->nx;++i) stbi_image_free(s->tex[i].rgb);
-    free(s->tri); free(s->nodes); free(s->mat); free(s);
+    free(s->motion); free(s->tri); free(s->nodes); free(s->mat); free(s);
 }
 /* Finals-only statuses, outside the range of valid texture IDs. */
 #define BEAUTY_TEXTURE_WORK_EXHAUSTED UINT32_MAX
@@ -254,19 +261,58 @@ uint32_t bf_beauty_material(uint64_t id,const double *a,size_t n,uint32_t tex) {
     s->mat[s->nm++]=(Mat){from(a),from(a+3),fmaxf(.045f,sat((float)a[6])),sat((float)a[7]),tex};
     return s->nm;
 }
-/* 1 added, 2 degenerate, 0 limit or invalid input. */
+/* 1 added, 2 degenerate, 3 refit budget exhausted, 4 invalid world pose,
+ * 0 other failure. */
 uint32_t bf_beauty_triangle(uint64_t id,const double *a,size_t n,uint32_t m) {
     Scene *s=(Scene *)(uintptr_t)id;
-    if (n!=15 || !m || m>s->nm || !bounded(a,9,1e13) || !bounded(a+9,6,1e12)) return 0;
-    V p=from(a), ab=sub(from(a+3),p), ac=sub(from(a+6),p);
+    if (n!=15 || !m || m>s->nm || !bounded(a+9,6,1e12)) return 0;
+    const uint32_t track=s->active_track;
+    if (!bounded(a,9,track?2e13:1e13)) return 0;
+    V p, ab, ac;
+    if (track) {
+        /* Translation may cancel a large scaled local origin. Check the
+         * actual world corners over the full timeline, before narrowing. */
+        for (unsigned j=0;j<3;++j) for (unsigned k=j;k<9;k+=3) {
+            if (a[k]+s->motion_extrema[j]<-1e13 || a[k]+s->motion_extrema[j+3]>1e13) return 4;
+        }
+        /* Translation cancels out of the edges. Form them in double, not
+         * by subtracting two independently rounded float32 corners. */
+        ab=v((float)(a[3]-a[0]),(float)(a[4]-a[1]),(float)(a[5]-a[2]));
+        ac=v((float)(a[6]-a[0]),(float)(a[7]-a[1]),(float)(a[8]-a[2]));
+        /* Populated by motion_frame before the initial build or any refit. */
+        p=v(0,0,0);
+    } else {
+        p=from(a);
+        ab=sub(from(a+3),p);
+        ac=sub(from(a+6),p);
+    }
     V normal=cross(ab,ac);
     float magnitude=dot(normal,normal);
     if (!isfinite(magnitude)) return 0;
     if (magnitude<1e-30f) return 2;
-    if (!grow((void **)&s->tri,&s->ct,s->nt+1,TRI_LIMIT,sizeof *s->tri)) return 0;
+    if (s->motion_limit && s->nt>=s->motion_limit) return 3;
+    uint32_t cap=s->motion_limit && s->motion_limit<TRI_LIMIT?s->motion_limit:TRI_LIMIT;
+    if (!grow((void **)&s->tri,&s->ct,s->nt+1,cap,sizeof *s->tri)) return 0;
     Tri t={p,ab,ac,{0},m-1};
     for (unsigned i=0;i<6;++i) t.uv[i]=(float)a[9+i];
+    if (s->motion_limit) {
+        if (!grow((void **)&s->motion,&s->cmotion,s->nt+1,cap,sizeof *s->motion)) return 0;
+        s->motion[s->nt]=(MotionTri){{a[0],a[1],a[2]},track};
+    }
     s->tri[s->nt++]=t; return 1;
+}
+
+/* Select the pose track for the next mesh's triangle submissions. */
+uint32_t bf_beauty_motion_mesh(uint64_t id,uint32_t track,const double *extrema,size_t n) {
+    Scene *s=(Scene *)(uintptr_t)id;
+    if (!s->motion_limit || s->nn || n!=6 || !bounded(extrema,n,1e13)) return 0;
+    if (track) {
+        if (track!=s->tracks+1) return 0;
+        memcpy(s->motion_extrema,extrema,sizeof s->motion_extrema);
+        s->tracks=track;
+    }
+    s->active_track=track;
+    return 1;
 }
 uint32_t bf_beauty_light(uint64_t id,const double *a,size_t n,uint32_t kind,uint32_t disk,uint32_t normalize) {
     Scene *s=(Scene *)(uintptr_t)id;
@@ -303,7 +349,13 @@ static uint32_t build(Scene *s,uint32_t start,uint32_t end,uint32_t depth) {
     uint32_t l=start,r=end;
     while (l<r) {
         if (axis(centroid(&s->tri[l]),k)<pivot) ++l;
-        else { --r; Tri t=s->tri[l]; s->tri[l]=s->tri[r]; s->tri[r]=t; }
+        else {
+            --r;
+            Tri t=s->tri[l]; s->tri[l]=s->tri[r]; s->tri[r]=t;
+            if (s->motion_limit) {
+                MotionTri m=s->motion[l]; s->motion[l]=s->motion[r]; s->motion[r]=m;
+            }
+        }
     }
     if (l-start<(end-start)/32 || end-l<(end-start)/32 || l==start || l==end) l=start+(end-start)/2;
     const uint32_t left=build(s,start,l,depth+1);
@@ -311,6 +363,39 @@ static uint32_t build(Scene *s,uint32_t start,uint32_t end,uint32_t depth) {
     const uint32_t right=build(s,l,end,depth+1);
     if (right==UINT32_MAX) return UINT32_MAX;
     s->nodes[idx]=(Node){lower,upper,left,0,right}; return idx;
+}
+
+/* World-space translation only: edges, normals, original corner UVs and
+ * material bindings never change. Restore origins from immutable data, not
+ * the previous frame, so sparse probes and resumed frames use the same poses. */
+uint32_t bf_beauty_motion_frame(uint64_t id,const double *offset,size_t n) {
+    Scene *s=(Scene *)(uintptr_t)id;
+    if (!s->motion_limit || n!=3*(size_t)s->tracks || !bounded(offset,n,1e13)) return 0;
+    for (uint32_t i=0;i<s->nt;++i) {
+        const MotionTri *m=&s->motion[i];
+        if (!m->track) continue;
+        const double *d=offset+3*(m->track-1);
+        s->tri[i].p=v((float)(m->origin[0]+d[0]),(float)(m->origin[1]+d[1]),(float)(m->origin[2]+d[2]));
+    }
+    /* Preorder build assigns both child indices after the parent. Tight leaf
+     * bounds and a bottom-up union keep even secondary rays in the same pose. */
+    for (uint32_t i=s->nn;i>0;--i) {
+        Node *node=&s->nodes[i-1];
+        if (!node->count) {
+            const Node *a=&s->nodes[node->first], *b=&s->nodes[node->right];
+            node->lo=lo(a->lo,b->lo); node->hi=hi(a->hi,b->hi);
+            continue;
+        }
+        V lower=v(FLT_MAX,FLT_MAX,FLT_MAX), upper=scale(lower,-1);
+        for (uint32_t j=node->first;j<node->first+node->count;++j) {
+            const Tri *t=&s->tri[j];
+            V q=add(t->p,t->ab), r=add(t->p,t->ac);
+            lower=lo(lower,lo(t->p,lo(q,r))); upper=hi(upper,hi(t->p,hi(q,r)));
+        }
+        node->lo=v(nextafterf(lower.x,-INFINITY),nextafterf(lower.y,-INFINITY),nextafterf(lower.z,-INFINITY));
+        node->hi=v(nextafterf(upper.x,INFINITY),nextafterf(upper.y,INFINITY),nextafterf(upper.z,INFINITY));
+    }
+    return 1;
 }
 
 typedef struct { V o,d,inv; float min,max; } Ray;

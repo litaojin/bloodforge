@@ -406,6 +406,8 @@ priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh:
                         }
                     },
                     2 => { beauty.degenerate_triangles += 1 },
+                    3 => fail finals_error("mesh BVH refit work limit exceeded; shorten the time span or simplify geometry"),
+                    4 => fail finals_error("mesh location samples exceed its geometry or numeric limits"),
                     _ => fail StageError { reason: "native beauty exceeded its geometry, memory or numeric limits" },
                 }
             }

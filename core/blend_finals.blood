@@ -2,13 +2,30 @@ namespace bloodforge
 
 // Bump the appropriate revision whenever render/reader semantics or the
 // on-disk format change. The EXR job digest covers this entire record.
-priv const FINALS_REVISION: str = "bloodforge-finals=1\nrenderer=cpu-bvh-2\nformat=exr-rgb-float32-scanline-1"
+priv const FINALS_FORMAT: str = "exr-rgb-float32-scanline-1"
+priv const FINALS_REFIT_WORK: u64 = 30000000
+
+priv struct FinalsMotion {
+    stride: u64
+    offsets: Vec<f64> // frame-major XYZ for each moving mesh, in submission order
+    current: Option<u64> = .None
+}
 
 priv fn finals_error(reason: str) -> StageError {
     StageError { reason: "native .blend finals: $reason" }
 }
 
-priv fn finals_prepare(move source: BlendVideoInput, handle: u64)
+priv fn finals_set_frame(handle: u64, i: u64, mut motion: FinalsMotion) needs { BeautyCpu } fails { StageError } {
+    if motion.stride == 0 || motion.current == .Some(i) { return }
+    let start = i*motion.stride
+    let offsets = motion.offsets.view_of()
+    if BeautyCpu.motion_frame(handle, offsets[start..start+motion.stride]) == 0 {
+        fail finals_error("could not install mesh pose within numeric limits")
+    }
+    motion.current = .Some(i)
+}
+
+priv fn finals_prepare(move source: BlendVideoInput, handle: u64, mut motion: FinalsMotion)
     -> BeautyWorld needs { BeautyCpu, PreviewTextureRead, std.sys.Stdio } fails { StageError } {
     let data = source.data.view_of()
     let ctx = source.ctx
@@ -20,8 +37,35 @@ priv fn finals_prepare(move source: BlendVideoInput, handle: u64)
     raster.tessellation_left = .Some(BLEND_VIDEO_GEOMETRY_WORK)
     // World-space triangle submission never consumes the raster camera.
     let unused_camera = PreviewCamera { index: 0, near: 0.0, far: 0.0, half_x: 0.0, half_y: 0.0 }
+    let track: u64 = 0
     for item in source.objects {
-        blend_draw_mesh(data, ctx, item.object, item.geometry, unused_camera, item.matrix, .None, BLEND_FACE_CORNERS,
+        let moving = !item.poses.is_empty()
+        let matrix = item.matrix.clone()
+        let extrema: [f64; 6] = [0.0; 6]
+        if moving {
+            for axis in 0..3 {
+                matrix.rows[axis][3] = 0.0
+                extrema[axis] = item.poses[0].rows[axis][3]
+                extrema[axis+3] = extrema[axis]
+            }
+            for i in 0..source.frames {
+                for axis in 0..3 {
+                    let value = item.poses[i].rows[axis][3]
+                    if !std.f64.is_finite(value) { fail finals_error("invalid mesh location sample") }
+                    motion.offsets[i*motion.stride+3*track+axis] = value
+                    extrema[axis] = std.num.min(extrema[axis], value)
+                    extrema[axis+3] = std.num.max(extrema[axis+3], value)
+                }
+            }
+            track += 1
+        }
+        if motion.stride != 0 {
+            let id = if moving { track.to_u32() } else { 0u32 }
+            if BeautyCpu.motion_mesh(handle, id, extrema) == 0 {
+                fail finals_error("mesh location samples exceed its geometry or numeric limits")
+            }
+        }
+        blend_draw_mesh(data, ctx, item.object, item.geometry, unused_camera, matrix, .None, BLEND_FACE_CORNERS,
                         mut raster, mut masks, mut stats, mut beauty)?
     }
     if stats.triangles == 0 { fail finals_error("no renderable surface triangles") }
@@ -78,7 +122,8 @@ priv fn finals_camera(timeline: BlendVideoTimeline, i: u64) -> (PreviewCamera, S
 }
 
 priv fn finals_render_rows(handle: u64, timeline: BlendVideoTimeline, options: BeautyOptions,
-                           sky: BeautyWorld, i: u64) -> Vec<u8> needs { BeautyCpu } fails { StageError } {
+                           sky: BeautyWorld, i: u64, mut motion: FinalsMotion) -> Vec<u8> needs { BeautyCpu } fails { StageError } {
+    finals_set_frame(handle, i, mut motion)?
     let (optics, world) = finals_camera(timeline, i)?
     let a = beauty_camera_values(optics, world, 0.0, sky)
     let w = options.preview.width
@@ -101,7 +146,7 @@ priv fn finals_frame_path(output: str, i: u64) -> str {
 }
 
 priv fn finals_probe(handle: u64, timeline: BlendVideoTimeline, options: BeautyOptions,
-                     sky: BeautyWorld, fps: u64, frames: u64, prepare_ns: u64)
+                     sky: BeautyWorld, fps: u64, frames: u64, prepare_ns: u64, mut motion: FinalsMotion)
     needs { BeautyCpu, std.sys.Stdio } fails { StageError, std.sys.IoError } {
     let probes: Vec<str> = []
     let last = frames-1
@@ -109,7 +154,7 @@ priv fn finals_probe(handle: u64, timeline: BlendVideoTimeline, options: BeautyO
     for i in 0..frames {
         if i != 0 && i != last/2 && i != last { continue }
         let start = std.perf.now_ns()
-        let _ = finals_render_rows(handle, timeline, options, sky, i)?
+        let _ = finals_render_rows(handle, timeline, options, sky, i, mut motion)?
         let elapsed = std.perf.now_ns()-start
         ns_sum += elapsed
         let frame = timeline.first_frame+i.to_i64()
@@ -136,13 +181,21 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
        ((12*w+16)*h+1024)*frames > 512*1024*1024 {
         fail finals_error("work limit exceeded; reduce time span, resolution, spp or depth")
     }
-    let handle = BeautyCpu.create_finals()
+    let tracks: u64 = 0
+    for item in source.objects { if !item.poses.is_empty() { tracks += 1 } }
+    // The shared sampler has already charged moving meshes × selected frames.
+    let motion = FinalsMotion { stride: 3*tracks, offsets: Vec.filled<f64>(3*tracks*frames, 0.0) }
+    let refit_limit = if tracks == 0 { 0 } else { FINALS_REFIT_WORK/frames }
+    let handle = BeautyCpu.create_finals(refit_limit.to_u32())
     if handle == 0 { fail finals_error("unable to allocate beauty scene") }
     defer BeautyCpu.destroy(handle)
-    let sky = finals_prepare(move source, handle)?
+    let sky = finals_prepare(move source, handle, mut motion)?
+    // Partition using the first selected pose on every invocation, even if a
+    // resumed job has already published it. Later frames only refit bounds.
+    finals_set_frame(handle, 0, mut motion)?
     if BeautyCpu.prepare(handle) == 0 { fail finals_error("unable to build beauty BVH within memory limits") }
     if options.probe {
-        finals_probe(handle, timeline, options, sky, fps, frames, std.perf.now_ns()-start)?
+        finals_probe(handle, timeline, options, sky, fps, frames, std.perf.now_ns()-start, mut motion)?
         return
     }
     let output = options.preview.output
@@ -164,7 +217,9 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     defer std.sys.Fs.Lock.release(move lock)
     let first = timeline.first_frame
     let source_id = std.enc.hex_str(source_hash)
-    let record = "$FINALS_REVISION\nsource-blake3=$source_id\nwidth=$w\nheight=$h\nfps=$fps\nfirst=$first\nframes=$frames\nspp=${options.tuning.spp}\ndepth=${options.tuning.depth}\n"
+    // Keep old static checkpoints and EXR headers byte-for-byte compatible.
+    let renderer = if tracks == 0 { "cpu-bvh-2" } else { "cpu-bvh-4" }
+    let record = "bloodforge-finals=1\nrenderer=$renderer\nformat=$FINALS_FORMAT\nsource-blake3=$source_id\nwidth=$w\nheight=$h\nfps=$fps\nfirst=$first\nframes=$frames\nspp=${options.tuning.spp}\ndepth=${options.tuning.depth}\n"
     let record_bytes = std.bytes.of_str(record)
     let job = std.enc.hex_str(std.hash.blake3(record_bytes))
     let header_len = finals_exr_header(w, h, aspect, job, first, 0, job).len()
@@ -183,7 +238,7 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     }
     for i in 0..frames {
         if complete[i] { continue }
-        let rows = finals_render_rows(handle, timeline, options, sky, i)?
+        let rows = finals_render_rows(handle, timeline, options, sky, i, mut motion)?
         let hash = std.enc.hex_str(std.hash.blake3(rows))
         let header = finals_exr_header(w, h, aspect, job, first+i.to_i64(), i, hash)
         finals_publish(finals_frame_path(output, i), header.view_of(), rows.view_of())?
