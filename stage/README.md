@@ -54,9 +54,9 @@ bloodforge stage preflight /path/to/animated.blend --color --width 640
 
 Strict hardware EGL passed the [fixed Autumn performance benchmark](../PLAN.md#m1c--pass-the-autumn-gate--完成秋林验收) on NVIDIA GB10 and RTX 4090: 1280×720 at 24 fps, all 120 frames independently decoded on each host. This used a derived scene with baked geometry and an authored camera move; it does not establish video compatibility with the unmodified `.blend`, support on other hardware, or a ranking of the two GPUs.
 
-**Blender 5.2 LTS mesh motion (source builds).** CPU `stage video --color` and Linux `stage video --lit-color --backend egl` (or `egl-software`) sample saved `location` keys on render-visible, local, unparented meshes without modifiers or constraints. Each animated mesh needs one direct action with one slot, one layer and an unshifted, unbounded keyframe strip. Integer-frame Constant, Linear and Bézier keys are supported; unkeyed axes and the saved static rotation, scale and delta transforms are preserved. Mesh motion and its lit shadow follow the saved frames through camera cuts and trims. Other mesh animation, including rotation, scale and visibility keys, drivers and NLA, is rejected without publishing. This does not extend Clay, Layout, aligned data passes or finals.
+**Blender 5.2 LTS mesh motion (source builds).** CPU `stage video --clay` and `--color`, and Linux `stage video --lit-color --backend egl` (or `egl-software`), sample saved `location` keys on render-visible, local, unparented meshes without modifiers or constraints. Each animated mesh needs one direct action with one slot, one layer and an unshifted, unbounded keyframe strip. Integer-frame Constant, Linear and Bézier keys are supported; unkeyed axes and the saved static rotation, scale and delta transforms are preserved. Mesh motion follows the saved frames through camera cuts and trims; lit Color also updates the mesh shadow. Clay keeps its neutral shading. Other mesh animation, including rotation, scale and visibility keys, drivers and NLA, is rejected without publishing. The same subset is checked by `stage preflight` for each preview mode. This does not extend Layout, aligned data passes or finals.
 
-**Blender 5.2 LTS 网格位移动画（源码构建）。** CPU `stage video --color` 和 Linux `stage video --lit-color --backend egl`（或 `egl-software`）均可读取本地、渲染可见、无父级、修改器或约束的网格位置关键帧。每个动画网格须使用一个直接动作，且仅有一个槽、一层及一段无时间偏移、无范围限制的关键帧条带。支持整数帧的常量、线性和贝塞尔插值；保留未设关键帧的轴，以及保存的静态旋转、缩放和增量变换。硬切和截取片段时，网格位置和光照预览中的阴影都跟随保存帧。旋转、缩放或可见性动画、驱动器和 NLA 等不受支持，遇到时明确拒绝且不出片。此功能不适用于白模、安全框、对齐数据通道或终稿。
+**Blender 5.2 LTS 网格位移动画（源码构建）。** CPU `stage video --clay`、`--color` 和 Linux `stage video --lit-color --backend egl`（或 `egl-software`）均可读取本地、渲染可见、无父级、修改器或约束的网格位置关键帧。每个动画网格须使用一个直接动作，且仅有一个槽、一层及一段无时间偏移、无范围限制的关键帧条带。支持整数帧的常量、线性和贝塞尔插值；保留未设关键帧的轴，以及保存的静态旋转、缩放和增量变换。硬切和截取片段时，网格位置跟随保存帧；光照彩色也会更新网格阴影，白模沿用中性着色。旋转、缩放或可见性动画、驱动器和 NLA 等不受支持，遇到时明确拒绝且不出片。`stage preflight` 会按所选预览模式检查同一子集；此功能不适用于安全框、对齐数据通道或终稿。
 
 **Static round POLY curves.**
 
@@ -103,7 +103,7 @@ env -i PATH=/nonexistent bin/bloodforge stage preflight core/tests/fixtures/vide
 To repeat the generated 5.2 raw/Zstandard suite, set `BLENDER52_LTS` to Blender 5.2.6 and run the following from the checkout after `make`. With FFmpeg and ffprobe it compares CPU admissions with real video; `BLOODFORGE_TEST_EGL=1` also runs the positive lit cases through software EGL on Linux. On Linux with `strace`, the suite checks that lit preflight opens no EGL/GL libraries or devices and starts no child processes.
 
 ```sh
-BLOODFORGE_CORE="$PWD/bin/bloodforge" PYTHONPATH=core/tests python3 -m unittest -v test_blend_video_preflight
+BLOODFORGE_CORE="$PWD/bin/bloodforge" PYTHONPATH=core/tests python3 -m unittest -v test_blend_video_preflight test_blender52_clay
 ```
 
 ### Static mesh bevels
