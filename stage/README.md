@@ -38,6 +38,27 @@ A `.bfs.json` project is the editable source. Its `version` is `1`. `geometry` p
 
 Coordinates are right-handed, Z up, metres. The shared time base is seconds plus integer `fps`. Node translation and scale use XYZ; rotation is quaternion XYZW. Cameras use local −Z forward and +Y up; `look_at` derives the initial rotation in the node's parent space. Each camera has vertical field of view in degrees and near/far distances. Lights have `type` of `point`, `spot`, or `directional`; spot `inner`/`outer` angles are radians. Node animations are separate `translation`, `rotation`, and `scale` tracks with sorted `times` and matching `values`; the default interpolation is `LINEAR` with quaternion SLERP, or set `STEP`. A `look_at` is not a live constraint: key camera rotation independently when needed.
 
+### Event keys (source build)
+
+Save this as `contact.bfs.json` and run `bin/bloodforge stage inspect contact.bfs.json --frame 108`. Change only the event frame to 120 and repeat: the cup is now 0.1 m above the plane at frame 108 and reaches it at 120.
+
+```json
+{
+  "version": 1, "fps": 24, "duration": 6,
+  "nodes": [{"name":"Cup"}],
+  "events": [{"id":"cup_lands","frame":108}],
+  "tracks": [{
+    "node":"Cup", "path":"translation",
+    "frames":[0,72,{"event":"cup_lands","offset":-1},{"event":"cup_lands","offset":0}],
+    "values":[[0,0,1],[0,0,0.1],[0,0,0.1],[0,0,0]]
+  }]
+}
+```
+
+Each track uses either `times` (seconds) or `frames`; different tracks may use different forms. Event IDs follow the shot ID syntax and must be unique among events. Events and cuts take absolute integers only. A frame key is an absolute integer or one event ID plus a required signed integer offset. Resolved keys must strictly increase and match `values` one for one. Events, frame keys and `--frame` use `[0, duration × fps)` with a whole-frame duration. GLB export refuses frame tracks; use native previews to review them.
+
+`--frame` is project-only and exclusive with `--time`. It adds `frame`, `active_shot` and `active_camera` (ID and node name, both null without shots), `events` (ID → frame), and `world_transforms` (node name → three affine rows, implicit fourth row `[0,0,0,1]`). The first three columns include orientation and scale; the last column matches `positions`. Default inspection and `--time` retain the old report.
+
 ## Direct Blender file input
 
 Use the installed `bloodforge` or substitute `bin/bloodforge` after `make`. `stage inspect`, `stage snapshot --clay` / `--color`, and `stage beauty` open 64-bit little-endian Blender 4.5 LTS (`BLENDER-v405`) and Blender 5.2 files, raw or Zstandard-compressed, read-only. Source builds also support bounded video previews from 4.5 and 5.3; 4.5 excludes Layout and aligned control passes. See [finals](#resumable-path-traced-finals-source-build) for its narrower geometry and animation limits. No GLB conversion is required. 32-bit or big-endian files and gzip are unsupported.

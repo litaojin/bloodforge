@@ -320,7 +320,7 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
             }
         }
         preview_timing("prepare", start_project, true, .None)
-        let source = PreviewVideoSource.Project { doc, project: move project, first, cameras: move cameras }
+        let source = PreviewVideoSource.Project { doc, project: move project, first: .Some(first), cameras: move cameras }
         publish_preview_video(source, .None, options, fps, stop - first)?
         return
     }
@@ -331,7 +331,14 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
         let fps = project.fps
         let frames = preview_video_samples(options, project.duration, fps)?
         preview_timing("prepare", start_project, true, .None)
-        let source = PreviewVideoSource.Project { doc, project: move project, first: 0, cameras: [camera] }
+        // Frame-aligned trims must hit STEP keys exactly. Keep arbitrary
+        // subframe starts and legacy seconds-only projects on the old path.
+        let first: Option<u64> = .None
+        if project.timeline.has_frames {
+            let start = try scene_frame(options.time, fps)
+            first = start.ok()
+        }
+        let source = PreviewVideoSource.Project { doc, project: move project, first, cameras: [camera] }
         publish_preview_video(source, .None, options, fps, frames)?
     } else {
         let frame = preview_frame(doc, project, camera, options.width, options.height, options.time)?

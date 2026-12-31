@@ -143,6 +143,8 @@ bloodforge stage inspect out/room.glb --time 1.5
 
 **源码版（不含 v0.8.0）**：工程视频可用 `--shots` 替代 `--camera NAME`，按[镜头表](../stage/README.md)切换机位。`--time`、`--end` 用秒表示且须对齐整帧，结束帧不含在内，裁剪不重置动作。
 
+源码版用 `bloodforge stage inspect PROJECT.bfs.json --frame 108` 替代 `--time`，在 `positions` 之外查看镜头 ID、机位名（无镜头表时两者均为 null）、事件帧和 3×4 世界变换矩阵。按[事件关键帧示例](../stage/README.md#event-keys-source-build)声明顶层 `"events":[{"id":"cup_lands","frame":108}]`，在需要的轨道上用 `frames` 替代 `times`，每项为整数帧或单层引用（如 `{"event":"cup_lands","offset":-1}`，即第 107 帧）。事件 ID 唯一，偏移为有符号整数，解算后的键须严格递增。时长须对应整帧，事件、键和检查帧均在 `[0, duration × fps)` 内。切点仍须写整数；含帧轨道的工程不能导出 GLB。
+
 ## 常见问题
 
 - **找不到命令**：检查架构和安装路径，或用解压后的程序绝对路径运行；不要误用源码启动脚本。

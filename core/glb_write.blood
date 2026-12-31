@@ -366,7 +366,7 @@ priv fn glb_track_sampler(mut w: std.json.Writer, mut buffer: GlbBuffer, row: st
 priv fn glb_animation(mut w: std.json.Writer, mut buffer: GlbBuffer, doc: std.json.DocNode,
     mut project: StageProject) fails { StageError } {
     // Validate all original keys with the same rules as inspect. Static TRS is already emitted.
-    let count = animate(doc, project.indices, mut project.nodes, project.duration, 0.0)?
+    let count = animate(doc, project.indices, mut project.nodes, project.timeline, 0.0)?
     if count == 0 { return }
     let .Some(tracks) = doc.get("tracks") else { return }
     w.key("animations")
@@ -377,6 +377,7 @@ priv fn glb_animation(mut w: std.json.Writer, mut buffer: GlbBuffer, doc: std.js
     w.begin_array()
     let elems = tracks.elems()
     while elems.next(tracks) is .Some(track) {
+        if track.get("frames").is_some() { fail StageError { reason: "GLB export does not support tracks with frames" } }
         check_fields(track, ["node", "path", "times", "values", "interpolation"], "track")?
         let name = required_string(track, "node", "track")?
         let path = required_string(track, "path", "track")?

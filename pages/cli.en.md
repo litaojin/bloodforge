@@ -143,6 +143,8 @@ These project clay examples select `--clay` and `--camera`. Stage supports GLB i
 
 **Source build only (not v0.8.0):** For project video use `--shots` instead of `--camera NAME` to follow the [shot list](../stage/README.md). Use frame-aligned seconds for `--time` and exclusive `--end`; trims preserve scene motion.
 
+In the source build, run `bloodforge stage inspect PROJECT.bfs.json --frame 108` instead of `--time` to see the shot ID, camera name (both null without cuts), event frames and 3×4 world matrices alongside positions. [Event keys](../stage/README.md#event-keys-source-build) use `frames` instead of `times` on a track. Each key is an integer or a single reference such as `{"event":"cup_lands","offset":-1}`. Use unique event IDs and strictly increasing resolved keys in `[0, duration × fps)`; duration must span whole frames. Cuts still use literal integers. GLB export refuses frame tracks.
+
 ## Troubleshooting
 
 - **Command not found:** check the architecture and install path, or run the unpacked binary by absolute path. Do not substitute the source-tree launcher.

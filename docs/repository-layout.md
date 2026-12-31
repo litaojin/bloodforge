@@ -102,10 +102,12 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | Perspective clipping, depth-buffer rasterization and clay face shading. |
 | [`core/preview_video.blood`](../core/preview_video.blood) | Samples the timeline and streams RGB frames to FFmpeg for H.264 MP4. |
 | [`core/stage_output.blood`](../core/stage_output.blood) | Publishes staged outputs without replacing existing files. |
+| [`core/stage_events.blood`](../core/stage_events.blood) | Resolve named events and frame offsets into validated animation keys. |
 | [`core/stage_transform.blood`](../core/stage_transform.blood) | Native transform matrices, camera orientation, and keyframe interpolation. |
 | [`core/stage_validation.blood`](../core/stage_validation.blood) | Validates native scene inputs such as cameras, lights, textures, materials, and mesh bindings. |
 | [`core/main_tests.blood`](../core/main_tests.blood) | Native Blood tests for the geometry implementation. |
 | [`core/tests/test_core.py`](../core/tests/test_core.py) | Runs the compiled program to check winding, topology, transforms, and malformed input. |
+| [`core/tests/test_events.py`](../core/tests/test_events.py) | Frame inspection, event-driven contact, trim timing and rejected references. |
 | [`core/tests/test_stage.py`](../core/tests/test_stage.py) | Subprocess tests for the native Stage executable, including invalid projects and unsafe asset paths. |
 | [`core/tests/test_launcher.py`](../core/tests/test_launcher.py) | Verifies the shell launcher and native CLI without a Python runtime on `PATH`. |
 | [`glb-animation.glb`](../core/tests/fixtures/glb-animation.glb), [`glb-animation.oracle.json`](../core/tests/fixtures/glb-animation.oracle.json) | Reference GLB and expected samples for independent animation reader coverage. |
