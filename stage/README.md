@@ -26,7 +26,7 @@ Project snapshots require `--camera NAME`. For video choose either that single-c
 ]
 ```
 
-Run `bin/bloodforge stage video COPY/room.bfs.json --clay --shots --time 1 --end 3 -o out/walk.mp4` for just the second shot; omit both trims for the edit. The ordered list must cover `[0, duration × fps)` exactly once with nonempty integer ranges, existing camera names and unique IDs (`[A-Za-z_][A-Za-z0-9_-]*`). Duration and both trims in seconds must land on frames. Frame 24 samples all tracks at one second even when it opens the output. The list controls native preview, not GLB export.
+Run `bin/bloodforge stage video COPY/room.bfs.json --clay --shots --time 1 --end 3 -o out/walk.mp4` for just the second shot; omit both trims for the edit. The ordered list must cover `[0, duration × fps)` exactly once with nonempty integer ranges, existing camera names and unique IDs (`[A-Za-z_][A-Za-z0-9_-]*`). Duration and both trims in seconds must land on frames. Frame 24 samples all tracks at one second even when it opens the output. The list controls native preview and project numeric passes, not GLB export.
 
 `--clay` previews geometry and samples camera and object animation with uniform face shading. On Linux, project video also supports experimental `--lit-color --backend egl` or explicitly selected `egl-software`. It uploads mesh geometry and textures once, then samples the same camera and parent-child animation as clay. It uses the first authored directional light and first authored point light in node order (linear RGB color × intensity), plus a fixed ambient term. The directional light emits along local −Z and its world-space shadow map redraws when mesh transforms or its direction change. When neither light is present, the built-in directional light is used. Additional directionals, additional points and spots are reported and skipped; transparency, metallic and roughness shading are not evaluated. `--timings` includes transform sampling, any shadow redraw, draw and readback in each `egl_render` frame; input, preparation, static upload and encoding are measured separately.
 
@@ -101,6 +101,30 @@ bloodforge stage review edit.bfs.json --notes notes.json --format ass --debug > 
 - JSON v1 reports `expected_frame`, nullable `actual_frame` and `delta_frames` (actual − expected), and `frames` with zero-based scene and local clocks, shot, camera, intent, containment, signed gap and countdown (expected − frame). Debug adds the world bottom bounds centre and its displacement from the previous sample in metres (no step at frame zero). A mismatch is data, exit 0. Usage errors exit 2; invalid inputs exit 1 before stdout.
 - SRT uses nearest milliseconds. ASS floors absolute boundaries to centiseconds at 1280×720. Install Noto Sans CJK SC or a suitable player fallback for Chinese. White is intent, green a measured pass from contact onward, red a failed check. No fonts are embedded.
 - Limits: 4 MiB scene, 1 MiB each notes and geometry, one million mesh vertices, 512 MiB scene bytes × frames, five million (nodes + track keys + contact vertices) × frames. Existing Stage duration and fps limits apply.
+
+## Project numeric passes (source build)
+
+Use one CPU pass per command. These exports follow `--shots`, not a camera override. For all 144 frames of Night Shift:
+
+```sh
+mkdir -p out
+scene=examples/night-shift/night.bfs.json
+bin/bloodforge stage video "$scene" --shots --linear-depth   --width 320 --height 180 -o out/night.bdepth
+bin/bloodforge stage video "$scene" --shots --camera-normals --width 320 --height 180 -o out/night.bnormals
+bin/bloodforge stage video "$scene" --shots --object-ids     --width 320 --height 180 -o out/night.bids
+```
+
+Add `--time 1 --end 3` to each for scene frames 24–71. Both endpoints are frame-aligned seconds; the end is exclusive. Each v1 file uses the binary layout below. `frames` records clip-relative `index`, zero-based scene `source_frame`, `shot` ID and `camera` name. The event clock, hierarchy, clipping, pixel centres and strict depth test are the CPU Clay preview's. All project meshes are opaque; no Blender material policy, lighting or RGB interpretation applies. Zero means background in every pass.
+
+- `.bdepth`: positive camera −Z metres, not ray length. One project unit is one metre (`meters_per_project_unit: 1` replaces `meters_per_blender_unit`). `near_m` and `far_m` follow the selected camera.
+- `.bnormals`: winding-defined unit triangle normals in camera axes (right, up, backward), not face-forwarded. Both float passes store little-endian PFM frames bottom row first.
+- `.bids`: raw top-first little-endian uint32 frames. `objects` maps consecutive IDs from 1 to `.bf` mesh names in definition order, including invisible meshes. Cuts and trims preserve IDs; reordering geometry can change them.
+
+Use new output paths. The writer checks close before atomic no-clobber publication; handled errors remove staging. No FFmpeg, EGL, preview modes, workers, timings, extended work or resume. Active cameras must be rigid in world space (no inherited scale or shear). Dimensions are 32–1920 each, default 640×360. Each command is limited to 1,800 frames, 400 million output pixels and a 512 MiB complete file. Input limits: 4 MiB project, 1 MiB geometry, one million vertices, 1,024 bytes per exported label. Across selected frames: 512 MiB project bytes × frames, five million node/key samples, 30 million projected vertices and 30 million triangles (20 million per frame), 150 million raster candidates. Shorten the trim or simplify the scene if refused.
+
+**源码版工程数值通道**：以上三条命令分别输出《夜班》整片；各加 `--time 1 --end 3` 可取第 24–71 帧。起止秒数须对齐整帧，不含结束帧。`frames` 记录片内 `index`、从零开始的工程帧 `source_frame`、镜头 `shot` 和机位 `camera`。沿用 CPU 白模的事件时钟、层级、裁剪与深度判定，网格视为不透明。深度为相机 −Z 轴向米数（每工程单位一米），法线按三角形绕序，轴向右、上、后；两者为自底向上的小端浮点 PFM。ID 为自顶向下的小端 uint32，`objects` 按 `.bf` 定义顺序从 1 编号，切镜与裁剪不重排。各通道背景均为零。
+
+必须用 `--shots`，每次只选一个通道。机位世界变换不得缩放或剪切；无需编码器，不混用预览、后端、并行、计时或扩展预算选项。每轴 32–1920，默认 640×360；每次最多 1,800 帧、4 亿像素、512 MiB。工程及几何文件分别限 4 和 1 MiB，最多百万顶点，导出名称每项最多 1,024 字节。裁剪范围内工程字节数乘帧数不超过 512 MiB，节点和键采样最多 500 万，顶点投影及三角形各 3,000 万（单帧三角形最多 2,000 万），光栅候选量 1.5 亿。超限则拒绝，成功关闭才发布，不覆盖旧文件。
 
 ## Night Shift
 
@@ -253,7 +277,7 @@ bin/bloodforge stage video core/tests/fixtures/camera-cuts-three-shot.blend \
   --clay --time .5 --end 2.25 -o out/cuts-clay.mp4
 ```
 
-`--linear-depth` writes a single `.bdepth` file without FFmpeg. It uses the same serial CPU camera sampling, cuts, clipping, raster pixel centres and resolution defaults/overrides as the clay MP4 at the same settings, but uses the [data-pass surface policy](#data-pass-surface-policy) below. Project input, stills, EGL, simultaneous preview modes, `--cpu-frame-workers`, `--extended-work`, and `--timings` are not supported for this pass.
+`--linear-depth` writes a single `.bdepth` file without FFmpeg. It uses the same serial CPU camera sampling, cuts, clipping, raster pixel centres and resolution defaults/overrides as the clay MP4 at the same settings, but uses the [data-pass surface policy](#data-pass-surface-policy) below. For project input use `--shots` as above. Stills, EGL, simultaneous preview modes, `--cpu-frame-workers`, `--extended-work`, and `--timings` are not supported for this pass.
 
 Depth is **positive forward distance along camera local −Z, in metres**, not radial distance or normalized device depth. It is computed from the winning raster sample (`near/Z`) before any interpretation of RGB. `None` scene units use the convention 1 Blender unit = 1 m; Metric and Imperial use the saved Blender `scale_length` in metres per Blender unit. A pixel with no surviving surface is exactly positive `0.0` (all-zero bits). Positive samples are rounded to IEEE-754 binary32 and stored losslessly; a positive sample that would round to zero or infinity is an error.
 
@@ -295,7 +319,7 @@ The normal is the cross product of the triangle's edges after the raster's model
 2. That many bytes of UTF-8 JSON. The manifest has `format: "bloodforge-camera-normals-v1"`, `width`, `height`, integer `fps`, `space: "camera"`, `axes: ["right","up","backward"]`, `normal: "winding-geometric-triangle"`, `background: [0,0,0]`, and `frame_bytes` (complete byte length of each PFM). Ordered `frames` entries give the clip `index`, signed saved Blender `source_frame`, and `camera` object name. Clip-relative playback time is `index / fps`.
 3. One RGB PFM per entry with no separators or trailer: ASCII `PF\nWIDTH HEIGHT\n-1.0\n`, then `width × height` little-endian binary32 triples in X, Y, Z order. Rows are bottom to top and columns left to right, with the same pixel centres and frame offset formula as `.bdepth`. The RGB slots contain numbers, not colors.
 
-This pass also uses the native video limits and a 512 MiB cap on the complete file. It uses the same staging, checked close and atomic no-clobber publication as depth, with no FFmpeg dependency. It is exclusive with depth and preview modes and does not support stills, project files, EGL, CPU frame workers, extended work or timings.
+This pass also uses the native video limits and a 512 MiB cap on the complete file. It uses the same staging, checked close and atomic no-clobber publication as depth, with no FFmpeg dependency. It is exclusive with depth and preview modes and does not support stills, EGL, CPU frame workers, extended work or timings.
 
 ## Aligned object IDs (source build)
 
@@ -314,7 +338,7 @@ IDs are assigned once before face/material filtering, starting at 1 in saved sce
 2. That many bytes of UTF-8 JSON. Required manifest fields: `format: "bloodforge-object-ids-v1"`, `width`, `height`, integer `fps`, `encoding: "u32le"`, `row_order: "top-to-bottom"`, `background: 0`, and `frame_bytes: 4 * width * height`. `objects` lists `{ "id": N, "name": "saved object name" }` in ascending ID order. Each ordered `frames` entry contains the zero-based clip `index`, signed saved Blender `source_frame`, and `camera` object name. Clip-relative playback time is `index / fps`.
 3. Raw frames, with no frame headers, separators, or trailer. Each pixel is one unsigned 32-bit little-endian integer, rows top to bottom and columns left to right. Pixel `(x,y)` samples `(x+0.5,y+0.5)` and begins at byte `12 + json_byte_count + index * frame_bytes + 4 * (y * width + x)`.
 
-Native video limits and the 512 MiB cap on the complete file apply. Output uses the same checked-close, atomic no-clobber publication as depth and normals, without FFmpeg. The mode is exclusive with other passes and previews, and does not support stills, project files, EGL, CPU frame workers, extended work or timings.
+Native video limits and the 512 MiB cap on the complete file apply. Output uses the same checked-close, atomic no-clobber publication as depth and normals, without FFmpeg. The mode is exclusive with other passes and previews, and does not support stills, EGL, CPU frame workers, extended work or timings.
 
 ## Exchange limits
 

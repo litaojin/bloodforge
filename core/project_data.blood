@@ -1,0 +1,115 @@
+namespace bloodforge
+
+// All meshes are submitted once per frame, in geometry-file order. Charge
+// projection and clipping up front, candidate work as the shared raster runs.
+priv fn check_project_data_work(project: StageProject, frames: u64, options: PreviewOptions) fails { StageError } {
+    if frames == 0 || frames > 1800 || options.width*options.height > 400000000/frames {
+        fail StageError { reason: "project data work limit exceeded (1800 frames, 400 million frame pixels)" }
+    }
+    let samples = project.nodes.len()
+    for keys in project.timeline.keys { samples += keys.len() }
+    if samples*frames > 5000000 { fail StageError { reason: "project data: frame sampling limit exceeded" } }
+    let projections = BLEND_VIDEO_GEOMETRY_WORK/frames
+    let triangles = std.num.min(BLEND_VIDEO_FRAME_TRIANGLES, projections)
+    for mesh in project.meshes.objects {
+        if mesh.vertices.len() > projections || mesh.faces.len() > triangles {
+            fail StageError { reason: "project video geometry work limit exceeded; shorten the trim or simplify geometry" }
+        }
+        projections -= mesh.vertices.len()
+        triangles -= mesh.faces.len()
+    }
+}
+
+// Preview deliberately inverts the full camera transform. In a scaled or
+// sheared camera basis that Z is not an axial distance in project metres.
+priv fn check_data_camera(world: StageMatrix) fails { StageError } {
+    for i in 0..3 {
+        for j in i..3 {
+            let expected = if i == j { 1.0 } else { 0.0 }
+            let dot = preview_dot(world.rows[i], world.rows[j])
+            if !std.f64.is_finite(dot) || std.f64.abs(dot-expected) > 1e-9 {
+                fail StageError { reason: "project data requires a rigid camera transform (including parents)" }
+            }
+        }
+    }
+}
+
+// Bound repeated labels before JSON escaping and serialization.
+priv fn check_data_label(name: str) fails { StageError } {
+    if name.len() > 1024 { fail StageError { reason: "project data label exceeds 1024 bytes" } }
+}
+
+priv fn project_data_manifest(project: StageProject, cameras: Vec<PreviewCamera>, first: u64,
+                              options: PreviewOptions, frame_bytes: u64) -> std.bytes.Bytes fails { StageError } {
+    let w = std.json.Writer.new()
+    begin_data_manifest(mut w, options, project.fps)
+    if options.data_pass == .ObjectIds {
+        w.key("objects")
+        w.begin_array()
+        for i in 0..project.meshes.objects.len() {
+            let name = project.meshes.objects[i].name
+            check_data_label(name)?
+            w.begin_object()
+            w.field_u64("id", i+1)
+            w.field_str("name", name)
+            w.end_object()
+        }
+        w.end_array()
+    } else if options.data_pass == .LinearDepth {
+        w.field_f64("meters_per_project_unit", 1.0)
+    }
+    w.field_u64("frame_bytes", frame_bytes)
+    w.key("frames")
+    w.begin_array()
+    let shot: u64 = 0
+    for i in 0..cameras.len() {
+        let frame = first+i
+        while project.shots[shot].end <= frame { shot += 1 }
+        let camera = cameras[i]
+        let name = project.nodes[camera.index].name
+        check_data_label(name)?
+        check_data_label(project.shots[shot].id)?
+        w.begin_object()
+        w.field_u64("index", i)
+        w.field_u64("source_frame", frame)
+        w.field_str("camera", name)
+        w.field_str("shot", project.shots[shot].id)
+        if options.data_pass == .LinearDepth {
+            w.field_f64("near_m", camera.near)
+            w.field_f64("far_m", camera.far)
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    std.json.Writer.finish_bytes(move w)
+}
+
+priv fn write_project_data(staging: std.sys.AtomicFile, manifest: std.bytes.Bytes, layout: DataLayout,
+                           doc: std.json.DocNode, project: StageProject, cameras: Vec<PreviewCamera>, first: u64, options: PreviewOptions)
+    needs { std.sys.Fs, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    write_data_header(staging, manifest, layout.magic)?
+    let remaining = PREVIEW_CANDIDATE_PIXELS
+    for i in 0..cameras.len() {
+        let raster = video_raster_buffers(options, remaining)
+        draw_project(mut raster, doc, project, cameras[i], project_frame_time(first, i, project.fps), true)?
+        remaining -= raster.samples
+        write_data_frame(staging, layout, options, raster, cameras[i].near)?
+    }
+}
+
+priv fn publish_project_data(doc: std.json.DocNode, project: StageProject, cameras: Vec<PreviewCamera>, first: u64, options: PreviewOptions)
+    needs { std.sys.Fs, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    check_project_data_work(project, cameras.len(), options)?
+    let layout = data_layout(options)
+    let manifest = project_data_manifest(project, cameras, first, options, layout.frame_bytes)?
+    check_data_size(layout, manifest, cameras.len(), options)?
+    let staging = std.sys.AtomicFile.create(options.output, 384)?
+    write_project_data(staging, manifest, layout, doc, project, cameras, first, options) catch {
+        err => {
+            std.sys.AtomicFile.abort(move staging)
+            fail err
+        }
+    }
+    publish_data_file(move staging, options.output)?
+}

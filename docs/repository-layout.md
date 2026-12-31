@@ -100,6 +100,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/vendor/README.md`](../core/native/vendor/README.md) | Decoder provenance and local memory-limit changes. |
 | [`core/preview.blood`](../core/preview.blood) | Native clay preview options, scene preparation and in-process PNG encoding. |
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | Perspective clipping, depth-buffer rasterization and clay face shading. |
+| [`core/project_data.blood`](../core/project_data.blood), [`core/blend_depth.blood`](../core/blend_depth.blood) | Shot-list data manifests and work limits; shared v1 data writer and checked publication. |
 | [`core/preview_video.blood`](../core/preview_video.blood) | Samples the timeline and streams RGB frames to FFmpeg for H.264 MP4. |
 | [`core/stage_output.blood`](../core/stage_output.blood) | Publishes staged outputs without replacing existing files. |
 | [`core/stage_events.blood`](../core/stage_events.blood) | Resolve named events and frame offsets into validated animation keys. |
@@ -117,6 +118,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_glb_read.py`](../core/tests/test_glb_read.py) | Native GLB reader tests, including malformed and unsupported input. |
 | [`core/tests/test_glb_write.py`](../core/tests/test_glb_write.py) | Native export content, portability, and output safety tests. |
 | [`core/tests/test_preview.py`](../core/tests/test_preview.py) | Native preview tests for clipping, occlusion, encoding and failure handling. |
+| [`core/tests/test_project_passes.py`](../core/tests/test_project_passes.py) | Independent binary readback of moving winners, clipped normals, trims, cuts and refusal cleanup. |
 | [`core/tests/test_blend_inspect.py`](../core/tests/test_blend_inspect.py) | Verifies native Blender inventory, compressed/raw parity, and invalid-input handling. |
 | [`core/tests/test_blend_color.py`](../core/tests/test_blend_color.py) | Checks saved-frame base colors, packed textures, clipping, and occlusion. |
 | [`core/tests/test_static_color.py`](../core/tests/test_static_color.py) | Compares cross-version saved material regions with an independent projected ray oracle. |

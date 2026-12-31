@@ -27,12 +27,17 @@ priv enum PreviewVideoSource {
     Blend(BlendVideoTimeline),
 }
 
+// Divide the absolute frame once: adding two rounded seconds can miss a STEP key.
+priv fn project_frame_time(first: u64, index: u64, fps: u64) -> f64 {
+    (first + index).to_f64()/fps.to_f64()
+}
+
 priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u64, i: u64, mut state: BlendVideoRender, prepared: ProjectEgl)
     -> PreviewFrame needs { BeautyCpu, PreviewTextureRead, std.sys.Stdio } fails { StageError } {
     match source {
         .Project { doc, project, first, cameras } => {
             let camera = if options.shots { cameras[i] } else { cameras[0] }
-            let time = if first is .Some(start) { (start + i).to_f64()/fps.to_f64() }
+            let time = if first is .Some(start) { project_frame_time(start, i, fps) }
                        else { options.time + i.to_f64()/fps.to_f64() }
             if state.egl != 0 { project_egl_frame(doc, project, camera, time, state.egl, prepared, options.width, options.height)? }
             else { preview_frame(doc, project, camera, options.width, options.height, time)? }

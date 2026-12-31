@@ -105,7 +105,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
         if flag == "--shots" && video && !blend { options.shots = true; continue }
         if flag == "--clay" { continue }
         if flag == "--linear-depth" || flag == "--camera-normals" || flag == "--object-ids" {
-            if !video || !blend { fail StageError { reason: "$flag requires native .blend video" } }
+            if !video { fail StageError { reason: "$flag requires native .blend video" } }
             if options.data_pass != .Off {
                 fail StageError { reason: "--linear-depth, --camera-normals and --object-ids are mutually exclusive" }
             }
@@ -157,6 +157,9 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
             .CameraNormals => "--camera-normals",
             .ObjectIds => "--object-ids",
             .Off => "",
+        }
+        if !blend && !options.shots {
+            fail StageError { reason: "$flag requires native .blend video or project video with --shots" }
         }
         if seen.contains("--clay") || options.color || options.layout {
             fail StageError { reason: "$flag is exclusive with --clay, --color, --layout and --lit-color" }
@@ -210,7 +213,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     if options.width < 32 || options.width > 1920 || options.height < 32 || options.height > 1920 {
         fail StageError { reason: "resolution dimensions must be from 32 to 1920" }
     }
-    if video && (options.width % 2 != 0 || options.height % 2 != 0) {
+    if video && options.data_pass == .Off && (options.width % 2 != 0 || options.height % 2 != 0) {
         fail StageError { reason: "MP4 requires even width and height" }
     }
     options
@@ -295,12 +298,13 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
     let output = options.output
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
     let start = preview_timing_start(options.timings)
-    let source = std.sys.Fs.read_text(path)?
+    let data_pass = options.data_pass != .Off
+    let source = if data_pass { std.sys.Fs.read_regular_bounded(path, 4194304)?.to_str()? } else { std.sys.Fs.read_text(path)? }
     let parsed = std.json.Doc.parse(source)?
     preview_timing("input", start, true, .None)
     let start_project = preview_timing_start(options.timings)
     let doc = parsed.root()
-    let project = load_stage_project(doc, path)?
+    let project = load_stage_inputs(doc, path, data_pass)?
     if options.time > project.duration { fail StageError { reason: "time must be within the scene duration" } }
     if options.shots {
         let fps = project.fps
@@ -320,6 +324,14 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
             }
         }
         preview_timing("prepare", start_project, true, .None)
+        if data_pass {
+            // As for review, bound traversal of track keys and copied node labels.
+            if source.len()*(stop-first) > 536870912 {
+                fail StageError { reason: "project data: scene bytes times frames exceeds 512 MiB" }
+            }
+            publish_project_data(doc, project, cameras, first, options)?
+            return
+        }
         let source = PreviewVideoSource.Project { doc, project: move project, first: .Some(first), cameras: move cameras }
         publish_preview_video(source, .None, options, fps, stop - first)?
         return
@@ -355,6 +367,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
         let selection = if video { "(--camera NAME | --shots)" } else { "--camera NAME" }
         std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json $selection [--time SECONDS]$end [--width W] [--height H] $mode -o OUTPUT.$extension")
         if video {
+            std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --shots (--linear-depth | --camera-normals | --object-ids) [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.(bdepth|bnormals|bids)")
             std.sys.Stdio.eprintln("       bloodforge stage preflight FILE.blend (--clay | --color | --lit-color --backend BACKEND) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--timings] [--extended-work] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("         CPU .blend video also accepts --cpu-frame-workers (1 | 2); default 1")
