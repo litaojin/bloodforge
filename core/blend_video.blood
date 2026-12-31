@@ -264,9 +264,11 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
     -> Vec<BlendVideoObject> needs { std.sys.Stdio } fails { StageError } {
     let objects: Vec<BlendVideoObject> = []
     let pose_budget: u64 = 65536
+    let location_key_budget: u64 = 4000000
     let shape_seen = false
     let legacy = allow_preview_geometry && ctx.blocks.version is .V45
     let parent_preview = legacy || (allow_preview_geometry && ctx.blocks.version is .V53)
+    let mesh_location = allow_preview_geometry && ctx.blocks.version is .V52 && options.color && options.egl_backend == 0
     let seen: Set<u64> = Set.new()
     let materials: Set<u64> = Set.new()
     let geometry: u64 = 0
@@ -278,13 +280,16 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         let row = blend_record(ctx.dna, ob, "Object")?
         let kind = blend_integer(data, ctx.dna, row, "type")?
         // A saved render-hidden object may be visible on other frames.
-        if !legacy && !(kind == 0 && parent_preview) && kind != 10 && kind != 11 && blend_pointer(data, ctx.dna, row, "adt")? != 0 {
+        let object_action = if !legacy && (kind == 10 || kind == 11 || (kind == 0 && parent_preview)) { false }
+                            else { blend_pointer(data, ctx.dna, row, "adt")? != 0 }
+        let location_track = kind == 1 && mesh_location && object_action
+        if !legacy && !location_track && object_action {
             if kind == 2 && allow_preview_geometry { fail blend_video_curve_error("object animation or drivers") }
             fail blend_video_error("static mesh scenes cannot have object animation outside the cameras")
         }
         let hidden = (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0
-        let animated = legacy && blend_pointer(data, ctx.dna, row, "adt")? != 0
-        if hidden && !animated { continue }
+        if hidden && location_track { fail blend_video_error("Blender 5.2 animated meshes must be render-visible") }
+        if hidden && !(legacy && object_action) { continue }
         // Base.flag folds in the saved object's hide_render. Its animation
         // can undo that restriction, never the collection's. Non-Base links
         // already went through the render-filtered collection walk.
@@ -335,6 +340,7 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
             fail blend_video_error("only static mesh geometry is supported")
         }
         let stack = blend_list(data, ctx.dna, row, "modifiers")?
+        if location_track && stack.first != 0 { fail blend_video_error("Blender 5.2 animated meshes must have no modifiers") }
         let parented = blend_pointer(data, ctx.dna, row, "parent")? != 0
         if parented && ctx.blocks.version is .V53 && !parent_preview {
             fail blend_video_error("parent transforms require a Clay, Color or lit Color preview")
@@ -431,7 +437,14 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         }
         // Assign once per distinct saved object, before any face/material filtering.
         let object_id = if options.data_pass == .ObjectIds { (objects.len() + 1).to_u32() } else { 0 }
-        objects.push(BlendVideoObject { object_id, object: ob, morph, tint: move tint, geometry: mesh, matrix: blend_local_matrix(data, ctx.dna, row)?,
+        let matrix = blend_local_matrix(data, ctx.dna, row)?
+        let poses: Vec<StageMatrix> = []
+        if location_track {
+            if frames > pose_budget { fail blend_video_error("mesh location sampling work limit exceeded") }
+            pose_budget -= frames
+            poses = blend_mesh_location_frames(data, ctx, ob, row, matrix, first, frames, mut location_key_budget)?
+        }
+        objects.push(BlendVideoObject { object_id, object: ob, morph, tint: move tint, geometry: mesh, matrix, poses: move poses,
                                        bevel, weighted_normal })
     }
     let cache = BlendTrackCache { first, frames }

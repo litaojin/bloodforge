@@ -58,7 +58,11 @@ priv fn blend_single_action_item(data: [u8], ctx: BlendContext, action: BlendBlo
 }
 
 @derive(Copy)
-priv enum BlendTransformTarget { Camera, ParentLocation, ParentQuaternion }
+priv enum BlendTransformTarget { Camera, ParentLocation, ParentQuaternion, MeshLocation }
+
+priv fn blend_transform_subject(target: BlendTransformTarget) -> str {
+    match target { .Camera => "camera", .MeshLocation => "mesh Object", _ => "EMPTY" }
+}
 
 priv fn blend_validate_fcurve(data: [u8], ctx: BlendContext, action: BlendBlock, row: BlendRecord,
                                subject: str, discrete: bool) fails { StageError } {
@@ -84,7 +88,7 @@ priv fn blend_validate_fcurve(data: [u8], ctx: BlendContext, action: BlendBlock,
 priv fn blend_transform_curve(data: [u8], ctx: BlendContext, action: BlendBlock, row: BlendRecord, target: BlendTransformTarget)
     -> BlendCameraCurve fails { StageError } {
     let dna = ctx.dna
-    let subject = if target is .Camera { "camera" } else { "EMPTY" }
+    let subject = blend_transform_subject(target)
     blend_validate_fcurve(data, ctx, action, row, subject, false)?
     let path = blend_owned_required(ctx, action, blend_pointer(data, dna, row, "rna_path")?, "$subject F-curve path")?
     let axis = blend_integer(data, dna, row, "array_index")?
@@ -98,6 +102,7 @@ priv fn blend_transform_curve(data: [u8], ctx: BlendContext, action: BlendBlock,
     } else if target is .Camera && axis < 3 && path.len == 15 && blend_tag(data, path.at, "rotation_euler") && data[path.at+14] == 0 {
         3 + axis.to_u64()
     } else {
+        if target is .MeshLocation { fail blend_video_error("Blender 5.2 mesh animation supports only location keys") }
         if !(target is .Camera) { fail blend_video_error("unsupported EMPTY transform channel or rotation mode") }
         fail blend_video_error("$subject F-curves may target only location and rotation_euler")
     }
@@ -210,7 +215,7 @@ priv fn blend_direct_key_action(data: [u8], ctx: BlendContext, adt: BlendRecord,
 priv fn blend_transform_curves(data: [u8], ctx: BlendContext, object: BlendBlock, row: BlendRecord,
                                target: BlendTransformTarget) -> Vec<BlendCameraCurve> fails { StageError } {
     let dna = ctx.dna
-    let subject = if target is .Camera { "camera" } else { "EMPTY" }
+    let subject = blend_transform_subject(target)
     let adt_addr = blend_pointer(data, dna, row, "adt")?
     if adt_addr == 0 { fail blend_video_error("$subject has no direct transform action") }
     let adt = blend_record(dna, blend_owned_required(ctx, object, adt_addr, "$subject AnimData")?, "AnimData")?
@@ -226,7 +231,7 @@ priv fn blend_transform_curves(data: [u8], ctx: BlendContext, object: BlendBlock
         fail blend_video_error("$subject action slot does not match the Object and channel bag")
     }
     let count = blend_integer(data, dna, bag, "fcurve_array_num")?
-    let limit: i64 = match target { .Camera => 6, .ParentLocation => 3, .ParentQuaternion => 7 }
+    let limit: i64 = match target { .Camera => 6, .ParentLocation | .MeshLocation => 3, .ParentQuaternion => 7 }
     if count < 1 || count > limit { fail blend_video_error("invalid transform F-curve count (limit $limit)") }
     let pointers = blend_action_ptrs(data, ctx, action, bag, "fcurve_array", count.to_u64())?
     let curves: Vec<BlendCameraCurve> = []
@@ -333,7 +338,7 @@ priv fn blend_camera_bezier(a: BlendCameraKey, b: BlendCameraKey, frame: f64) ->
     (y[0] + t*y[1] + t*t*y[2] + t*t*t*y[3]).to_f64()
 }
 
-priv fn blend_camera_value(keys: Vec<BlendCameraKey>, frame: f64) -> f64 {
+priv fn blend_camera_value(keys: Vec<BlendCameraKey>, frame: f64, blender_linear: bool = false) -> f64 {
     if frame <= keys[0].frame { return keys[0].value }
     let lo: u64 = 0
     let hi = keys.len() - 1
@@ -347,7 +352,14 @@ priv fn blend_camera_value(keys: Vec<BlendCameraKey>, frame: f64) -> f64 {
     if frame == a.frame { return a.value }
     match a.interpolation {
         .Constant => a.value,
-        .Linear => std.f64.lerp(a.value, b.value, (frame - a.frame)/(b.frame - a.frame)),
+        .Linear => if blender_linear {
+            // Match Blender's binary32 easing order: multiply before dividing.
+            let begin = a.value.to_f32()
+            let change = b.value.to_f32() - begin
+            let time = frame.to_f32() - a.frame.to_f32()
+            let duration = b.frame.to_f32() - a.frame.to_f32()
+            (change*time/duration + begin).to_f64()
+        } else { std.f64.lerp(a.value, b.value, (frame - a.frame)/(b.frame - a.frame)) },
         .Bezier => blend_camera_bezier(a, b, frame),
     }
 }

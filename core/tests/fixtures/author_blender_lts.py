@@ -52,11 +52,45 @@ s.timeline_markers.new('Start', frame=1).camera = a
 s.timeline_markers.new('Cut', frame=4).camera = b
 s.frame_set(1)
 save('cut')
+marker.location.y = .12
+marker.delta_location.x = .15
+marker.scale.x = .9
 for frame, x in ((1, -1), (6, 1)):
     marker.location.x = x
-    marker.keyframe_insert(data_path='location', frame=frame)
+    marker.keyframe_insert(data_path='location', index=0, frame=frame)
 s.frame_set(1)
 save('motion')
+if version.startswith('5.2.'):
+    for frame, angle in ((1, 0), (6, .3)):
+        marker.rotation_euler.z = angle
+        marker.keyframe_insert(data_path='rotation_euler', index=2, frame=frame)
+    s.frame_set(1)
+    save('rotation')
+    marker.animation_data_clear()
+    marker.rotation_euler.z = 0
+    # At 2**24, adding one to the float32 delta rounds back to the delta.
+    a.location.x = b.location.x = marker.delta_location.x = 2**24
+    for frame, x in ((1, 0), (6, 1)):
+        marker.location.x = x
+        marker.keyframe_insert(data_path='location', index=0, frame=frame)
+    s.frame_set(1)
+    save('precision')
+    marker.animation_data_clear()
+    marker.location.y = 0
+    marker.scale = (.03, .03, 1)
+    marker.delta_location.x = -266666.6875
+    for cam in (a, b):
+        cam.location = (0, 0, .25)
+        cam.data.clip_start = .01
+    for frame, x in ((1, 800000), (4, -800000)):
+        marker.location.x = x
+        marker.keyframe_insert(data_path='location', index=0, frame=frame)
+    adt = marker.animation_data
+    curve = adt.action.layers[0].strips[0].channelbag(adt.action_slot).fcurves[0]
+    for key in curve.keyframe_points:
+        key.interpolation = 'LINEAR'
+    s.frame_set(1)
+    save('linear')
 
 oracle = {'version': version, 'build': bpy.app.build_hash.decode(), 'samples': {}}
 for path in sorted(out.glob('*.blend')):
@@ -70,8 +104,18 @@ for path in sorted(out.glob('*.blend')):
         ob = bpy.data.objects['Red Marker'].evaluated_get(dg)
         cam = scene.camera.evaluated_get(dg)
         assert ob.is_evaluated and cam.is_evaluated
-        corners = [world_to_camera_view(scene, cam, ob.matrix_world @ v.co) for v in ob.data.vertices]
-        points = [(float(p.x*160), float((1-p.y)*96)) for p in corners]
+        if path.name.startswith('precision'):
+            # Compose into view space first so the oracle measures Blender's
+            # evaluated translation without rounding the world-space vertices.
+            view = cam.matrix_world.inverted() @ ob.matrix_world
+            projection = cam.calc_matrix_camera(dg, x=160, y=96)
+            points = []
+            for v in ob.data.vertices:
+                p = projection @ (view @ v.co).to_4d()
+                points.append(((p.x/p.w + 1)*80, (1 - p.y/p.w)*48))
+        else:
+            corners = [world_to_camera_view(scene, cam, ob.matrix_world @ v.co) for v in ob.data.vertices]
+            points = [(float(p.x*160), float((1-p.y)*96)) for p in corners]
         samples.append({'frame': frame, 'camera': scene.camera.name,
                         'bounds': [min(x for x,y in points), min(y for x,y in points),
                                    max(x for x,y in points), max(y for x,y in points)]})
