@@ -1,0 +1,108 @@
+namespace bloodforge
+
+// Stage coordinates in metres. This is a discrete landing test, not collision simulation.
+priv const CONTACT_EPS: f64 = 1e-8
+
+@derive(Copy)
+priv struct ReviewBounds {
+    low: [f64; 3] = [1e9; 3]
+    high: [f64; 3] = [-1e9; 3]
+}
+
+@derive(Copy)
+priv struct ContactSample {
+    position: [f64; 3]
+    gap: f64
+    contained: bool
+}
+
+priv struct Landing {
+    samples: Vec<ContactSample>
+    actual: Option<u64> = .None
+    clean: bool = true
+}
+
+priv fn contact_mesh(project: StageProject, name: str, surface: bool) -> u64 fails { StageError } {
+    for i in 0..project.meshes.objects.len() {
+        let mesh = project.meshes.objects[i]
+        if mesh.name == name {
+            if mesh.primitive == "box" || (!surface && mesh.primitive == "cylinder") { return i }
+            fail StageError { reason: "contact: expected box surface and box or cylinder object" }
+        }
+    }
+    fail StageError { reason: "contact: unknown mesh $name" }
+}
+
+// Both primitives have two rings in the same order, followed (cylinder only)
+// by cap centres. Check the actual faces, not merely overlap of two AABBs.
+priv fn contact_bounds(mesh: Mesh, matrix: StageMatrix, surface: bool) -> ReviewBounds fails { StageError } {
+    let transform = basis(mesh)
+    let bounds = ReviewBounds {}
+    let ring = if mesh.primitive == "box" { 4 } else { (mesh.vertices.len()-2)/2 }
+    let origin: [f64; 4] = [0.0; 4]
+    let edge: [f64; 2] = [0.0; 2]
+    let upper = 0.0
+    for i in 0..mesh.vertices.len() {
+        let point = preview_vertex(matrix, world(transform, mesh.translation, mesh.vertices[i]))?
+        for axis in 0..3 {
+            if std.f64.abs(point[axis]) > 100000.0 { fail StageError { reason: "contact: coordinate outside limits" } }
+            bounds.low[axis] = std.num.min(bounds.low[axis], point[axis])
+            bounds.high[axis] = std.num.max(bounds.high[axis], point[axis])
+        }
+        if i == 0 { origin = point }
+        if i == ring { upper = point[2] }
+        let bottom = i < ring || i == 2*ring
+        if std.f64.abs(point[2] - (if bottom { origin[2] } else { upper })) > 1e-10 {
+            fail StageError { reason: "contact: expected horizontal caps" }
+        }
+        let dx = point[0]-origin[0]
+        let dy = point[1]-origin[1]
+        if i == 1 { edge = [dx, dy] }
+        if i == 2 && edge[0]*dy-edge[1]*dx <= 1e-16 {
+            fail StageError { reason: "contact: degenerate or inverted base" }
+        }
+        // An affine transform gives every corresponding cap pair the same displacement.
+        if i == ring && (std.f64.abs(dx) > 1e-10 || std.f64.abs(dy) > 1e-10) {
+            fail StageError { reason: "contact: expected upright solid" }
+        }
+        if surface && i == 3 {
+            let xy = std.f64.abs(edge[1]) <= 1e-10 && std.f64.abs(dx) <= 1e-10
+            let yx = std.f64.abs(edge[0]) <= 1e-10 && std.f64.abs(dy) <= 1e-10
+            if !xy && !yx { fail StageError { reason: "contact: surface must be an axis-aligned box" } }
+        }
+    }
+    if upper-origin[2] <= CONTACT_EPS { fail StageError { reason: "contact: expected upright solid" } }
+    bounds
+}
+
+priv fn observe_landing(doc: std.json.DocNode, project: StageProject, object: str, surface: str, total: u64)
+    -> Landing fails { StageError } {
+    if object == surface { fail StageError { reason: "contact: expected distinct meshes" } }
+    let base = contact_mesh(project, object, false)?
+    let desk = contact_mesh(project, surface, true)?
+    let .Some(a) = project.indices.lookup(object) else { fail StageError { reason: "missing object node" } }
+    let .Some(b) = project.indices.lookup(surface) else { fail StageError { reason: "missing surface node" } }
+    let work = project.nodes.len() + project.meshes.objects[base].vertices.len() + 8
+    for keys in project.timeline.keys { work += keys.len() }
+    if work*total > 5000000 { fail StageError { reason: "review: frame sampling limit exceeded" } }
+    let result = Landing { samples: [] }
+    let previous = 0.0
+    for frame in 0..total {
+        let pose = project_preview_world(doc, project, frame.to_f64()/project.fps.to_f64())?
+        let foot = contact_bounds(project.meshes.objects[base], pose.matrices[a], false)?
+        let table = contact_bounds(project.meshes.objects[desk], pose.matrices[b], true)?
+        let inside = true
+        for axis in 0..2 {
+            if foot.low[axis] < table.low[axis] || foot.high[axis] > table.high[axis] { inside = false }
+        }
+        let gap = foot.low[2]-table.high[2]
+        let touching = inside && std.f64.abs(gap) <= CONTACT_EPS
+        if touching && previous > CONTACT_EPS && result.actual.is_none() { result.actual = .Some(frame) }
+        if !touching && (gap <= CONTACT_EPS || result.actual.is_some()) { result.clean = false }
+        if touching && result.actual.is_none() { result.clean = false }
+        let position = [(foot.low[0]+foot.high[0])/2.0, (foot.low[1]+foot.high[1])/2.0, foot.low[2]]
+        result.samples.push(ContactSample { position, gap, contained: inside })
+        previous = gap
+    }
+    result
+}

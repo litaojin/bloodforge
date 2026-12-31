@@ -145,6 +145,18 @@ These project clay examples select `--clay` and `--camera`. Stage supports GLB i
 
 In the source build, run `bloodforge stage inspect PROJECT.bfs.json --frame 108` instead of `--time` to see the shot ID, camera name (both null without cuts), event frames and 3×4 world matrices alongside positions. [Event keys](../stage/README.md#event-keys-source-build) use `frames` instead of `times` on a track. Each key is an integer or a single reference such as `{"event":"cup_lands","offset":-1}`. Use unique event IDs and strictly increasing resolved keys in `[0, duration × fps)`; duration must span whole frames. Cuts still use literal integers. GLB export refuses frame tracks.
 
+### Director review (source build)
+
+For a full shot-list project, use these [example files and limits](../stage/README.md#director-review-source-build). Keep clean footage unchanged; regenerate sidecars without rendering. `notes.json` v1 maps every shot ID to a `framing` label, covers the edit with contiguous `[start,end)` action/check cues (integer or event plus offset), and names a single contact event, object and surface.
+
+```sh
+bloodforge stage review edit.bfs.json --notes notes.json --format json > review.json
+bloodforge stage review edit.bfs.json --notes notes.json --format srt > review.srt
+bloodforge stage review edit.bfs.json --notes notes.json --format ass --debug > debug.ass
+```
+
+Choose `json`, editable `srt` or styled `ass`; append `--debug` for world coordinates, displacement and signed gap. A level, axis-aligned box must support the whole upright box/cylinder. Compare measured `actual_frame` with `expected_frame`; `delta_frames` is positive for late contact, null for a miss. Check `passed`, not exit status. Play ASS over the same untrimmed video with a CJK font. White shows intent, green a verified landing, red a mismatch.
+
 ## Troubleshooting
 
 - **Command not found:** check the architecture and install path, or run the unpacked binary by absolute path. Do not substitute the source-tree launcher.

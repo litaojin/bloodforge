@@ -1,0 +1,176 @@
+namespace bloodforge
+
+priv struct ReviewCue { end: u64, action: str, check: str }
+
+@derive(std.Json)
+priv struct ReviewFrame {
+    frame: u64
+    shot: str
+    camera: str
+    shot_frame: u64
+    timecode: str
+    framing: str
+    action: str
+    check: str
+    countdown: i64
+    gap_m: f64
+    contained: bool
+    @std.Json(omit_empty) position_m: Vec<f64>
+    @std.Json(omit_empty) step_m: Vec<f64>
+}
+
+@derive(std.Json)
+priv struct ReviewReport {
+    version: u64 = 1
+    fps: u64
+    event: str
+    object: str
+    surface: str
+    expected_frame: u64
+    actual_frame: Option<u64>
+    delta_frames: Option<i64>
+    passed: bool
+    frames: Vec<ReviewFrame>
+}
+
+priv fn review_text(value: str, width: u64) fails { StageError } {
+    if value.len() > 256 || value.trim().is_empty() || std.text.str_width(value) > width {
+        fail StageError { reason: "review: expected nonempty text up to $width columns" }
+    }
+    for ch in std.text.chars(value) {
+        let c: u32 = ch
+        if c < 32 || (c >= 127 && c <= 159) || c == 0x061c || (c >= 0x200b && c <= 0x200f) ||
+           (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff ||
+           c == 60 || c == 62 || c == 92 || c == 123 || c == 125 {
+            fail StageError { reason: "review: markup and controls are not allowed" }
+        }
+    }
+}
+
+priv fn review_cues(notes: std.json.DocNode, project: StageProject, total: u64) -> Vec<ReviewCue> fails { StageError } {
+    let .Some(rows) = notes.get("cues") else { fail StageError { reason: "missing cues" } }
+    if !rows.is_array() || rows.len() > total { fail StageError { reason: "expected at most one cue per frame" } }
+    let cues: Vec<ReviewCue> = []
+    let elems = rows.elems()
+    let next: u64 = 0
+    while elems.next(rows) is .Some(row) {
+        let label = "cues[${cues.len()}]"
+        timeline_fields(row, ["start", "end", "action", "check"], label)?
+        let .Some(a) = row.get("start") else { fail StageError { reason: "$label: missing start" } }
+        let .Some(b) = row.get("end") else { fail StageError { reason: "$label: missing end" } }
+        let start = resolve_frame(a, project.timeline.events, total, "$label.start")?
+        let end = resolve_frame(b, project.timeline.events, total+1, "$label.end")?
+        if start != next || start >= end { fail StageError { reason: "$label: expected start $next and later end" } }
+        let action = required_string(row, "action", label)?
+        let check = required_string(row, "check", label)?
+        review_text(action, 72)?
+        review_text(check, 72)?
+        cues.push(ReviewCue { end, action: move action, check: move check })
+        next = end
+    }
+    if next != total { fail StageError { reason: "cues: expected final end $total" } }
+    cues
+}
+
+priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn review_clock(frame: u64, fps: u64) -> str {
+    let seconds = frame/fps
+    "00:${two_digits(seconds/60)}:${two_digits(seconds%60)}:${two_digits(frame%fps)}"
+}
+
+priv fn review_report(doc: std.json.DocNode, project: StageProject, notes: std.json.DocNode, debug: bool)
+    -> ReviewReport fails { StageError } {
+    timeline_fields(notes, ["version", "framing", "contact", "cues"], "notes")?
+    let .Some(version) = notes.get("version") else { fail StageError { reason: "missing notes version" } }
+    if (version.as_u64() ?? 0) != 1 { fail StageError { reason: "expected notes version 1" } }
+    let total = scene_frame(project.duration, project.fps)?
+    let .Some(labels) = notes.get("framing") else { fail StageError { reason: "missing framing" } }
+    if !labels.is_object() || project.shots.is_empty() || labels.len() != project.shots.len() {
+        fail StageError { reason: "framing: expected one label per shot and a shot list" }
+    }
+    let framing: Vec<str> = []
+    for shot in project.shots {
+        let label = required_string(labels, shot.id, "framing")?
+        review_text(label, 16)?
+        review_text(shot.id, 24)?
+        review_text(project.nodes[shot.camera].name, 24)?
+        framing.push(move label)
+    }
+    let cues = review_cues(notes, project, total)?
+    let .Some(contact) = notes.get("contact") else { fail StageError { reason: "missing contact" } }
+    timeline_fields(contact, ["event", "object", "surface"], "contact")?
+    let event = required_string(contact, "event", "contact")?
+    let object = required_string(contact, "object", "contact")?
+    let surface = required_string(contact, "surface", "contact")?
+    review_text(event, 24)?
+    review_text(object, 32)?
+    review_text(surface, 32)?
+    let .Some(expected) = project.timeline.events.lookup(event) else { fail StageError { reason: "unknown event $event" } }
+    let landing = observe_landing(doc, project, object, surface, total)?
+    let delta: Option<i64> = .None
+    let passed = false
+    if landing.actual is .Some(actual) {
+        delta = .Some(actual.to_i64()-expected.to_i64())
+        passed = landing.clean && actual == expected
+    }
+    let frames: Vec<ReviewFrame> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    for frame in 0..total {
+        if frame == project.shots[i].end { i += 1 }
+        if frame == cues[j].end { j += 1 }
+        let shot = project.shots[i]
+        let sample = landing.samples[frame]
+        let position: Vec<f64> = []
+        let step: Vec<f64> = []
+        if debug {
+            for axis in 0..3 {
+                position.push(sample.position[axis])
+                if frame > 0 { step.push(sample.position[axis]-landing.samples[frame-1].position[axis]) }
+            }
+        }
+        frames.push(ReviewFrame {
+            frame, shot: shot.id.clone(), camera: project.nodes[shot.camera].name.clone(), shot_frame: frame-shot.start,
+            timecode: review_clock(frame, project.fps), framing: framing[i].clone(), action: cues[j].action.clone(),
+            check: cues[j].check.clone(), countdown: expected.to_i64()-frame.to_i64(), gap_m: sample.gap,
+            contained: sample.contained, position_m: move position, step_m: move step,
+        })
+    }
+    ReviewReport { fps: project.fps, event: move event, object: move object, surface: move surface,
+                   expected_frame: expected, actual_frame: landing.actual, delta_frames: delta, passed, frames: move frames }
+}
+
+priv fn review_input(path: str, sidecar: str, debug: bool) -> ReviewReport needs { std.sys.Fs }
+    fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source = std.sys.Fs.read_regular_bounded(path, 4194304)?.to_str()?
+    let scene = std.json.Doc.parse(source)?
+    let notes = std.json.Doc.parse(std.sys.Fs.read_regular_bounded(sidecar, 1048576)?.to_str()?)?
+    let doc = scene.root()
+    let project = load_stage_inputs(doc, path, true)?
+    // The shared sampler traverses track values and copies node labels per pose.
+    if source.len()*scene_frame(project.duration, project.fps)? > 536870912 {
+        fail StageError { reason: "review: scene bytes times frames exceeds 512 MiB" }
+    }
+    review_report(doc, project, notes.root(), debug)?
+}
+
+priv fn stage_review(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if (argv.len() != 7 && argv.len() != 8) || !std.text.ascii_lower_str(argv[2]).ends_with(".bfs.json") ||
+       argv[3] != "--notes" || argv[5] != "--format" ||
+       (argv[6] != "json" && argv[6] != "ass" && argv[6] != "srt") || (argv.len() == 8 && argv[7] != "--debug") {
+        std.sys.Stdio.eprintln("usage: bloodforge stage review SCENE.bfs.json --notes NOTES.json --format json|srt|ass [--debug]")
+        return 2
+    }
+    let report = review_input(argv[2], argv[4], argv.len() == 8) catch {
+        StageError { reason } => { std.sys.Stdio.eprintln("bloodforge review: ${blend_bevel_label(reason)}"); return 1 }
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bloodforge review: cannot read input or size limit exceeded"); return 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("bloodforge review: invalid UTF-8"); return 1 }
+        std.json.Bad { .. } => { std.sys.Stdio.eprintln("bloodforge review: invalid JSON"); return 1 }
+    }
+    let output = if argv[6] == "json" { std.json.encode(report) } else { review_subtitles(report, argv[6] == "ass") }
+    std.sys.Stdio.write_out(output) catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("bloodforge review: unable to write stdout"); return 1 }
+    }
+    0
+}
