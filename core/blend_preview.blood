@@ -64,6 +64,10 @@ priv fn blend_euler(angles: [f64; 3], mode: i64) -> [f64; 4] fails { StageError 
 }
 
 priv fn blend_local_matrix(data: [u8], dna: BlendDna, row: BlendRecord) -> StageMatrix fails { StageError } {
+    local_matrix(blend_local_transform(data, dna, row)?)?
+}
+
+priv fn blend_local_transform(data: [u8], dna: BlendDna, row: BlendRecord) -> StageTransform fails { StageError } {
     let loc = blend_float_array(data, dna, row, "loc", 3)?
     let dloc = blend_float_array(data, dna, row, "dloc", 3)?
     let scale = blend_float_array(data, dna, row, "size", 3)?
@@ -73,11 +77,11 @@ priv fn blend_local_matrix(data: [u8], dna: BlendDna, row: BlendRecord) -> Stage
     // (drotAxis/drotAngle for axis-angle) and premultiplies by the delta.
     let delta = blend_rotation(data, dna, row, mode, true)?
     let rotation = blend_qmul(delta, blend_rotation(data, dna, row, mode, false)?)
-    local_matrix(StageTransform {
+    StageTransform {
         translation: [loc[0]+dloc[0], loc[1]+dloc[1], loc[2]+dloc[2], 0.0],
         rotation,
         scale: [scale[0]*dscale[0], scale[1]*dscale[1], scale[2]*dscale[2], 0.0],
-    })?
+    }
 }
 
 priv enum BlendWorld {

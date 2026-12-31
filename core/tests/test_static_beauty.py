@@ -143,15 +143,19 @@ class StaticBeautyTests(unittest.TestCase):
             self.assertIn('1 textured faces without UVs', result.stderr)
             self.assertIn('5 base-color graph fallbacks', result.stderr)
 
-    def test_legacy_video_and_finals_remain_gated(self):
-        source = str(FIXTURES / 'static-beauty-45.blend')
+    def test_legacy_data_and_finals_reject_nonbase_geometry(self):
         with tempfile.TemporaryDirectory() as directory:
             output = str(Path(directory) / 'out.bdepth')
-            for args in (('video', source, '--linear-depth', '-o', output), ('finals', source, '--probe')):
-                with self.subTest(mode=args[0]):
-                    result = subprocess.run([BIN, 'stage', *args], cwd=directory,
-                                            env={'PATH': '/nonexistent'}, capture_output=True, text=True, timeout=90)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn('expected little-endian 64-bit Blender 5.2', result.stderr)
-                    self.assertEqual(result.stdout, '')
-                    self.assertEqual(list(Path(directory).iterdir()), [])
+            for name in ('static-beauty-45.blend', 'static-beauty-45-zstd.blend'):
+                source = str(FIXTURES / name)
+                for args, diagnostic in (
+                    (('video', source, '--linear-depth', '-o', output), 'static meshes must be unparented'),
+                    (('finals', source, '--probe'), 'static meshes must be unparented and have no modifiers'),
+                ):
+                    with self.subTest(input=name, mode=args[0]):
+                        result = subprocess.run([BIN, 'stage', *args], cwd=directory,
+                                                env={'PATH': '/nonexistent'}, capture_output=True, text=True, timeout=90)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(diagnostic, result.stderr)
+                        self.assertEqual(result.stdout, '')
+                        self.assertEqual(list(Path(directory).iterdir()), [])

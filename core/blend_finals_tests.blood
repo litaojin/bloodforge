@@ -1,0 +1,29 @@
+namespace bloodforge
+
+test "native camera admission and linear tracing share the inclusive numeric limit" {
+    provide { BeautyCpu } {
+        let values: [f64; 47] = [0.0; 47]
+        values[3] = 1.0
+        values[7] = 1.0
+        values[11] = -1.0
+        values[12] = 0.1
+        values[14] = 0.1
+        values[15] = 0.1
+        let limit: f64 = 1e13
+        let handle = BeautyCpu.create_finals(0)
+        assert handle != 0
+        defer BeautyCpu.destroy(handle)
+        let rows: Vec<u8> = Vec.filled(20, 0)
+        values[13] = limit
+        assert BeautyCpu.validate_camera(values) == 1
+        assert BeautyCpu.render_linear(handle, values, 1, 1, 1, 2, 1, mut rows.items.slice_mut(0, 20)) == 1
+        values[13] = std.f64.from_bits(std.f64.to_bits(limit)+1)
+        assert BeautyCpu.validate_camera(values) == 0
+        assert BeautyCpu.render_linear(handle, values, 1, 1, 1, 2, 1, mut rows.items.slice_mut(0, 20)) == 0
+        values[13] = values[12]
+        assert BeautyCpu.validate_camera(values) == 0
+        values[13] = limit
+        values[0] = std.f64.from_bits(0x7ff8000000000000)
+        assert BeautyCpu.validate_camera(values) == 0
+    }
+}

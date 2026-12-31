@@ -128,10 +128,11 @@ scene.frame_end = 1011
 save('refit-budget', compress=True)
 
 
-def sample(scene, frame):
+def sample(scene, frame, camera_name=None):
     scene.frame_set(frame)
     dg = bpy.context.evaluated_depsgraph_get()
-    cam = scene.camera.evaluated_get(dg)
+    camera_obj = scene.camera if camera_name is None else scene.objects[camera_name]
+    cam = camera_obj.evaluated_get(dg)
     assert cam.is_evaluated
     view = cam.matrix_world.inverted()
     # Camera.data.view_frame reports the unprojected corners for saved aspect
@@ -160,6 +161,9 @@ for kind in ('cut', 'fixed', 'finals'):
         oracle[path.name] = dict(width=scene.render.resolution_x, height=scene.render.resolution_y,
                                  fps=scene.render.fps, scale=scene.unit_settings.scale_length,
                                  frames=[sample(scene, f) for f in range(scene.frame_start, scene.frame_end+1)])
+        if kind == 'finals':
+            # Same saved poses, deliberately wrong cameras on the two sides of the cut.
+            oracle[path.name]['wrong_cut_views'] = [sample(scene, 13, 'B'), sample(scene, 14, 'A')]
 (out / 'moving-passes-oracle.json').write_text(json.dumps(oracle, indent=2) + '\n')
 
 # Change one excised feature at a time in the otherwise accepted moving job.

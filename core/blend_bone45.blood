@@ -114,7 +114,7 @@ priv fn blend_bone_armature45(ctx: BlendContext, address: u64) -> BlendBlock fai
 }
 
 priv fn blend_bone_parent45(data: [u8], ctx: BlendContext, rig: BlendBlock, child: BlendRecord, first: i64, frames: u64,
-                            mut action_owner: Option<BlendBlock>)
+                            mut action_owner: Option<BlendBlock>, sample_offsets: Vec<u64>)
     -> Vec<StageMatrix> fails { StageError } {
     let dna = ctx.dna
     let row = blend_record(dna, rig, "Object")?
@@ -186,8 +186,9 @@ priv fn blend_bone_parent45(data: [u8], ctx: BlendContext, rig: BlendBlock, chil
     let result = Vec.with_capacity<StageMatrix>(frames)
     for i in 0..frames {
         let world = fixed.clone()
+        let offset = if sample_offsets.is_empty() { i } else { sample_offsets[i] }
         for curve in curves {
-            let value = blend_camera_value(curve.keys, first.to_f64() + i.to_f64())
+            let value = blend_camera_value(curve.keys, first.to_f64() + offset.to_f64())
             if curve.channel < 3 { world.rows[curve.channel][3] = value + delta[curve.channel] }
             else { values[curve.channel] = value }
         }

@@ -1,33 +1,34 @@
 ---
 name: bloodforge
-description: Use BloodForge to inspect and render Blender scenes.
+description: Inspect, preflight, and render Blender scenes with BloodForge.
 ---
 
 # BloodForge
 
-Use this skill when a user wants to inspect a supported Blender scene, render a still, or make a clay or color camera preview without starting Blender.
+Use this skill to inspect scenes and render previews, data passes or finals without starting Blender. It covers the released **v0.8.0 prerelease**, not whatever happens to be in the source checkout. See the [English CLI manual](../../pages/cli.en.md) or [简体中文手册](../../pages/index.md) in the repository revision that contains this skill.
 
 ## Install and verify
 
-1. Check the target OS, Linux distribution and architecture before downloading from the official [v0.6.0 public preview](https://github.com/litaojin/bloodforge/releases/tag/v0.6.0). The target is Ubuntu 24.04 on Linux x86-64 (`x86_64`) and ARM64 (`aarch64`). Do not assume macOS, Windows, or older Linux compatibility. Download without GitHub sign-in. If there is no compatible asset or a download fails, report the blocker without requesting credentials or substituting another version.
-2. Download the matching archive and the shared `SHA256SUMS` from that release. Verify the manifest entry for the exact archive filename before extraction. Confirm the archive contains only `bloodforge`. Install without sudo in a user-owned directory such as `~/.local/bin`, or invoke the binary by its absolute path. Do not silently overwrite an existing binary. The native routes below do not require Python, Blender, or the Blood compiler.
-3. Run `bloodforge stage inspect INPUT.blend` against a supported disposable scene and check that it returns JSON with the Blender version and scene inventory. With a checkout of this repository, `core/tests/fixtures/color.blend` is a small smoke-test input. Do not use a user's production source as a writable scratch file.
+1. Detect the OS, version and CPU architecture. From the public [v0.8.0 prerelease](https://github.com/litaojin/bloodforge/releases/tag/v0.8.0), download `SHA256SUMS` and exactly one `bloodforge-v0.8.0-<target>.tar.gz`, where `<target>` is `linux-x86_64`, `linux-arm64` or `macos-arm64` (Apple Silicon). No account is needed. There is no Intel Mac or Windows build. The native CPU validation used Ubuntu Base 24.04.4 and macOS 26.7.1, not a minimum-OS or Gatekeeper test. The Mac build is ad hoc signed, not notarized; never disable system protections. On failure or no compatible package, report the blocker instead of soliciting credentials or silently substituting another build.
+2. Before extracting, verify exactly the matching archive filename's entry in `SHA256SUMS`. The archive contains only the executable `bloodforge`. Install in a user-owned location without `sudo` or silently overwriting an installation. Use its absolute path or ensure `PATH` selects that executable, not the source launcher. The release tag plus the verified checksum identifies the version; do not use `--version` with v0.8.0.
+3. From an unrelated working directory use the installed executable for `bloodforge stage inspect INPUT.blend` and validate the scene JSON (`blender_version`, `scene`, and `objects`). If no input is supplied, use the public `core/tests/fixtures/color.blend` from the v0.8.0 tag. Report the tag, installed path, skill status and actual smoke result. Do not copy over or modify a user's original scene.
 
 ## Choose the native command
 
-Use the installed executable, or `bin/bloodforge` after `make` if the user requested a source build. The checkout launcher `sh bloodforge` only forwards to that binary. Replace `Scene.blend` and output names with actual, quoted paths. Create the output directory first and choose new output names; preserve the input.
+Native CPU commands need no Python, Blender, or Blood compiler. MP4 requires FFmpeg with `libx264` on `PATH`. Linux lit Color needs the selected EGL/OpenGL driver; strict `egl` never silently falls back to software. Use the installed executable below. `bin/bloodforge` after `make` is an alternative only when the user requested building from source. Quote paths and create the output parent directory first; use unused destinations for new outputs.
 
 ```sh
 bloodforge stage inspect 'Scene.blend'
 bloodforge stage snapshot 'Scene.blend' --clay --width 640 -o 'clay.png'
 bloodforge stage snapshot 'Scene.blend' --color --width 640 -o 'color.png'
-bloodforge stage beauty 'Scene.blend' --width 640 --spp 24 -o 'beauty.png'
+bloodforge stage beauty 'Scene.blend' --width 640 --spp 24 --depth 4 -o 'beauty.png'
+bloodforge stage preflight 'Animated.blend' --color --width 640
 bloodforge stage video 'Animated.blend' --color --width 640 -o 'preview.mp4'
 ```
 
-- **Inspect** first when the active camera, supported objects, or saved frame is unclear. Read `.blend` directly; do not add a GLB conversion or `look.json` as a prerequisite.
-- **Clay** is for camera framing and geometry. **Color** is an unlit base-color preview, not a Blender shader evaluation. **Beauty** is the native CPU still renderer; report its approximations instead of promising Cycles parity.
-- For `.bf` scripts use `bloodforge INPUT.bf` for mesh JSON on stdout. Only `.bfs.json` projects export to GLB; GLB is otherwise inspection-only. Do not offer OBJ/STL, older Blender formats, `--look`, or `--denoise` as alternate workflows.
-- **Video** also accepts `--clay`. It needs FFmpeg with the `libx264` encoder on `PATH`. Use an otherwise static scene with local, unparented, unconstrained perspective cameras. Omit `--camera` for `.blend` video. Camera-bound timeline markers cut on the marker frame; the earliest eligible marker also sets the opening shot, and the saved active camera is used if switching is disabled or no marker is eligible. Cameras may be fixed or use direct whole-frame location and XYZ Euler keys with Constant, Linear, or Bézier interpolation (saved handles). Object animation, fractional keys, drivers, NLA, animated optics, and direct path-traced MP4 are unsupported. Checkout fixtures `core/tests/fixtures/camera-cuts-three-shot.blend` and `core/tests/fixtures/camera-bezier-shot.blend` exercise cuts and Bézier motion. Do not silently replace an unsupported request with a still or a different renderer.
-- **Finals** is a [source-build command](../../stage/README.md#resumable-path-traced-finals-source-build), not in v0.6.0. Probe the exact intended trim and quality with `stage finals FILE.blend --probe` before rendering to a new directory. After an interruption, use the same binary, input bytes, trim, and quality with `--resume -o DIRECTORY`; do not overwrite an invalid frame or remove the lock while a writer is active. Verify ordered float EXRs and encode any review MP4 separately.
-- Check the command's exit status and the requested output before reporting success. For images or video, verify the output is decodable; for video also verify the frame count and rate when a probe is available. Report output paths and any material, geometry, or camera limitations the command actually reported.
+- Inspect first when the camera or saved frame is unclear. `.blend` inspection is an inventory, not evaluated animation. Do not add a GLB conversion or `look.json` as a prerequisite. For `.bf` scripts use `bloodforge INPUT.bf` for mesh JSON on stdout. Only `.bfs.json` projects export to GLB; GLB is otherwise inspection-only. Do not offer OBJ/STL, `--look`, or `--denoise` as alternate workflows.
+- Clay is for camera framing and geometry; Color is an unlit base-color preview; Beauty is the CPU still path tracer, not Cycles. For a camera-less supported static mesh use explicit `--fixed-camera` with `stage snapshot --clay` only when requested. It does not choose framing automatically.
+- Use `stage preflight` for `.blend` Clay, Color, or Linux lit Color, with the same mode, backend, trim and dimensions as video but no `-o`. Admission JSON exits 0; a scene refusal exits 1 with JSON; usage errors exit 2 without JSON. Admission is not a render, device, budget, encoder, or fidelity guarantee. MP4 widths/heights must be even. Omit `--camera` for `.blend` video; camera-bound markers select saved cuts. The start must align to a frame, and the end is exclusive relative to the saved timeline start. Supported Blender 5.2 LTS local, unparented mesh `location` keys can drive CPU Clay/Color and Linux EGL lit Color; this does not add arbitrary Blender animation or transform keys. See the release manual for per-version limits.
+- For CPU `.blend` numeric passes, use separate `stage video` invocations with `--linear-depth`, `--camera-normals`, or `--object-ids`. Match preview trim and dimensions. They need no FFmpeg and have a distinct first-opaque-surface policy. No data-pass EGL route.
+- For finals, run `stage finals FILE.blend --probe` with the intended trim and quality, then replace `--probe` by `-o DIRECTORY` for a new job. After an interruption use the same binary, input bytes, trim, quality and directory with `--resume -o DIRECTORY`. Never overwrite invalid frames or remove a lock while a writer is active. Check ordered linear float EXRs; encode any review MP4 separately.
+- Verify the actual exit status and output before reporting success. Decode images and videos independently if tools are available; check MP4 frame count and rate. Report output paths and observed limitations, not assumed Cycles parity or support from an unrelated build.
