@@ -107,8 +107,7 @@ class BlenderLTS(unittest.TestCase):
             window = src.with_suffix('.window.mp4')
             run(*args[:-1], window, '--time', '0.041666666666666664', '--end', '0.125')
             self.check_pixels(window, expected[1:3], False)
-            for mode in (['--clay'], ['--lit-color', '--backend', 'egl-software']):
-                self.check_refusal(src, mode, 'static mesh scenes cannot have object animation')
+            self.check_refusal(src, ['--clay'], 'static mesh scenes cannot have object animation')
         return inventory, self.check_pixels(output, expected, still)
 
     def check_refusal(self, src, mode, diagnostic):

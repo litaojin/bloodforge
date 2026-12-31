@@ -29,12 +29,12 @@ jobs:
           printf '%s  %s\n' '274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3' blood-install.sh | sha256sum -c -
           sh blood-install.sh --version "$v" --archive "$archive" --checksums SHA256SUMS.txt
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Install and verify FFmpeg for MP4 tests
+      - name: Install FFmpeg and Mesa for MP4 tests
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg zstd
+          sudo apt-get install -y --no-install-recommends ffmpeg zstd libegl1 libegl-mesa0 libgl1-mesa-dri
           probe=$(mktemp "$RUNNER_TEMP/ffmpeg-check.XXXXXX")
           trap 'rm -f "$probe"' EXIT
           ffmpeg -nostdin -hide_banner -loglevel error -y -f lavfi -i color=size=16x16 \
@@ -63,6 +63,8 @@ jobs:
           install_blender 5.2 5.2.6 cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e BLENDER52_LTS
       - name: Verify native runtime
         shell: bash
+        env:
+          BLOODFORGE_TEST_EGL: '1'
         run: |
           set -euo pipefail
           version=$(blood --version)
