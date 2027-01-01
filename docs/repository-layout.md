@@ -126,7 +126,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/preview_sun.h`](../core/native/preview_sun.h) | Shared EGL and Vulkan Sun direction, radiance and world-space shadow fit. |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Optional Linux Vulkan Clay rasterizer, device selection, and RGB readback. |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Versioned interface and status codes for the Vulkan module. |
-| [`core/native/preview_vulkan_lit.h`](../core/native/preview_vulkan_lit.h) | Configure Vulkan directional lighting and shadow rendering. |
+| [`core/native/preview_vulkan_lit.h`](../core/native/preview_vulkan_lit.h) | Configures Vulkan directional and point-cube shadow rendering. |
 | [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | Loads the optional Vulkan module beside the executable on explicit requests. |
 
 ## `core/native/shaders`
@@ -143,6 +143,9 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | Writes Vulkan camera-axis linear depth in metres. |
 | [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | Shades Vulkan lit previews with directional shadows and optional base-color textures (tinted for Stage). |
 | [`core/native/shaders/lit.vert`](../core/native/shaders/lit.vert) | Projects Vulkan lit preview vertices for the camera pass. |
+| [`core/native/shaders/lit_point.frag`](../core/native/shaders/lit_point.frag) | Shades Stage solid materials with authored point radiance and a world-space depth cube. |
+| [`core/native/shaders/lit_point_shadow.frag`](../core/native/shaders/lit_point_shadow.frag) | Writes reciprocal point-shadow face depth. |
+| [`core/native/shaders/lit_point_shadow.vert`](../core/native/shaders/lit_point_shadow.vert) | Projects world positions into the current point-shadow face. |
 | [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | Projects geometry into the directional shadow map. |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | Writes the winning mesh ID into an unsigned integer attachment. |
 | [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | Passes the exact mesh definition ID alongside the clipped position and reversed depth. |
@@ -176,7 +179,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | Adapts native Stage shot-list frames to Vulkan depth and object ID outputs. |
 | [`core/project_finals.blood`](../core/project_finals.blood) | Bake shot geometry for CPU or CUDA finals. |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | Prepare project poses and lights for EGL. |
-| [`core/project_preview_vulkan_lit.blood`](../core/project_preview_vulkan_lit.blood) | Prepares eligible Stage geometry, projected UVs, materials and static directional light for Vulkan lit video. |
+| [`core/project_preview_vulkan_lit.blood`](../core/project_preview_vulkan_lit.blood) | Prepares Stage geometry, materials, and a static directional or point light for Vulkan lit video. |
 | [`core/shot_cache.blood`](../core/shot_cache.blood) | Key and verify reusable shot RGB records. |
 | [`core/stage_attach.blood`](../core/stage_attach.blood) | Bake rigid attachment tracks. |
 | [`core/stage_contact.blood`](../core/stage_contact.blood) | Measure object landing against a support. |
@@ -426,11 +429,12 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
 | [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | Checks Stage Vulkan texture projection, tint, directional shadows, camera clocks and failure cleanup. |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | Checks Vulkan camera-space winding normals, trim/cut parity, ABI and late-fault cleanup. |
+| [`core/tests/test_vulkan_project_point.py`](../core/tests/test_vulkan_project_point.py) | Checks Stage point shadows across a cube seam, clipping, attenuation, cuts, exact clocks and failure cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |
 | [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | Test shim for Vulkan allocation limits and fence failures. |
-| [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | Injects wait failures after a real Vulkan submission to verify safe cleanup. |
+| [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | Injects partial cube setup failure and wait failures on real Vulkan submissions to verify safe cleanup. |
 
 ## `docs`
 

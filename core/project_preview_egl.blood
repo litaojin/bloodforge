@@ -46,6 +46,12 @@ priv fn project_directional_packet(stage: StageWorld, index: u64) -> [f64; 6] fa
     [rows[0][2], rows[1][2], rows[2][2], rgb[0], rgb[1], rgb[2]]
 }
 
+priv fn project_point_packet(stage: StageWorld, index: u64, range: f64) -> [f64; 7] fails { StageError } {
+    let rows = stage.matrices[index].rows
+    let .Some(rgb) = stage.radiance.lookup(index) else { fail StageError { reason: "missing point radiance" } }
+    [rows[0][3], rows[1][3], rows[2][3], rgb[0], rgb[1], rgb[2], range]
+}
+
 priv fn project_egl_lights(egl: u64, lights: ProjectEglLights, stage: StageWorld) needs { BeautyCpu } fails { StageError } {
     if lights.sun is .Some(index) {
         if BeautyCpu.egl_sun(egl, project_directional_packet(stage, index)?) == 0 {
@@ -53,9 +59,7 @@ priv fn project_egl_lights(egl: u64, lights: ProjectEglLights, stage: StageWorld
         }
     }
     if lights.point is .Some(index) {
-        let rows = stage.matrices[index].rows
-        let .Some(rgb) = stage.radiance.lookup(index) else { fail StageError { reason: "missing point radiance" } }
-        if BeautyCpu.egl_point(egl, [rows[0][3], rows[1][3], rows[2][3], rgb[0], rgb[1], rgb[2], lights.point_range]) == 0 {
+        if BeautyCpu.egl_point(egl, project_point_packet(stage, index, lights.point_range)?) == 0 {
             fail StageError { reason: "invalid project EGL point light position, radiance or range" }
         }
     }

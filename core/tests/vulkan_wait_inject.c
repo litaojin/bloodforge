@@ -15,6 +15,9 @@ static VkFence submission_fence;
 static VkDevice device;
 static VkEvent blocker;
 static void *loader;
+static VkImage cube;
+static VkImageView cube_faces[3];
+static unsigned created_faces, destroyed_faces;
 
 static void *real(const char *name)
 {
@@ -197,6 +200,40 @@ static void check_teardown(const char *op)
     }
 }
 
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(VkDevice d, const VkImageCreateInfo *info,
+    const VkAllocationCallbacks *a, VkImage *image)
+{
+    VkResult r = ((PFN_vkCreateImage)real("vkCreateImage"))(d, info, a, image);
+    if (r == VK_SUCCESS && (info->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) &&
+        getenv("BF_TEST_VULKAN_REJECT_CUBE_FACE")) cube = *image;
+    return r;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(VkDevice d, const VkImageViewCreateInfo *info,
+    const VkAllocationCallbacks *a, VkImageView *view)
+{
+    const int face = cube && info->image == cube && info->viewType == VK_IMAGE_VIEW_TYPE_2D;
+    if (face && info->subresourceRange.baseArrayLayer == 3) {
+        fprintf(stderr, "wait inject: reject cube face 3 after %u real faces\n", created_faces);
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    VkResult r = ((PFN_vkCreateImageView)real("vkCreateImageView"))(d, info, a, view);
+    if (face && r == VK_SUCCESS && created_faces < 3) cube_faces[created_faces++] = *view;
+    return r;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(VkDevice d, VkImageView view, const VkAllocationCallbacks *a)
+{
+    check_teardown("vkDestroyImageView");
+    for (unsigned i = 0; view && i < created_faces; ++i) {
+        if (cube_faces[i] == view) {
+            cube_faces[i] = VK_NULL_HANDLE;
+            ++destroyed_faces;
+        }
+    }
+    ((PFN_vkDestroyImageView)real("vkDestroyImageView"))(d, view, a);
+}
+
 #define WATCH_DESTROY(name, Type) \
     VKAPI_ATTR void VKAPI_CALL name(VkDevice d, Type handle, const VkAllocationCallbacks *a) \
     { \
@@ -212,7 +249,6 @@ WATCH_DESTROY(vkDestroyDescriptorPool, VkDescriptorPool)
 WATCH_DESTROY(vkDestroyDescriptorSetLayout, VkDescriptorSetLayout)
 WATCH_DESTROY(vkDestroyFramebuffer, VkFramebuffer)
 WATCH_DESTROY(vkDestroyRenderPass, VkRenderPass)
-WATCH_DESTROY(vkDestroyImageView, VkImageView)
 WATCH_DESTROY(vkDestroySampler, VkSampler)
 WATCH_DESTROY(vkDestroyImage, VkImage)
 WATCH_DESTROY(vkFreeMemory, VkDeviceMemory)
@@ -221,6 +257,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice d, const VkAllocationCallbac
 {
     check_teardown("vkDestroyDevice");
     if (blocker) ((PFN_vkDestroyEvent)real("vkDestroyEvent"))(d, blocker, NULL);
+    if (cube) fprintf(stderr, "wait inject: release %u real cube face views\n", destroyed_faces);
     fprintf(stderr, "wait inject: destroy device after %u wait attempts\n", waits);
     ((PFN_vkDestroyDevice)real("vkDestroyDevice"))(d, a);
 }

@@ -19,6 +19,9 @@
 #include "lit_texture_vert.h"
 #include "lit_texture_frag.h"
 #include "lit_shadow_vert.h"
+#include "lit_point_frag.h"
+#include "lit_point_shadow_vert.h"
+#include "lit_point_shadow_frag.h"
 #include <float.h>
 #include <math.h>
 
@@ -28,6 +31,8 @@
 #define DEPTH_USAGE VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
 #define SHADOW_USAGE (DEPTH_USAGE | VK_IMAGE_USAGE_SAMPLED_BIT)
 #define SHADOW_SIDE 2048u
+#define POINT_SHADOW_SIDE 512u
+#define POINT_SHADOW_FACES 6u
 #define LIT_STAGES (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
 #define CLAY_RECOVERY_WAIT_NS UINT64_C(100000000)
 #define LIT_REFRESH_WAIT_NS UINT64_C(120000000000)
@@ -77,12 +82,14 @@ static VkResult host_buffer(VkDevice d, const VkPhysicalDeviceMemoryProperties *
     return vkBindBufferMemory(d, out->buffer, out->memory, 0);
 }
 
-static VkResult attachment(VkDevice d, const VkPhysicalDeviceMemoryProperties *props,
-    VkExtent3D extent, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, Attachment *out)
+static VkResult attachment_layers(VkDevice d, const VkPhysicalDeviceMemoryProperties *props,
+    VkExtent3D extent, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
+    uint32_t layers, Attachment *out)
 {
     VkImageCreateInfo image = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .flags = layers == 1 ? 0 : VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
         .imageType = VK_IMAGE_TYPE_2D, .format = format, .extent = extent, .mipLevels = 1,
-        .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .arrayLayers = layers, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
     VkResult r = vkCreateImage(d, &image, NULL, &out->image);
     if (r != VK_SUCCESS) return r;
@@ -97,22 +104,30 @@ static VkResult attachment(VkDevice d, const VkPhysicalDeviceMemoryProperties *p
     r = vkBindImageMemory(d, out->image, out->memory, 0);
     if (r != VK_SUCCESS) return r;
     VkImageViewCreateInfo view = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = out->image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
-        .subresourceRange = { aspect, 0, 1, 0, 1 } };
+        .image = out->image, .viewType = layers == 1 ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_CUBE,
+        .format = format, .subresourceRange = { aspect, 0, 1, 0, layers } };
     return vkCreateImageView(d, &view, NULL, &out->view);
 }
 
+static VkResult attachment(VkDevice d, const VkPhysicalDeviceMemoryProperties *props,
+    VkExtent3D extent, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, Attachment *out)
+{
+    return attachment_layers(d, props, extent, format, usage, aspect, 1, out);
+}
+
 static VkBool32 supports_image(VkPhysicalDevice p, VkFormat format, VkImageUsageFlags usage,
-    uint32_t w, uint32_t h)
+    uint32_t w, uint32_t h, uint32_t layers)
 {
     VkImageFormatProperties f;
     return vkGetPhysicalDeviceImageFormatProperties(p, format, VK_IMAGE_TYPE_2D,
-        VK_IMAGE_TILING_OPTIMAL, usage, 0, &f) == VK_SUCCESS &&
-        w <= f.maxExtent.width && h <= f.maxExtent.height && (f.sampleCounts & VK_SAMPLE_COUNT_1_BIT);
+        VK_IMAGE_TILING_OPTIMAL, usage, layers == 1 ? 0 : VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, &f) == VK_SUCCESS &&
+        w <= f.maxExtent.width && h <= f.maxExtent.height && layers <= f.maxArrayLayers &&
+        (f.sampleCounts & VK_SAMPLE_COUNT_1_BIT);
 }
 
 static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w, uint32_t h,
-    VkFormat color_format, VkBool32 lit, VkPhysicalDevice *selected, VkPhysicalDeviceProperties *properties, uint32_t *family)
+    VkFormat color_format, uint32_t shadow_side, uint32_t shadow_layers,
+    VkPhysicalDevice *selected, VkPhysicalDeviceProperties *properties, uint32_t *family)
 {
     uint32_t count = 0;
     VkResult r = vkEnumeratePhysicalDevices(instance, &count, NULL);
@@ -131,11 +146,12 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
             continue;
         if (w > l->maxFramebufferWidth || h > l->maxFramebufferHeight ||
             w > l->maxViewportDimensions[0] || h > l->maxViewportDimensions[1] ||
-            !supports_image(p, color_format, COLOR_USAGE, w, h) ||
-            !supports_image(p, CLAY_DEPTH, DEPTH_USAGE, w, h)) continue;
-        if (lit && (SHADOW_SIDE > l->maxFramebufferWidth || SHADOW_SIDE > l->maxFramebufferHeight ||
-                    SHADOW_SIDE > l->maxViewportDimensions[0] || SHADOW_SIDE > l->maxViewportDimensions[1] ||
-                    !supports_image(p, CLAY_DEPTH, SHADOW_USAGE, SHADOW_SIDE, SHADOW_SIDE))) continue;
+            !supports_image(p, color_format, COLOR_USAGE, w, h, 1) ||
+            !supports_image(p, CLAY_DEPTH, DEPTH_USAGE, w, h, 1)) continue;
+        if (shadow_side && (shadow_side > l->maxFramebufferWidth || shadow_side > l->maxFramebufferHeight ||
+                    shadow_side > l->maxViewportDimensions[0] || shadow_side > l->maxViewportDimensions[1] ||
+                    (shadow_layers > 1 && shadow_side > l->maxImageDimensionCube) ||
+                    !supports_image(p, CLAY_DEPTH, SHADOW_USAGE, shadow_side, shadow_side, shadow_layers))) continue;
         uint32_t queues = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(p, &queues, NULL);
         if (!queues) continue;
@@ -159,16 +175,21 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
 #define VK(call) do { step = #call; result = (call); if (result != VK_SUCCESS) goto done; } while (0)
 
 typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH, RASTER_OBJECT_IDS, RASTER_CAMERA_NORMALS,
-               RASTER_LIT, RASTER_LIT_TEXTURE, RASTER_PROJECT_LIT_TEXTURE } RasterMode;
+               RASTER_LIT, RASTER_LIT_TEXTURE, RASTER_PROJECT_LIT_TEXTURE, RASTER_LIT_POINT } RasterMode;
 
 static VkBool32 lit_texture_mode(RasterMode mode)
 {
     return mode == RASTER_LIT_TEXTURE || mode == RASTER_PROJECT_LIT_TEXTURE;
 }
 
+static VkBool32 lit_mode(RasterMode mode)
+{
+    return mode == RASTER_LIT || mode == RASTER_LIT_POINT || lit_texture_mode(mode);
+}
+
 static const char *raster_name(RasterMode mode)
 {
-    return (mode == RASTER_LIT || lit_texture_mode(mode)) ? "lit Color" : mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" :
+    return lit_mode(mode) ? "lit Color" : mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" :
         mode == RASTER_OBJECT_IDS ? "object IDs" : mode == RASTER_CAMERA_NORMALS ? "camera normals" : "Clay";
 }
 
@@ -200,7 +221,8 @@ typedef struct {
     uint8_t image_present[BF_PREVIEW_TEXTURE_LIMIT];
     Attachment color, depth, shadow;
     VkRenderPass shadow_pass;
-    VkFramebuffer shadow_fb;
+    VkFramebuffer shadow_fb[POINT_SHADOW_FACES];
+    VkImageView shadow_face[POINT_SHADOW_FACES];
     VkPipeline shadow_pipeline;
     VkSampler shadow_sampler;
     float light[16];
@@ -245,7 +267,10 @@ void bf_vulkan_session_close_v1(void *session)
         vkDestroyDescriptorSetLayout(d, s->images_layout, NULL);
         vkDestroyFramebuffer(d, s->fb, NULL);
         vkDestroyRenderPass(d, s->pass, NULL);
-        vkDestroyFramebuffer(d, s->shadow_fb, NULL);
+        for (uint32_t i = 0; i < POINT_SHADOW_FACES; ++i) {
+            vkDestroyFramebuffer(d, s->shadow_fb[i], NULL);
+            vkDestroyImageView(d, s->shadow_face[i], NULL);
+        }
         vkDestroyRenderPass(d, s->shadow_pass, NULL);
         vkDestroySampler(d, s->shadow_sampler, NULL);
         free_attachment(d, &s->shadow);
@@ -267,7 +292,7 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
 {
     const VkBool32 is_color = mode == RASTER_COLOR;
     const VkBool32 textured_lit = lit_texture_mode(mode);
-    const VkBool32 is_lit = mode == RASTER_LIT || textured_lit;
+    const VkBool32 is_lit = lit_mode(mode), point = mode == RASTER_LIT_POINT;
     const VkBool32 is_depth = mode == RASTER_LINEAR_DEPTH;
     const VkBool32 is_ids = mode == RASTER_OBJECT_IDS;
     const VkBool32 is_normals = mode == RASTER_CAMERA_NORMALS;
@@ -303,12 +328,15 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     VkInstanceCreateInfo instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app };
     VK(vkCreateInstance(&instance_info, NULL, &s->instance));
-    VK(select_device(s->instance, backend, w, h, color_format, is_lit, &p, &properties, &family));
+    VK(select_device(s->instance, backend, w, h, color_format,
+                     point ? POINT_SHADOW_SIDE : is_lit ? SHADOW_SIDE : 0,
+                     point ? POINT_SHADOW_FACES : 1, &p, &properties, &family));
     if (!p) {
         status = BF_VK_NO_DEVICE;
         snprintf(info, BF_VULKAN_INFO, "%s", is_ids ? "graphics queue and R32_UINT/D32_SFLOAT attachments required"
                                                      : is_depth ? "graphics queue and R32_SFLOAT/D32_SFLOAT attachments required"
                                                      : is_normals ? "graphics queue and RGBA32_SFLOAT/D32_SFLOAT attachments required"
+                                                  : point ? "graphics queue and sampled D32 cube shadow attachment required"
                                                   : is_lit ? "graphics queue and sampled D32 shadow attachment required"
                                                        : "graphics queue and offscreen color/depth formats required");
         goto done;
@@ -366,6 +394,10 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
         is_color ? sizeof(bf_color_frag) : sizeof(bf_clay_frag);
     shader.pCode = textured_lit ? bf_lit_texture_frag : is_lit ? bf_lit_frag : is_normals ? bf_camera_normals_frag : is_ids ? bf_object_ids_frag :
         is_depth ? bf_linear_depth_frag : is_color ? bf_color_frag : bf_clay_frag;
+    if (point) {
+        shader.codeSize = sizeof(bf_lit_point_frag);
+        shader.pCode = bf_lit_point_frag;
+    }
     VK(vkCreateShaderModule(d, &shader, NULL, &frag));
     VkPipelineShaderStageCreateInfo stages[] = {
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -654,7 +686,8 @@ static uint32_t upload_lit(ClaySession *s, const float *vertices, uint64_t count
     VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VK(vkBeginCommandBuffer(s->cmd, &begin));
-    record_lit_shadow(s, vertex_count, light);
+    if (s->mode == RASTER_LIT_POINT) record_point_shadow(s, vertex_count, light);
+    else record_lit_shadow(s, vertex_count, light);
     VK(vkEndCommandBuffer(s->cmd));
     const uint32_t status = submit_and_wait(s, timeout_ns, info);
     if (status == BF_VK_OK) {
@@ -729,6 +762,40 @@ uint32_t bf_vulkan_lit_sun_session_open_v1(uint32_t backend, uint32_t w, uint32_
         return BF_VK_FAILED;
     }
     return lit_session_open(backend, w, h, vertices, count, sun, NULL, 0, RASTER_LIT, session, info);
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_point_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *point, void **session, char *info)
+{
+    *session = NULL;
+    if (!point || !(point[6] >= 0 && isfinite(point[6]))) goto bad_light;
+    float light[16] = {0};
+    // Match EGL's input bounds and GLfloat caps, retaining tiny positive
+    // ranges instead of rounding them to the omitted-range sentinel.
+    for (int i = 0; i < 3; ++i) {
+        if (!(fabs(point[i]) <= 1e13) || !(point[3+i] >= 0 && isfinite(point[3+i]))) goto bad_light;
+        light[i] = (float)point[i];
+        light[4+i] = (float)fmin(point[3+i], FLT_MAX/128);
+    }
+    light[3] = point[6] == 0 ? 0 : (float)fmin(fmax(point[6], FLT_MIN), FLT_MAX);
+    light[7] = (float)point_shadow_near(light[3]);
+    if (!vertices || !count || count > BF_VULKAN_MAX_FLOATS || count % 12 ||
+        !lit_shadow_projection(vertices, count, 4, NULL, NULL)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color world geometry");
+        return BF_VK_FAILED;
+    }
+    void *raw = NULL;
+    uint32_t status = session_open(backend, w, h, RASTER_LIT_POINT, NULL, &raw, info);
+    if (status != BF_VK_OK) return status;
+    ClaySession *s = raw;
+    status = upload_lit(s, vertices, count, light, LIT_REFRESH_WAIT_NS, info);
+    if (status == BF_VK_OK) *session = s;
+    else bf_vulkan_session_close_v1(s);
+    return status;
+bad_light:
+    snprintf(info, BF_VULKAN_INFO, "invalid project point light position, radiance or range");
+    return BF_VK_FAILED;
 }
 
 static uint32_t lit_texture_session_open(uint32_t backend, uint32_t w, uint32_t h,
@@ -812,7 +879,7 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
     ClaySession *s = session;
     const char *mode = raster_name(s->mode);
     const VkBool32 is_color = s->mode == RASTER_COLOR;
-    const VkBool32 is_lit = s->mode == RASTER_LIT || lit_texture_mode(s->mode);
+    const VkBool32 is_lit = lit_mode(s->mode);
     const VkBool32 is_depth = s->mode == RASTER_LINEAR_DEPTH;
     const VkBool32 is_ids = s->mode == RASTER_OBJECT_IDS;
     const VkBool32 is_normals = s->mode == RASTER_CAMERA_NORMALS;

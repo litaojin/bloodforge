@@ -3,11 +3,14 @@
 static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateInfo *base)
 {
     VkDevice d = s->d;
-    VkShaderModule vert = VK_NULL_HANDLE;
+    const VkBool32 point = s->mode == RASTER_LIT_POINT;
+    const uint32_t layers = point ? POINT_SHADOW_FACES : 1;
+    const uint32_t side = point ? POINT_SHADOW_SIDE : SHADOW_SIDE;
+    VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE;
     VkResult result;
     const char *step;
-    VK(attachment(d, &s->memory, (VkExtent3D){SHADOW_SIDE, SHADOW_SIDE, 1}, CLAY_DEPTH,
-                  SHADOW_USAGE, VK_IMAGE_ASPECT_DEPTH_BIT, &s->shadow));
+    VK(attachment_layers(d, &s->memory, (VkExtent3D){side, side, 1}, CLAY_DEPTH,
+                         SHADOW_USAGE, VK_IMAGE_ASPECT_DEPTH_BIT, layers, &s->shadow));
     VkAttachmentDescription depth = { .format = CLAY_DEPTH, .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
@@ -30,15 +33,34 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
         .dependencyCount = 2, .pDependencies = deps };
     VK(vkCreateRenderPass(d, &pass, NULL, &s->shadow_pass));
     VkFramebufferCreateInfo fb = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = s->shadow_pass,
-        .attachmentCount = 1, .pAttachments = &s->shadow.view, .width = SHADOW_SIDE, .height = SHADOW_SIDE, .layers = 1 };
-    VK(vkCreateFramebuffer(d, &fb, NULL, &s->shadow_fb));
+        .attachmentCount = 1, .pAttachments = &s->shadow.view, .width = side, .height = side, .layers = 1 };
+    for (uint32_t i = 0; i < layers; ++i) {
+        if (point) {
+            VkImageViewCreateInfo face = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                .image = s->shadow.image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = CLAY_DEPTH,
+                .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1} };
+            VK(vkCreateImageView(d, &face, NULL, &s->shadow_face[i]));
+            fb.pAttachments = &s->shadow_face[i];
+        }
+        VK(vkCreateFramebuffer(d, &fb, NULL, &s->shadow_fb[i]));
+    }
     VkShaderModuleCreateInfo shader = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = sizeof(bf_lit_shadow_vert), .pCode = bf_lit_shadow_vert };
+        .codeSize = point ? sizeof(bf_lit_point_shadow_vert) : sizeof(bf_lit_shadow_vert),
+        .pCode = point ? bf_lit_point_shadow_vert : bf_lit_shadow_vert };
     VK(vkCreateShaderModule(d, &shader, NULL, &vert));
-    VkPipelineShaderStageCreateInfo stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-        .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vert, .pName = "main" };
-    VkViewport view = {0, 0, SHADOW_SIDE, SHADOW_SIDE, 0, 1};
-    VkRect2D rect = {{0, 0}, {SHADOW_SIDE, SHADOW_SIDE}};
+    if (point) {
+        shader.codeSize = sizeof(bf_lit_point_shadow_frag);
+        shader.pCode = bf_lit_point_shadow_frag;
+        VK(vkCreateShaderModule(d, &shader, NULL, &frag));
+    }
+    VkPipelineShaderStageCreateInfo stages[] = {
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+          .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vert, .pName = "main" },
+        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+          .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = frag, .pName = "main" },
+    };
+    VkViewport view = {0, 0, (float)side, (float)side, 0, 1};
+    VkRect2D rect = {{0, 0}, {side, side}};
     VkPipelineViewportStateCreateInfo viewport = *base->pViewportState;
     viewport.pViewports = &view;
     viewport.pScissors = &rect;
@@ -48,15 +70,19 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
     input.vertexAttributeDescriptionCount = 1; // Position only; preserve the camera stream stride.
     pipeline.pVertexInputState = &input;
     pipeline.renderPass = s->shadow_pass;
-    pipeline.stageCount = 1;
-    pipeline.pStages = &stage;
+    pipeline.stageCount = point ? 2 : 1;
+    pipeline.pStages = stages;
     pipeline.pViewportState = &viewport;
     pipeline.pColorBlendState = &blend;
+    VkPipelineDepthStencilStateCreateInfo ds = *base->pDepthStencilState;
+    if (point) ds.depthCompareOp = VK_COMPARE_OP_GREATER;
+    pipeline.pDepthStencilState = &ds;
     VK(vkCreateGraphicsPipelines(d, VK_NULL_HANDLE, 1, &pipeline, NULL, &s->shadow_pipeline));
     VkSamplerCreateInfo sampler = { .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST,
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE };
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .compareEnable = point, .compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL };
     VK(vkCreateSampler(d, &sampler, NULL, &s->shadow_sampler));
     VkDescriptorPoolSize pool_sizes[] = {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
@@ -74,6 +100,7 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
 done:
     (void)step;
     vkDestroyShaderModule(d, vert, NULL);
+    vkDestroyShaderModule(d, frag, NULL);
     return result;
 }
 
@@ -88,12 +115,14 @@ static int lit_shadow_projection(const float *verts, uint64_t count, uint32_t st
         const float *p = verts+i;
         if (!(p[3] >= 0 && p[3] <= 16777215 && p[3] == (uint32_t)p[3])) return 0;
         for (int k = 0; k < 3; ++k) if (!isfinite(p[k]) || fabsf(p[k]) > 1e12f) return 0;
+        if (!out) continue; // A point needs validation but no directional fit.
         for (int j = 0; j < 3; ++j) {
             double q = axes[j][0]*p[0] + axes[j][1]*p[1] + axes[j][2]*p[2];
             if (q < lo[j]) lo[j] = q;
             if (q > hi[j]) hi[j] = q;
         }
     }
+    if (!out) return 1;
     memset(out, 0, 16*sizeof(float));
     for (int j = 0; j < 3; ++j) {
         if (!count) { lo[j] = -1; hi[j] = 1; }
@@ -107,7 +136,7 @@ static void record_lit_shadow(const ClaySession *s, uint32_t vertex_count, const
 {
     VkClearValue clear = {.depthStencil = {1, 0}};
     VkRenderPassBeginInfo drawing = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = s->shadow_pass, .framebuffer = s->shadow_fb,
+        .renderPass = s->shadow_pass, .framebuffer = s->shadow_fb[0],
         .renderArea = {{0, 0}, {SHADOW_SIDE, SHADOW_SIDE}}, .clearValueCount = 1, .pClearValues = &clear };
     vkCmdBeginRenderPass(s->cmd, &drawing, VK_SUBPASS_CONTENTS_INLINE);
     if (vertex_count) {
@@ -118,4 +147,49 @@ static void record_lit_shadow(const ClaySession *s, uint32_t vertex_count, const
         vkCmdDraw(s->cmd, vertex_count, 1, 0, 0);
     }
     vkCmdEndRenderPass(s->cmd);
+}
+
+static double point_shadow_near(double range)
+{
+    return range > 0 ? fmax(1e-6, fmin(1e-3, range*.01)) : 1e-3;
+}
+
+static void record_point_shadow(const ClaySession *s, uint32_t vertex_count, const float light[16])
+{
+    // Cube layer order (+X,-X,+Y,-Y,+Z,-Z). The rows project to the
+    // cube sampler's (s,t,major) axes, not to a flipped camera image.
+    static const int axes[POINT_SHADOW_FACES][3][3] = {
+        {{0,0,-1},{0,-1,0},{1,0,0}}, {{0,0,1},{0,-1,0},{-1,0,0}},
+        {{1,0,0},{0,0,1},{0,1,0}}, {{1,0,0},{0,0,-1},{0,-1,0}},
+        {{1,0,0},{0,-1,0},{0,0,1}}, {{-1,0,0},{0,-1,0},{0,0,-1}},
+    };
+    const double range = light[3], near = point_shadow_near(range);
+    const double a = range > near ? range/(range-near) : 1;
+    const float origin[4] = {light[0], light[1], light[2], light[7]};
+    const VkClearValue clear = {.depthStencil = {0, 0}};
+    VkRenderPassBeginInfo drawing = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = s->shadow_pass, .renderArea = {{0, 0}, {POINT_SHADOW_SIDE, POINT_SHADOW_SIDE}},
+        .clearValueCount = 1, .pClearValues = &clear };
+    const VkDeviceSize offset = 0;
+    vkCmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->shadow_pipeline);
+    vkCmdPushConstants(s->cmd, s->layout, LIT_STAGES, 0, sizeof(origin), origin);
+    vkCmdBindVertexBuffers(s->cmd, 0, 1, &s->vb.buffer, &offset);
+    for (uint32_t face = 0; face < POINT_SHADOW_FACES; ++face) {
+        drawing.framebuffer = s->shadow_fb[face];
+        vkCmdBeginRenderPass(s->cmd, &drawing, VK_SUBPASS_CONTENTS_INLINE);
+        if (range == 0 || range > near) {
+            float p[16] = {0};
+            for (int k = 0; k < 3; ++k) {
+                p[4*k] = (float)axes[face][0][k];
+                p[4*k+1] = (float)axes[face][1][k];
+                p[4*k+2] = (float)(a*axes[face][2][k]);
+                p[4*k+3] = (float)axes[face][2][k];
+            }
+            // Same finite/infinite frustum as EGL, with Vulkan's [0,w] clip Z.
+            p[14] = (float)(-near*a);
+            vkCmdPushConstants(s->cmd, s->layout, LIT_STAGES, 64, sizeof(p), p);
+            vkCmdDraw(s->cmd, vertex_count, 1, 0, 0);
+        }
+        vkCmdEndRenderPass(s->cmd);
+    }
 }

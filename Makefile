@@ -42,6 +42,9 @@ vulkan-module:
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 -DPACKED_TEXTURES=1 --vn bf_lit_texture_vert -o "$(VULKAN_GEN)/lit_texture_vert.h" core/native/shaders/lit.vert
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 -DPACKED_TEXTURES=1 --vn bf_lit_texture_frag -o "$(VULKAN_GEN)/lit_texture_frag.h" core/native/shaders/lit.frag
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_shadow_vert -o "$(VULKAN_GEN)/lit_shadow_vert.h" core/native/shaders/lit_shadow.vert
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_point_frag -o "$(VULKAN_GEN)/lit_point_frag.h" core/native/shaders/lit_point.frag
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_point_shadow_vert -o "$(VULKAN_GEN)/lit_point_shadow_vert.h" core/native/shaders/lit_point_shadow.vert
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_point_shadow_frag -o "$(VULKAN_GEN)/lit_point_shadow_frag.h" core/native/shaders/lit_point_shadow.frag
 	# Keep the module and its Vulkan loader dependency resident if a submission must be quarantined.
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -shared $(VULKAN_CPPFLAGS) \
 		-I"$(VULKAN_GEN)" core/native/preview_vulkan.c -Wl,-z,defs,-z,nodelete $(VULKAN_LIBS) -lm -o "$(VULKAN_OUT)/bloodforge-vulkan-v1.so.new"

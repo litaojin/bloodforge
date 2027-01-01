@@ -19,23 +19,28 @@ priv fn check_project_vulkan_lit_input_work(bytes: u64, frames: u64) fails { Sta
     }
 }
 
-priv fn project_vulkan_directional(doc: std.json.DocNode, project: StageProject) -> u64 fails { StageError } {
-    let sun: Option<u64> = .None
+priv fn project_vulkan_light(doc: std.json.DocNode, project: StageProject) -> (u64, bool, f64) fails { StageError } {
+    let index: Option<u64> = .None
+    let point = false
+    let range = 0.0
     if doc.get("nodes") is .Some(rows) {
         let elems = rows.elems()
         while elems.next(rows) is .Some(row) {
             let .Some(light) = row.get("light") else { continue }
             let name = required_string(row, "name", "node")?
-            if sun.is_some() || required_string(light, "type", name)? != "directional" {
-                fail StageError { reason: "project Vulkan lit Color requires exactly one static directional light; no other lights" }
+            let kind = required_string(light, "type", name)?
+            if index.is_some() || (kind != "directional" && kind != "point") {
+                fail StageError { reason: "project Vulkan lit Color requires one static directional light or one static point light; no other lights" }
             }
-            sun = project.indices.lookup(name)
+            index = project.indices.lookup(name)
+            point = kind == "point"
+            if point { range = number_or(light, "range", 0.0, name)? }
         }
     }
-    let .Some(index) = sun else {
-        fail StageError { reason: "project Vulkan lit Color requires exactly one static directional light" }
+    let .Some(i) = index else {
+        fail StageError { reason: "project Vulkan lit Color requires one static directional light or one static point light" }
     }
-    index
+    (i, point, range)
 }
 
 priv fn project_vulkan_animated_nodes(doc: std.json.DocNode, project: StageProject, stage: StageWorld) -> Set<u64>
@@ -83,13 +88,16 @@ priv fn project_vulkan_lit_point(matrix: StageMatrix, local: [f64; 3]) -> [f32; 
 }
 
 priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject, time: f64, frames: u64, scene: u64)
-    -> (ProjectVulkanLit, [f64; 6], Vec<u32>) needs { std.sys.Fs, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
-    let sun = project_vulkan_directional(doc, project)?
+    -> (ProjectVulkanLit, VulkanLitSource, Vec<u32>) needs { std.sys.Fs, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    let (index, point, range) = project_vulkan_light(doc, project)?
     let stage = project_preview_world(doc, project, time)?
     let moving = project_vulkan_animated_nodes(doc, project, stage)?
-    if moving.contains(sun) || stage.animated_lights.contains(sun) {
-        fail StageError { reason: "project Vulkan lit Color requires one static directional light (including ancestors and radiance)" }
+    if moving.contains(index) || stage.animated_lights.contains(index) {
+        let kind = if point { "point" } else { "directional" }
+        fail StageError { reason: "project Vulkan lit Color requires one static $kind light (including ancestors and radiance)" }
     }
+    let light: VulkanLitSource = if point { .Point(project_point_packet(stage, index, range)?) }
+                                  else { .Sun(project_directional_packet(stage, index)?) }
     let total: u64 = 0
     let animated = false
     let mesh_indices = Map.new<str, u64>()
@@ -103,9 +111,10 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
         }
     }
     if total == 0 { fail StageError { reason: "project Vulkan lit Color requires triangle geometry" } }
-    // Reserve a shadow draw for each possible pose change, plus the first
-    // shadow at open. Static meshes keep the prior frames + 1 admission.
-    let draws = if animated { 2*frames } else { frames+1 }
+    // A point replays geometry for six cube faces once, a directional for
+    // one face at open plus a draw for each possible mesh pose change.
+    if point && animated { fail StageError { reason: "project Vulkan lit Color point light requires static meshes" } }
+    let draws = if point { frames+6 } else if animated { 2*frames } else { frames+1 }
     if total > 1000000 || total > BLEND_VIDEO_GEOMETRY_WORK/draws {
         fail StageError { reason: "project Vulkan lit Color video triangle work limit exceeded (includes shadow draw)" }
     }
@@ -119,6 +128,7 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
         let (base, texture) = project_vulkan_base(doc, bindings[i].material, mesh.color)?
         let image: u32 = 0
         if texture is .Some(key) {
+            if point { fail StageError { reason: "project Vulkan lit Color point light requires solid materials" } }
             image = images.lookup(key) ?? 0
             if image == 0 {
                 image = project_preview_texture(doc, project.base, key, scene)?
@@ -171,7 +181,7 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
         }
         if mobile { models.push(ProjectVulkanLitModel { index, start, matrix, corners: move corners }) }
     }
-    (ProjectVulkanLit { vertices: move vertices, models: move models, stride }, project_directional_packet(stage, sun)?, move ids)
+    (ProjectVulkanLit { vertices: move vertices, models: move models, stride }, light, move ids)
 }
 
 priv fn project_vulkan_lit_matrix_changed(a: StageMatrix, b: StageMatrix) -> bool {
