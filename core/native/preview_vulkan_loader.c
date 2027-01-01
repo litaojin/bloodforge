@@ -263,7 +263,7 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
     *handle = 0;
     const uint32_t point = light_count == 7;
     if ((light_count && (!light || (light_count != 6 && !point))) ||
-        (point && (flags || id_count))) {
+        (point && flags != (id_count ? 1u : 0u))) {
         snprintf((char *)info, BF_VULKAN_INFO, "invalid lit Color light packet or unsupported point session flags");
         return BF_VK_FAILED;
     }
@@ -287,15 +287,17 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
     if (status != BF_VK_OK) return status;
     BfVulkanLitSessionOpen open = (id_count || light_count) ? NULL : (BfVulkanLitSessionOpen)dlsym(module, BF_VULKAN_LIT_SESSION_OPEN);
     BfVulkanLitSunSessionOpen open_sun = (!id_count && light_count == 6) ? (BfVulkanLitSunSessionOpen)dlsym(module, BF_VULKAN_LIT_SUN_SESSION_OPEN) : NULL;
-    BfVulkanLitPointSessionOpen open_point = point ? (BfVulkanLitPointSessionOpen)dlsym(module, BF_VULKAN_LIT_POINT_SESSION_OPEN) : NULL;
+    BfVulkanLitPointSessionOpen open_point = (point && !id_count) ? (BfVulkanLitPointSessionOpen)dlsym(module, BF_VULKAN_LIT_POINT_SESSION_OPEN) : NULL;
     BfVulkanLitTextureSessionOpen open_texture = id_count ? (BfVulkanLitTextureSessionOpen)dlsym(module,
+        point ? BF_VULKAN_LIT_POINT_TEXTURE_SESSION_OPEN :
         tint ? BF_VULKAN_PROJECT_LIT_TEXTURE_SESSION_OPEN : BF_VULKAN_LIT_TEXTURE_SESSION_OPEN) : NULL;
     BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_LIT_SESSION_DRAW);
     BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
     BfVulkanLitSessionUpdate update = moving ? (BfVulkanLitSessionUpdate)dlsym(module, BF_VULKAN_LIT_SESSION_UPDATE) : NULL;
-    if (point && (!open_point || !draw || !close)) {
+    if (point && (!(id_count ? open_texture != NULL : open_point != NULL) || !draw || !close)) {
         dlclose(module);
-        snprintf((char *)info, BF_VULKAN_INFO, "optional Vulkan module lacks the lit Color point shadow ABI; rebuild it with make vulkan");
+        snprintf((char *)info, BF_VULKAN_INFO, "optional Vulkan module lacks the lit Color point shadow%s ABI; rebuild it with make vulkan",
+                 id_count ? " texture" : "");
         return BF_VK_FAILED;
     }
     if ((!open && !open_sun && !open_texture && !open_point) || !draw || !close) {

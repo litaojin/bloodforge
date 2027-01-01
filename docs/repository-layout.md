@@ -143,7 +143,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | Writes Vulkan camera-axis linear depth in metres. |
 | [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | Shades Vulkan lit previews with directional shadows and optional base-color textures (tinted for Stage). |
 | [`core/native/shaders/lit.vert`](../core/native/shaders/lit.vert) | Projects Vulkan lit preview vertices for the camera pass. |
-| [`core/native/shaders/lit_point.frag`](../core/native/shaders/lit_point.frag) | Shades Stage solid materials with authored point radiance and a world-space depth cube. |
+| [`core/native/shaders/lit_point.frag`](../core/native/shaders/lit_point.frag) | Shades Stage solid or packed-atlas base color with authored point radiance and a world-space depth cube. |
 | [`core/native/shaders/lit_point_shadow.frag`](../core/native/shaders/lit_point_shadow.frag) | Writes reciprocal point-shadow face depth. |
 | [`core/native/shaders/lit_point_shadow.vert`](../core/native/shaders/lit_point_shadow.vert) | Projects world positions into the current point-shadow face. |
 | [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | Projects geometry into the directional shadow map. |
@@ -429,7 +429,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
 | [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | Checks Stage Vulkan texture projection, tint, directional shadows, camera clocks and failure cleanup. |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | Checks Vulkan camera-space winding normals, trim/cut parity, ABI and late-fault cleanup. |
-| [`core/tests/test_vulkan_project_point.py`](../core/tests/test_vulkan_project_point.py) | Checks Stage point shadows across a cube seam, clipping, attenuation, cuts, exact clocks and failure cleanup. |
+| [`core/tests/test_vulkan_project_point.py`](../core/tests/test_vulkan_project_point.py) | Checks Stage point shadows across a cube seam, texture projection and tint, attenuation, cuts, exact clocks and failure cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |

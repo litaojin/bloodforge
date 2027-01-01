@@ -43,6 +43,7 @@ vulkan-module:
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 -DPACKED_TEXTURES=1 --vn bf_lit_texture_frag -o "$(VULKAN_GEN)/lit_texture_frag.h" core/native/shaders/lit.frag
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_shadow_vert -o "$(VULKAN_GEN)/lit_shadow_vert.h" core/native/shaders/lit_shadow.vert
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_point_frag -o "$(VULKAN_GEN)/lit_point_frag.h" core/native/shaders/lit_point.frag
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 -DPACKED_TEXTURES=1 --vn bf_lit_point_texture_frag -o "$(VULKAN_GEN)/lit_point_texture_frag.h" core/native/shaders/lit_point.frag
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_point_shadow_vert -o "$(VULKAN_GEN)/lit_point_shadow_vert.h" core/native/shaders/lit_point_shadow.vert
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_point_shadow_frag -o "$(VULKAN_GEN)/lit_point_shadow_frag.h" core/native/shaders/lit_point_shadow.frag
 	# Keep the module and its Vulkan loader dependency resident if a submission must be quarantined.

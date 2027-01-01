@@ -31,6 +31,8 @@
 #define BF_VULKAN_LIT_SESSION_OPEN "bf_vulkan_lit_session_open_v1"
 #define BF_VULKAN_LIT_SUN_SESSION_OPEN "bf_vulkan_lit_sun_session_open_v1"
 #define BF_VULKAN_LIT_POINT_SESSION_OPEN "bf_vulkan_lit_point_session_open_v1"
+/* Texture-session wire layout, but requires the seven-double point packet. */
+#define BF_VULKAN_LIT_POINT_TEXTURE_SESSION_OPEN "bf_vulkan_lit_point_texture_session_open_v1"
 #define BF_VULKAN_LIT_TEXTURE_SESSION_OPEN "bf_vulkan_lit_texture_session_open_v1"
 /* Same texture ABI, but RGB24 on textured corners is a tint, not ignored. */
 #define BF_VULKAN_PROJECT_LIT_TEXTURE_SESSION_OPEN "bf_vulkan_project_lit_texture_session_open_v1"
