@@ -327,7 +327,7 @@ Unsupported configurations and geometry-changing stacks fall back to the authore
 
 ## Project finals (source build)
 
-CPU remains the default. The separate [experimental Linux Vulkan finals module](../docs/vulkan-finals.md) is limited to one selected `.bfs.json --shots` frame with opaque solids and no textures or authored lights. Only Mesa llvmpipe software Vulkan has been verified; this does not establish hardware or release-package support. The multi-frame example below uses CPU.
+CPU remains the default. The separate [experimental Linux Vulkan finals module](../docs/vulkan-finals.md) is limited to one selected `.bfs.json --shots` frame with opaque untextured solids and at most one authored point light without `range`. Point lights use hard ray shadows. Only Mesa llvmpipe software Vulkan has been verified; this does not establish hardware or release-package support. The multi-frame example below uses CPU.
 
 Use a new job directory for each edit. This Night Shift example traces 144 square-pixel frames at 24 fps without Blender, EGL or FFmpeg. Four samples per pixel show the motion but can look noisy.
 

@@ -6,6 +6,7 @@ static int vkf_fd=-1;
 static void *vkf_module, *vkf_context;
 static VkfCloseV1 *vkf_close;
 static VkfRenderV1 *vkf_render;
+static VkfRenderPointV1 *vkf_render_point;
 #endif
 
 void bf_vk_finals_close(void) {
@@ -14,13 +15,13 @@ void bf_vk_finals_close(void) {
     if (vkf_module) dlclose(vkf_module);
     if (vkf_fd>=0) close(vkf_fd);
     vkf_fd=-1;
-    vkf_context=NULL; vkf_module=NULL; vkf_close=NULL; vkf_render=NULL;
+    vkf_context=NULL; vkf_module=NULL; vkf_close=NULL; vkf_render=NULL; vkf_render_point=NULL;
 #endif
 }
 
-uint32_t bf_vk_finals_open(uint32_t software,uint8_t *revision,size_t size) {
+uint32_t bf_vk_finals_open(uint32_t software,uint32_t point,uint8_t *revision,size_t size) {
 #ifdef __linux__
-    if (vkf_fd>=0 || size!=BF_VKF_REVISION || software>1) return 0;
+    if (vkf_fd>=0 || size!=BF_VKF_REVISION || software>1 || point>1) return 0;
     char path[4096], fdpath[64];
     const char file[]="bloodforge-vulkan-finals-v1.so";
     ssize_t len=readlink("/proc/self/exe",path,sizeof path);
@@ -49,13 +50,20 @@ uint32_t bf_vk_finals_open(uint32_t software,uint8_t *revision,size_t size) {
         fprintf(stderr,"Vulkan finals: incompatible module ABI\n");
         goto failed;
     }
+    if (point) {
+        vkf_render_point=(VkfRenderPointV1 *)dlsym(vkf_module,"bf_vk_finals_render_point_v1");
+        if (!vkf_render_point) {
+            fprintf(stderr,"Vulkan finals: adjacent module does not support point lights; rebuild vulkan-finals-module\n");
+            goto failed;
+        }
+    }
     vkf_context=init(software,revision);
     if (!vkf_context) goto failed;
     return (uint32_t)vkf_fd+1;
 failed:
     bf_vk_finals_close();
 #else
-    (void)software; (void)revision; (void)size;
+    (void)software; (void)point; (void)revision; (void)size;
     fprintf(stderr,"Vulkan finals: optional module is supported only on Linux\n");
 #endif
     return 0;
@@ -65,7 +73,8 @@ uint32_t bf_vk_finals_admit(uint64_t id,const double *a,size_t n,uint32_t w,uint
                             uint32_t spp,uint32_t depth) {
     const Scene *s=(const Scene *)(uintptr_t)id;
     if (!s || !s->nt || s->nt>BF_VKF_TRIS || !s->nn || s->nn>BF_VKF_NODES ||
-        !s->nm || s->nm>BF_VKF_MATS || s->nl || s->nx || s->any_hidden || s->motion ||
+        !s->nm || s->nm>BF_VKF_MATS || s->nl>1 || (s->nl && s->lights[0].kind!=0) ||
+        s->nx || s->any_hidden || s->motion ||
         !w || w>BF_VKF_SIDE || !h || h>BF_VKF_SIDE || !spp || spp>BF_VKF_SPP || depth!=BF_VKF_DEPTH ||
         !bf_beauty_validate_camera(a,n) || a[32]!=0 || a[46]!=0) return 0;
     for (uint32_t i=0;i<s->nm;i++) if (s->mat[i].tex) return 0;
@@ -107,7 +116,12 @@ uint32_t bf_vk_finals_render(uint64_t id,const double *a,size_t n,uint32_t w,uin
                     .env_exposure={0,0,0,(float)a[18]}, .dims={w,h,spp,0}};
     vkf_xyz(frame.eye,from(a)); vkf_xyz(frame.right,from(a+3)); vkf_xyz(frame.up,from(a+6));
     vkf_xyz(frame.forward,from(a+9)); vkf_xyz(frame.env_exposure,from(a+19)); vkf_xyz(frame.bg,from(a+33));
-    ok=vkf_render(vkf_context,tris,s->nt,nodes,s->nn,mats,s->nm,&frame,out);
+    if (s->nl) {
+        VkfPoint point={.position_active={0,0,0,1}};
+        vkf_xyz(point.position_active,s->lights[0].p);
+        vkf_xyz(point.power,s->lights[0].power);
+        ok=vkf_render_point && vkf_render_point(vkf_context,tris,s->nt,nodes,s->nn,mats,s->nm,&frame,&point,out);
+    } else ok=vkf_render(vkf_context,tris,s->nt,nodes,s->nn,mats,s->nm,&frame,out);
     for (uint32_t y=0;ok && y<h;y++) {
         uint8_t *row=rows+(size_t)y*(8+12*w);
         le32(row,y); le32(row+4,12*w);

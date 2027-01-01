@@ -6,7 +6,10 @@ struct Node { vec3 lo; uint first; vec3 hi; uint count; uvec4 child; };
 struct Mat { vec4 base_rough; vec4 emission_metal; };
 layout(std430, binding=0) readonly buffer Tris { Tri tris[]; };
 layout(std430, binding=1) readonly buffer Nodes { Node nodes[]; };
-layout(std430, binding=2) readonly buffer Mats { Mat mats[]; };
+layout(std430, binding=2) readonly buffer SceneData {
+    vec4 point_position_active, point_power;
+    Mat mats[];
+};
 layout(std430, binding=3) writeonly buffer Output { uvec4 pixels[]; };
 layout(push_constant, std430) uniform Frame {
     vec4 eye, right, up, forward, film, env_exposure, bg;
@@ -116,7 +119,27 @@ vec3 bsdf(vec3 n, vec3 wo, vec3 wi, vec3 base, float metal, float a2,
     return base*(1-fr)*((1-metal)/PI)+fr*(d*g/(4*nl*nv));
 }
 
-vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes, inout bool invalid) {
+vec3 point_direct(vec3 pos, vec3 n, vec3 wo, vec3 base, float metal, float a2,
+                  float nv, inout uint shadows, inout bool invalid) {
+    vec3 delta=point_position_active.xyz-pos;
+    float d2=dot(delta,delta);
+    if (d2<1e-12) return vec3(0);
+    float d=sqrt(d2);
+    vec3 wi=delta*(1.0/d);
+    float nl=dot(n,wi);
+    if (nl<=0) return vec3(0);
+    Hit blocker;
+    ++shadows;
+    // From the same normal-offset origin as other bounce rays; exclude
+    // geometry at or beyond the light by using an exclusive upper bound.
+    if (trace(Ray(pos,wi,0,d),true,blocker,invalid)) return vec3(0);
+    float unused;
+    vec3 f=bsdf(n,wo,wi,base,metal,a2,nv,nl,unused);
+    return (f*point_power.xyz)*(nl*(1.0/d2));
+}
+
+vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes,
+               inout uint shadows, inout bool invalid) {
     vec3 total=vec3(0), beta=vec3(1), env=frame.env_exposure.xyz;
     for (uint bounce=0;bounce<2;bounce++) {
         if (bounce!=0) ++secondary;
@@ -137,7 +160,10 @@ vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes, 
         pos+=n*eps;
         float rough=m.base_rough.w, a2=rough*rough; a2*=a2;
         float metal=m.emission_metal.w;
-        total+=beta*m.emission_metal.xyz;
+        vec3 local_light=m.emission_metal.xyz;
+        if (point_position_active.w!=0)
+            local_light+=point_direct(pos,n,wo,m.base_rough.xyz,metal,a2,nv,shadows,invalid);
+        total+=beta*local_light;
         float pick=draw(rng), az=2*PI*draw(rng), u=draw(rng);
         vec3 wi;
         if (pick<.35+.55*metal) {
@@ -163,7 +189,7 @@ void main() {
     uint y=local_y+(frame.dims.w & 65535u);
     uint w=frame.dims.x, h=frame.dims.y, spp=frame.dims.z;
     if (x>=w || y>=(frame.dims.w>>16)) return;
-    uint rng=hash(y*w+x), secondary=0, escapes=0, samples=0;
+    uint rng=hash(y*w+x), secondary=0, escapes=0, shadows=0, samples=0;
     bool invalid=false;
     precise vec3 sum=vec3(0);
     for (uint j=0;j<spp;j++) {
@@ -173,11 +199,11 @@ void main() {
         float len=sqrt(dot(dir,dir));
         if (!(len>0) || isinf(len)) { invalid=true; break; }
         Ray ray=Ray(frame.eye.xyz,dir*(1.0/len),frame.film.x*len,frame.film.y*len);
-        sum+=transport(ray,rng,secondary,escapes,invalid);
+        sum+=transport(ray,rng,secondary,escapes,shadows,invalid);
         ++samples;
     }
     vec3 rgb=sum*(exp2(frame.env_exposure.w)/float(spp));
     invalid=invalid || any(isnan(rgb)) || any(isinf(rgb)) || any(lessThan(rgb,vec3(0)));
-    uint stats=samples | (secondary<<7) | (escapes<<15) | (invalid ? 0x80000000u : 0u);
+    uint stats=samples | (secondary<<7) | (escapes<<15) | (shadows<<22) | (invalid ? 0x80000000u : 0u);
     pixels[local_y*w+x]=uvec4(floatBitsToUint(rgb),stats);
 }

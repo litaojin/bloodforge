@@ -202,7 +202,7 @@ priv fn project_final_frame(plan: ProjectFinals, options: BeautyOptions, i: u64,
     if !trace && finals_vulkan(options.backend) &&
        BeautyCpu.vulkan_finals_admit(handle, camera, options.preview.width.to_u32(), options.preview.height.to_u32(),
                                     options.tuning.spp.to_u32(), options.tuning.depth.to_u32()) == 0 {
-        fail job_error(true, "frame $frame: Vulkan finals requires one unlit solid frame, at most 256 per side, spp <= 64, depth 2, 4096 triangles and 512 materials")
+        fail job_error(true, "frame $frame: outside Vulkan finals solid/point scene limits")
     }
     if trace { finals_trace(handle, camera, options)? } else { [] }
 }
@@ -252,7 +252,10 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
     let lit = !lamps.is_empty()
     let textured = !project.textures.is_empty()
     if vulkan {
-        if lit || look.radius != 0.0 { fail job_error(true, "Vulkan finals does not support authored lights") }
+        if look.radius != 0.0 { fail job_error(true, "Vulkan finals does not support disk lights") }
+        for lamp in lamps {
+            if !lamp.point { fail job_error(true, "Vulkan finals does not support directional lights") }
+        }
         if frames != 1 { fail job_error(true, "Vulkan finals requires exactly one selected frame") }
         if options.preview.width > 256 || options.preview.height > 256 || options.tuning.spp > 64 || options.tuning.depth != 2 {
             fail job_error(true, "Vulkan finals requires at most 256 per side, spp <= 64 and depth 2")
@@ -299,7 +302,8 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
     if vulkan {
         let software: u32 = if options.backend is .VulkanSoftware { 1 } else { 0 }
         let driver = Vec.filled<u8>(128, 0)
-        let token = BeautyCpu.vulkan_finals_open(software, mut driver.items.slice_mut(0, 128))
+        let point: u32 = if lit { 1 } else { 0 }
+        let token = BeautyCpu.vulkan_finals_open(software, point, mut driver.items.slice_mut(0, 128))
         if token == 0 { fail job_error(true, "Vulkan initialization failed; no CPU fallback") }
         defer BeautyCpu.vulkan_finals_close()
         let fd = token - 1
