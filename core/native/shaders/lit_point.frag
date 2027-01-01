@@ -1,6 +1,7 @@
 #version 450
-#ifdef PACKED_TEXTURES
 #extension GL_GOOGLE_include_directive : require
+#include "lit_point_light.glsl"
+#ifdef PACKED_TEXTURES
 #define PACKED_IMAGES_BINDING 1
 #include "packed_images.glsl"
 layout(location=2) in vec2 corner_uv;
@@ -23,26 +24,7 @@ void main() {
     if (image_id != 0u) base *= sample_packed_image(image_id, corner_uv);
 #endif
     vec3 lit = base * 0.39;
-    vec3 delta = pc.positionRange.xyz - world;
-    float distance2 = dot(delta, delta);
-    float d = sqrt(distance2), range = pc.positionRange.w;
-    if (range == 0.0 || d < range) {
-        float ratio = range > 0.0 ? d / range : 0.0;
-        float r2 = ratio * ratio;
-        float cutoff = 1.0 - r2 * r2;
-        float cosine = abs(dot(n, delta)) / max(d, 0.0001);
-        float weight = cosine * cutoff * cutoff / max(distance2, 0.01);
-        vec3 axes = abs(delta);
-        float faceDistance = max(max(axes.x, axes.y), axes.z);
-        float near = pc.powerNear.w;
-        float visibility = 1.0;
-        if (faceDistance > near) {
-            float bias = 0.003 + 0.02 * (1.0 - cosine);
-            float reference = near / max(faceDistance * (1.0 - bias), near);
-            visibility = texture(shadowDepth, vec4(-delta, reference));
-        }
-        lit = min(lit + base * pc.powerNear.rgb * (weight * visibility), vec3(1.0));
-    }
+    lit = add_point_light(lit, base, n, world, pc.positionRange, pc.powerNear, shadowDepth);
     color = vec4(mix(12.92 * lit, 1.055 * pow(lit, vec3(1.0 / 2.4)) - 0.055,
                      greaterThan(lit, vec3(0.0031308))), 1.0);
 }

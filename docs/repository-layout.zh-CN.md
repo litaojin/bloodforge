@@ -144,6 +144,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | 为 Vulkan 预览计算方向光阴影与可选基色纹理（Stage 纹理乘基色）。 |
 | [`core/native/shaders/lit.vert`](../core/native/shaders/lit.vert) | 为 Vulkan 光照预览的相机通道投影顶点。 |
 | [`core/native/shaders/lit_point.frag`](../core/native/shaders/lit_point.frag) | 使用工程点光辐射和世界空间深度立方体为纯色或打包图集基色着色。 |
+| [`core/native/shaders/lit_point_light.glsl`](../core/native/shaders/lit_point_light.glsl) | 供点光和混合光着色器共用的线性点光贡献。 |
 | [`core/native/shaders/lit_point_shadow.frag`](../core/native/shaders/lit_point_shadow.frag) | 写入点光阴影面的倒数深度。 |
 | [`core/native/shaders/lit_point_shadow.vert`](../core/native/shaders/lit_point_shadow.vert) | 将世界坐标投影到当前点光阴影面。 |
 | [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | 将几何投影到方向光阴影贴图。 |
@@ -428,6 +429,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | 检查 Vulkan Stage 深度值、覆盖范围、帧时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | 检查 Vulkan Stage 精确物体 ID、切镜和裁剪稳定性、工作量上限及故障清理。 |
 | [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | 检查 Stage Vulkan 纹理投影、基色着色、方向光阴影、相机时钟和故障清理。 |
+| [`core/tests/test_vulkan_project_mixed.py`](../core/tests/test_vulkan_project_mixed.py) | 检查混合光的独立阴影、投影染色、Stage 时钟、模块兼容性和未完成提交的清理。 |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | 检查 Vulkan 相机空间绕序法线、裁剪与切镜、ABI 及后期故障清理。 |
 | [`core/tests/test_vulkan_project_point.py`](../core/tests/test_vulkan_project_point.py) | 检查 Stage 运动点光阴影跨立方体接缝、投影纹理、距离衰减、切镜、时钟及故障清理。 |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |

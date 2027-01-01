@@ -1,16 +1,16 @@
 /* Internal implementation included by preview_vulkan.c: uses its device,
  * owned allocations, dispatch and quarantine path. No independent loader. */
-static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateInfo *base)
+static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateInfo *base,
+    LitShadow *shadow, VkBool32 point)
 {
     VkDevice d = s->d;
-    const VkBool32 point = lit_point_mode(s->mode);
     const uint32_t layers = point ? POINT_SHADOW_FACES : 1;
     const uint32_t side = point ? POINT_SHADOW_SIDE : SHADOW_SIDE;
     VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE;
     VkResult result;
     const char *step;
     VK(attachment_layers(d, &s->memory, (VkExtent3D){side, side, 1}, CLAY_DEPTH,
-                         SHADOW_USAGE, VK_IMAGE_ASPECT_DEPTH_BIT, layers, &s->shadow));
+                         SHADOW_USAGE, VK_IMAGE_ASPECT_DEPTH_BIT, layers, &shadow->image));
     VkAttachmentDescription depth = { .format = CLAY_DEPTH, .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
@@ -31,18 +31,18 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
     VkRenderPassCreateInfo pass = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
         .attachmentCount = 1, .pAttachments = &depth, .subpassCount = 1, .pSubpasses = &subpass,
         .dependencyCount = 2, .pDependencies = deps };
-    VK(vkCreateRenderPass(d, &pass, NULL, &s->shadow_pass));
-    VkFramebufferCreateInfo fb = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = s->shadow_pass,
-        .attachmentCount = 1, .pAttachments = &s->shadow.view, .width = side, .height = side, .layers = 1 };
+    VK(vkCreateRenderPass(d, &pass, NULL, &shadow->pass));
+    VkFramebufferCreateInfo fb = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = shadow->pass,
+        .attachmentCount = 1, .pAttachments = &shadow->image.view, .width = side, .height = side, .layers = 1 };
     for (uint32_t i = 0; i < layers; ++i) {
         if (point) {
             VkImageViewCreateInfo face = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                .image = s->shadow.image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = CLAY_DEPTH,
+                .image = shadow->image.image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = CLAY_DEPTH,
                 .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, i, 1} };
-            VK(vkCreateImageView(d, &face, NULL, &s->shadow_face[i]));
-            fb.pAttachments = &s->shadow_face[i];
+            VK(vkCreateImageView(d, &face, NULL, &shadow->face[i]));
+            fb.pAttachments = &shadow->face[i];
         }
-        VK(vkCreateFramebuffer(d, &fb, NULL, &s->shadow_fb[i]));
+        VK(vkCreateFramebuffer(d, &fb, NULL, &shadow->fb[i]));
     }
     VkShaderModuleCreateInfo shader = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = point ? sizeof(bf_lit_point_shadow_vert) : sizeof(bf_lit_shadow_vert),
@@ -69,7 +69,7 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
     VkPipelineVertexInputStateCreateInfo input = *base->pVertexInputState;
     input.vertexAttributeDescriptionCount = 1; // Position only; preserve the camera stream stride.
     pipeline.pVertexInputState = &input;
-    pipeline.renderPass = s->shadow_pass;
+    pipeline.renderPass = shadow->pass;
     pipeline.stageCount = point ? 2 : 1;
     pipeline.pStages = stages;
     pipeline.pViewportState = &viewport;
@@ -77,17 +77,30 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
     VkPipelineDepthStencilStateCreateInfo ds = *base->pDepthStencilState;
     if (point) ds.depthCompareOp = VK_COMPARE_OP_GREATER;
     pipeline.pDepthStencilState = &ds;
-    VK(vkCreateGraphicsPipelines(d, VK_NULL_HANDLE, 1, &pipeline, NULL, &s->shadow_pipeline));
+    VK(vkCreateGraphicsPipelines(d, VK_NULL_HANDLE, 1, &pipeline, NULL, &shadow->pipeline));
     VkSamplerCreateInfo sampler = { .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .magFilter = VK_FILTER_NEAREST, .minFilter = VK_FILTER_NEAREST,
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .compareEnable = point, .compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL };
-    VK(vkCreateSampler(d, &sampler, NULL, &s->shadow_sampler));
-    // The depth view (2D or cube) consumes one sampler descriptor, not one
-    // per face. The packed Base Color atlas consumes a separate SSBO slot.
+    VK(vkCreateSampler(d, &sampler, NULL, &shadow->sampler));
+done:
+    (void)step;
+    vkDestroyShaderModule(d, vert, NULL);
+    vkDestroyShaderModule(d, frag, NULL);
+    return result;
+}
+
+static VkResult bind_lit_shadows(ClaySession *s)
+{
+    VkDevice d = s->d;
+    VkResult result;
+    const char *step;
+    const VkBool32 mixed = lit_mixed_mode(s->mode);
+    // Each map consumes one sampler, not one per cube face. Binding 1
+    // remains reserved for the packed Base Color atlas when textured.
     VkDescriptorPoolSize pool_sizes[] = {
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u + mixed}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
     };
     VkDescriptorPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets = 1, .poolSizeCount = lit_texture_mode(s->mode) ? 2 : 1, .pPoolSizes = pool_sizes };
@@ -95,14 +108,19 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
     VkDescriptorSetAllocateInfo set = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool = s->images_pool, .descriptorSetCount = 1, .pSetLayouts = &s->images_layout };
     VK(vkAllocateDescriptorSets(d, &set, &s->images_set));
-    VkDescriptorImageInfo image = {s->shadow_sampler, s->shadow.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s->images_set,
-        .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &image };
-    vkUpdateDescriptorSets(d, 1, &write, 0, NULL);
+    VkDescriptorImageInfo images[] = {
+        {s->shadow.sampler, s->shadow.image.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+        {s->mixed_cube.sampler, s->mixed_cube.image.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+    };
+    VkWriteDescriptorSet writes[] = {
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s->images_set, .dstBinding = 0,
+          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &images[0] },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s->images_set, .dstBinding = 2,
+          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &images[1] },
+    };
+    vkUpdateDescriptorSets(d, 1u + mixed, writes, 0, NULL);
 done:
     (void)step;
-    vkDestroyShaderModule(d, vert, NULL);
-    vkDestroyShaderModule(d, frag, NULL);
     return result;
 }
 
@@ -136,14 +154,15 @@ static int lit_shadow_projection(const float *verts, uint64_t count, uint32_t st
 
 static void record_lit_shadow(const ClaySession *s, uint32_t vertex_count, const float light[16])
 {
+    const LitShadow *shadow = &s->shadow;
     VkClearValue clear = {.depthStencil = {1, 0}};
     VkRenderPassBeginInfo drawing = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = s->shadow_pass, .framebuffer = s->shadow_fb[0],
+        .renderPass = shadow->pass, .framebuffer = shadow->fb[0],
         .renderArea = {{0, 0}, {SHADOW_SIDE, SHADOW_SIDE}}, .clearValueCount = 1, .pClearValues = &clear };
     vkCmdBeginRenderPass(s->cmd, &drawing, VK_SUBPASS_CONTENTS_INLINE);
     if (vertex_count) {
         const VkDeviceSize offset = 0;
-        vkCmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->shadow_pipeline);
+        vkCmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow->pipeline);
         vkCmdPushConstants(s->cmd, s->layout, LIT_STAGES, 64, 64, light);
         vkCmdBindVertexBuffers(s->cmd, 0, 1, &s->vb.buffer, &offset);
         vkCmdDraw(s->cmd, vertex_count, 1, 0, 0);
@@ -156,7 +175,7 @@ static double point_shadow_near(double range)
     return range > 0 ? fmax(1e-6, fmin(1e-3, range*.01)) : 1e-3;
 }
 
-static void record_point_shadow(const ClaySession *s, uint32_t vertex_count, const float light[16])
+static void record_point_shadow(const ClaySession *s, const LitShadow *shadow, uint32_t vertex_count, const float light[16])
 {
     // Cube layer order (+X,-X,+Y,-Y,+Z,-Z). The rows project to the
     // cube sampler's (s,t,major) axes, not to a flipped camera image.
@@ -170,14 +189,14 @@ static void record_point_shadow(const ClaySession *s, uint32_t vertex_count, con
     const float origin[4] = {light[0], light[1], light[2], light[7]};
     const VkClearValue clear = {.depthStencil = {0, 0}};
     VkRenderPassBeginInfo drawing = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = s->shadow_pass, .renderArea = {{0, 0}, {POINT_SHADOW_SIDE, POINT_SHADOW_SIDE}},
+        .renderPass = shadow->pass, .renderArea = {{0, 0}, {POINT_SHADOW_SIDE, POINT_SHADOW_SIDE}},
         .clearValueCount = 1, .pClearValues = &clear };
     const VkDeviceSize offset = 0;
-    vkCmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->shadow_pipeline);
+    vkCmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow->pipeline);
     vkCmdPushConstants(s->cmd, s->layout, LIT_STAGES, 0, sizeof(origin), origin);
     vkCmdBindVertexBuffers(s->cmd, 0, 1, &s->vb.buffer, &offset);
     for (uint32_t face = 0; face < POINT_SHADOW_FACES; ++face) {
-        drawing.framebuffer = s->shadow_fb[face];
+        drawing.framebuffer = shadow->fb[face];
         vkCmdBeginRenderPass(s->cmd, &drawing, VK_SUBPASS_CONTENTS_INLINE);
         if (range == 0 || range > near) {
             float p[16] = {0};

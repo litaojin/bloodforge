@@ -144,6 +144,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | Shades Vulkan lit previews with directional shadows and optional base-color textures (tinted for Stage). |
 | [`core/native/shaders/lit.vert`](../core/native/shaders/lit.vert) | Projects Vulkan lit preview vertices for the camera pass. |
 | [`core/native/shaders/lit_point.frag`](../core/native/shaders/lit_point.frag) | Shades Stage solid or packed-atlas base color with authored point radiance and a world-space depth cube. |
+| [`core/native/shaders/lit_point_light.glsl`](../core/native/shaders/lit_point_light.glsl) | Shared linear point contribution for the point-only and mixed lit shaders. |
 | [`core/native/shaders/lit_point_shadow.frag`](../core/native/shaders/lit_point_shadow.frag) | Writes reciprocal point-shadow face depth. |
 | [`core/native/shaders/lit_point_shadow.vert`](../core/native/shaders/lit_point_shadow.vert) | Projects world positions into the current point-shadow face. |
 | [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | Projects geometry into the directional shadow map. |
@@ -428,6 +429,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | Checks Vulkan Stage depth values, coverage, frame clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
 | [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | Checks Stage Vulkan texture projection, tint, directional shadows, camera clocks and failure cleanup. |
+| [`core/tests/test_vulkan_project_mixed.py`](../core/tests/test_vulkan_project_mixed.py) | Checks independent mixed-light shadows, projected tint, Stage clocks, module compatibility and pending-fence cleanup. |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | Checks Vulkan camera-space winding normals, trim/cut parity, ABI and late-fault cleanup. |
 | [`core/tests/test_vulkan_project_point.py`](../core/tests/test_vulkan_project_point.py) | Checks moving Stage point shadows across a cube seam, projected textures, attenuation, cuts, clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
