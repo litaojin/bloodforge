@@ -44,6 +44,8 @@ CPU 终稿无需 GPU。仅在试用**单卡工程终稿**时，才需按 `SHA256
 
 从源码构建时，使用当前 `PATH` 上的 [Blood](https://github.com/anomalyco/blood)、Clang 16+ 和 Make。项目不锁定本地 Blood 版本，开发前也无需升级。构建后的 CLI 不需要 Python；只有编码 MP4 才需要 `PATH` 上带 `libx264` 的 FFmpeg。
 
+Linux 源码构建可选装[实验性 Vulkan 工程终稿模块](docs/vulkan-finals.md)。它只处理符合严格限制的单个选定工程帧，目前仅在 Mesa llvmpipe 上验证，未验证硬件或发布包。默认仍使用 CPU。
+
 ```sh
 make
 mkdir -p out

@@ -35,6 +35,15 @@ vulkan-module:
 		-I"$(VULKAN_GEN)" core/native/preview_vulkan.c -Wl,-z,defs,-z,nodelete $(VULKAN_LIBS) -o "$(VULKAN_OUT)/bloodforge-vulkan-v1.so.new"
 	mv "$(VULKAN_OUT)/bloodforge-vulkan-v1.so.new" "$(VULKAN_OUT)/bloodforge-vulkan-v1.so"
 
+# Independent optional finals module; do not couple it to the raster ABI.
+.PHONY: vulkan-finals-module
+vulkan-finals-module:
+	mkdir -p "$(VULKAN_OUT)/vulkan-finals-shaders"
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.1 --vn bf_finals_comp -o "$(VULKAN_OUT)/vulkan-finals-shaders/finals_comp.h" core/native/shaders/finals.comp
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -shared $(VULKAN_CPPFLAGS) \
+		-I"$(VULKAN_OUT)/vulkan-finals-shaders" core/native/vulkan_finals.c -Wl,-z,defs $(VULKAN_LIBS) -o "$(VULKAN_OUT)/bloodforge-vulkan-finals-v1.so.new"
+	mv "$(VULKAN_OUT)/bloodforge-vulkan-finals-v1.so.new" "$(VULKAN_OUT)/bloodforge-vulkan-finals-v1.so"
+
 test: core
 	cd core && $(BLOOD) test
 	BLOODFORGE_CORE="$(CURDIR)/bin/bloodforge" $(PYTHON) -m unittest discover -s core/tests -v

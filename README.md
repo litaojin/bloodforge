@@ -45,6 +45,8 @@ Install BloodForge from https://github.com/litaojin/bloodforge/releases/tag/v0.1
 
 To build from source, use the [Blood](https://github.com/anomalyco/blood) already on your `PATH`, Clang 16+, and Make. The project does not pin a local Blood version or require upgrades before development. Running the built CLI does not require Python; only MP4 needs FFmpeg with `libx264` on `PATH`.
 
+The optional [experimental Vulkan project finals module](docs/vulkan-finals.md) is for Linux source builds. It handles one selected project frame within narrow limits and has only been verified on Mesa llvmpipe, not hardware or release packages. CPU remains the default.
+
 ```sh
 make
 mkdir -p out

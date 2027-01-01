@@ -199,6 +199,11 @@ priv fn project_final_frame(plan: ProjectFinals, options: BeautyOptions, i: u64,
         }
     }
     if BeautyCpu.prepare(handle) == 0 { fail job_error(true, "frame $frame: unable to build beauty BVH") }
+    if !trace && finals_vulkan(options.backend) &&
+       BeautyCpu.vulkan_finals_admit(handle, camera, options.preview.width.to_u32(), options.preview.height.to_u32(),
+                                    options.tuning.spp.to_u32(), options.tuning.depth.to_u32()) == 0 {
+        fail job_error(true, "frame $frame: Vulkan finals requires one unlit solid frame, at most 256 per side, spp <= 64, depth 2, 4096 triangles and 512 materials")
+    }
     if trace { finals_trace(handle, camera, options)? } else { [] }
 }
 
@@ -228,6 +233,14 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
     let parsed = std.json.Doc.parse(text)?
     let doc = parsed.root()
     timeline_fields(doc, ["version", "fps", "duration", "geometry", "nodes", "materials", "textures", "tracks", "shots", "events", "finals_look"], "project")?
+    let vulkan = finals_vulkan(options.backend)
+    if vulkan && doc.get("textures") is .Some(textures) {
+        if !textures.is_object() { fail job_error(true, "project textures: expected an object") }
+        let fields = textures.fields()
+        if fields.next(textures).is_some() {
+            fail job_error(true, "Vulkan finals does not support project textures")
+        }
+    }
     let look = project_look(doc)?
     let custom = doc.get("finals_look").is_some()
     let project = load_stage_body(doc, path, true)?
@@ -237,6 +250,19 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
     check_project_finals_work(project, frames, text.len(), options)?
     let lamps = project_lamps(doc, project)?
     let lit = !lamps.is_empty()
+    let textured = !project.textures.is_empty()
+    if vulkan {
+        if lit || look.radius != 0.0 { fail job_error(true, "Vulkan finals does not support authored lights") }
+        if frames != 1 { fail job_error(true, "Vulkan finals requires exactly one selected frame") }
+        if options.preview.width > 256 || options.preview.height > 256 || options.tuning.spp > 64 || options.tuning.depth != 2 {
+            fail job_error(true, "Vulkan finals requires at most 256 per side, spp <= 64 and depth 2")
+        }
+        let count: u64 = 0
+        for mesh in project.meshes.objects { count += mesh.faces.len() }
+        if count > 4096 || project.meshes.objects.len() > 512 {
+            fail job_error(true, "Vulkan finals exceeds the 4096 triangle or 512 mesh limit")
+        }
+    }
     if look.radius > 0.0 {
         let point = false
         for lamp in lamps { if lamp.point { point = true } }
@@ -251,7 +277,6 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
     if handle == 0 { fail job_error(true, "unable to allocate beauty scene") }
     defer BeautyCpu.destroy(handle)
     let images: Map<str, u32> = Map.new()
-    let textured = !project.textures.is_empty()
     for name in project.textures {
         let bytes = project_texture_bytes(doc, project.base, name)?
         let id = BeautyCpu.texture(handle, bytes.view_of())
@@ -271,7 +296,24 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
     for i in 0..frames { let _ = project_final_frame(plan, options, i, false)? }
     let input = FinalsSource.Project(move plan)
     let motion = FinalsMotion { stride: 0, offsets: [], hidden: [] }
-    if !options.device.is_empty() {
+    if vulkan {
+        let software: u32 = if options.backend is .VulkanSoftware { 1 } else { 0 }
+        let driver = Vec.filled<u8>(128, 0)
+        let token = BeautyCpu.vulkan_finals_open(software, mut driver.items.slice_mut(0, 128))
+        if token == 0 { fail job_error(true, "Vulkan initialization failed; no CPU fallback") }
+        defer BeautyCpu.vulkan_finals_close()
+        let fd = token - 1
+        let module = std.sys.Fs.read_regular_bounded("/proc/self/fd/$fd", 16777216)?
+        let kernel = std.enc.hex_str(std.hash.blake3(module.view_of()))
+        let runtime = std.enc.hex_str(std.hash.blake3(driver.view_of()))
+        let policy = if software == 1 { "vulkan-software-stage-solid-1" } else { "vulkan-stage-solid-1" }
+        let renderer = "$policy:$kernel:$runtime"
+        std.sys.Stdio.eprintln("bloodforge finals: $renderer")
+        finals_job(input, options, first.to_i64(), fps, frames, 1.0, source_id, renderer,
+                   std.perf.now_ns()-start, mut motion)?
+        return
+    }
+    if options.backend is .Cuda {
         // Keep the exact loaded module open through validation, tracing and publication.
         let driver = Vec.filled<u8>(128, 0)
         let extension: u32 = if textured { 3 } else if look.radius > 0.0 { 2 } else if lit { 1 } else { 0 }

@@ -556,3 +556,4 @@ uint32_t bf_beauty_render_linear(uint64_t id,const double *a,size_t n,uint32_t w
 }
 
 #include "beauty_cuda.h"
+#include "beauty_vulkan_finals.h"
