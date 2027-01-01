@@ -45,11 +45,11 @@ class VulkanBlendLit(unittest.TestCase):
         self.oracle = json.loads((self.root / 'lit-oracle.json').read_text())
         self.sun_oracle = json.loads((self.root / 'sun-oracle.json').read_text())
 
-    def run_cli(self, name, output='test.mp4', backend='vulkan-software', command='video', **env):
+    def run_cli(self, name, output='test.mp4', backend='vulkan-software', command='video', binary=BIN, **env):
         args = ['--time', '.25', '--end', '1']
         if command == 'video':
             args += ['--timings', '-o', output]
-        return sp.run([BIN, 'stage', command, self.root / (name + '.blend'), '--lit-color',
+        return sp.run([binary, 'stage', command, self.root / (name + '.blend'), '--lit-color',
                        '--backend', backend, *args], cwd=self.cwd, env=dict(self.env, **env),
                       text=True, capture_output=True, timeout=60)
 
@@ -67,7 +67,26 @@ class VulkanBlendLit(unittest.TestCase):
         for check in (stage, 'encoder_write'):
             self.assertEqual([(r['frame'], r['ok']) for r in records if r['stage'] == check],
                              [(i, True) for i in range(3)])
+        expected_updates = [(2, True)] if backend == 'vulkan-software' and stem.endswith('-motion') else []
+        self.assertEqual([(r['frame'], r['ok']) for r in records if r['stage'] == 'vulkan_shadow_update'],
+                         expected_updates)
         return (self.cwd / 'raw.rgb').read_bytes()
+
+    def test_unchanged_fixed_paths_match_frozen_binary(self):
+        frozen = os.getenv('BLOODFORGE_TEST_VULKAN_STATIC_LIT_CORE')
+        if not frozen:
+            self.skipTest('requires frozen PR92 executable with original adjacent module')
+        for stem in ('solid', 'solid-zstd', 'sun', 'sun-zstd', 'sun-turn', 'sun-tint', 'sun-low',
+                     'sun-off', 'sun-hidden', 'builtin-packed-material', 'sun-packed-material',
+                     'sun-packed-material-zstd'):
+            with self.subTest(stem=stem):
+                old_name, new_name = stem+'-old.mp4', stem+'-new.mp4'
+                old = self.run_cli(stem, old_name, binary=frozen)
+                self.assertEqual((old.returncode, old.stdout), (0, old_name+'\n'), old.stderr)
+                self.assertIn('Vulkan software: llvmpipe', old.stderr)
+                old_raw = (self.cwd / 'raw.rgb').read_bytes()
+                self.assertEqual(old_raw, self.rgb(stem, new_name, 'vulkan-software'))
+                self.assertEqual((self.cwd / old_name).read_bytes(), (self.cwd / new_name).read_bytes())
 
     def check_colors(self, raw, tolerance):
         self.assertEqual(len(raw), 3*STRIDE)
@@ -253,8 +272,55 @@ class VulkanBlendLit(unittest.TestCase):
             self.assertEqual(results['sun-packed-material'], results['sun-packed-material-zstd'])
         self.assertEqual(before, {p: sha256(p.read_bytes()).hexdigest() for p in before})
 
+    def test_location_motion_swaps_shadow_witnesses_after_camera_cut(self):
+        def encode(v):
+            return 12.92*v if v < .0031308 else 1.055*v**(1/2.4)-.055
+
+        def decode(v):
+            return v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4
+
+        for name, oracle in json.loads((self.root / 'motion-oracle.json').read_text()).items():
+            with self.subTest(name=name):
+                video = name+'-vk.mp4'
+                source = self.root / (name+'.blend')
+                before = sha256(source.read_bytes()).digest()
+                admitted = self.run_cli(name, command='preflight', PATH='/nonexistent',
+                                        VK_ICD_FILENAMES='/nonexistent', VK_DRIVER_FILES='/nonexistent')
+                self.assertEqual(admitted.returncode, 0, admitted.stderr+admitted.stdout)
+                preflight = json.loads(admitted.stdout)
+                self.assertEqual((preflight['admitted'], preflight['clip']['first_frame'],
+                                  preflight['clip']['last_frame'], preflight['clip']['cameras']), (True, 22, 24, 2))
+                vk = self.rgb(name, video, 'vulkan-software')
+                egl = self.rgb(name, name+'-egl.mp4', 'egl-software')
+                self.assertEqual(sha256(source.read_bytes()).digest(), before)
+                for f in range(3):
+                    start, end = f*STRIDE, (f+1)*STRIDE
+                    similar = sum(abs(a-b) <= 2 for a, b in zip(vk[start:end], egl[start:end], strict=True))
+                    self.assertGreater(similar / STRIDE, .995, (name, f))
+                report = json.loads(sp.check_output([FFPROBE, '-v', 'error', '-show_streams',
+                                                     '-show_frames', '-of', 'json', self.cwd / video]))
+                stream, = report['streams']
+                self.assertEqual((stream['codec_name'], stream['pix_fmt'], stream['width'], stream['height']),
+                                 ('h264', 'yuv420p', W, H))
+                self.assertEqual([x.get('pts', x.get('pkt_pts'))*Fraction(stream['time_base']) for x in report['frames']],
+                                 [Fraction(i, 4) for i in range(3)])
+                decoded = sp.check_output([FFMPEG, '-v', 'error', '-threads', '1', '-i', self.cwd / video,
+                                           '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+                for raw, tolerance in ((vk, 2), (egl, 2), (decoded, 8)):
+                    self.assertEqual(len(raw), 3*STRIDE)
+                    for f, picks in enumerate(oracle['samples']):
+                        for i, (x, y) in enumerate(picks):
+                            target = [round(255*encode(min(1, decode(round(255*encode(b))/255)*(.39+d))))
+                                      for b, d in zip(oracle['base'], [0]*3 if i == (f == 2) else oracle['direct'])]
+                            for dy in (-2, 0, 2):
+                                for dx in (-2, 0, 2):
+                                    idx = f*STRIDE+3*((y+dy)*W+x+dx)
+                                    error = max(abs(a-b) for a, b in zip(raw[idx:idx+3], target, strict=True))
+                                    self.assertLessEqual(error, tolerance, (name, f, i, x, y, raw[idx:idx+3], target))
+
     def test_refuses_unsupported_features_before_loading_vulkan(self):
-        for name, diagnostic in (('moving', 'object animation outside the cameras'),
+        for name, diagnostic in (('unsupported-rotation', 'mesh animation supports only location keys'),
+                                 ('motion-out-of-bounds', 'world position outside preview limits'),
                                  ('unsupported-material', 'supported packed sRGB PNG/JPEG'),
                                  ('transparent', 'opaque materials'),
                                  ('shadow-disabled', 'per-ray visibility'),
@@ -265,7 +331,6 @@ class VulkanBlendLit(unittest.TestCase):
                                  ('sun-multiple', 'multiple render-visible Blender Suns'),
                                  ('sun-animated', 'Sun object animation or drivers'),
                                  ('sun-hidden-animated', 'render-hidden Sun object animation or drivers'),
-                                 ('sun-moving-caster', 'object animation outside the cameras'),
                                  ('sun-missing-uv', 'saved render UV'),
                                  ('sun-packed-bad-uv', 'saved render UV outside preview limits'),
                                  ('sun-packed-corrupt', 'supported packed sRGB PNG/JPEG'),
@@ -280,6 +345,26 @@ class VulkanBlendLit(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(diagnostic, result.stderr+result.stdout)
                     self.assertFalse(list(self.cwd.iterdir()))
+
+    def test_shadow_refreshes_charge_the_aggregate_triangle_budget(self):
+        def run(stem, command):
+            args = ['-o', 'budget.mp4'] if command == 'video' else []
+            return sp.run([BIN, 'stage', command, self.root / (stem+'.blend'), '--lit-color',
+                           '--backend', 'vulkan-software', '--time', '.25', '--end', '375.25', *args],
+                          cwd=self.cwd, env=dict(self.env, PATH='/nonexistent', VK_ICD_FILENAMES='/nonexistent',
+                                                VK_DRIVER_FILES='/nonexistent'), text=True, capture_output=True, timeout=30)
+
+        exact = run('budget-10000', 'preflight')
+        self.assertEqual(exact.returncode, 0, exact.stderr+exact.stdout)
+        clip = json.loads(exact.stdout)['clip']
+        self.assertEqual((clip['first_frame'], clip['last_frame']), (22, 1521))
+        for command in ('preflight', 'video'):
+            over = run('budget-10001', command)
+            self.assertEqual(over.returncode, 1, over.stderr+over.stdout)
+            self.assertIn('triangle work limit exceeded (includes shadow draw)', over.stderr+over.stdout)
+            if command == 'video':
+                self.assertEqual(over.stdout, '')
+        self.assertFalse(list(self.cwd.iterdir()))
 
     def test_strict_hardware_and_encoder_failure_leave_no_artifacts(self):
         for backend, settings, diagnostic in (('vulkan', {}, 'no eligible Vulkan hardware device'),
@@ -320,7 +405,7 @@ class VulkanBlendLit(unittest.TestCase):
         self.assertNotRegex(syscalls, r'execveat\(|ffmpeg|libEGL|libvulkan|/dev/dri|mkdir|O_WRONLY|O_RDWR')
         self.assertFalse(list(self.cwd.iterdir()))
 
-    def test_real_pending_shadow_submission_is_quarantined_before_encoder(self):
+    def wait_shim(self):
         cc = shutil.which('cc')
         sdk = shlex.split(os.getenv('VULKAN_CPPFLAGS', ''))
         if not cc or sp.run([cc, *sdk, '-E', '-x', 'c', '-'], input='#include <vulkan/vulkan.h>\n',
@@ -329,6 +414,10 @@ class VulkanBlendLit(unittest.TestCase):
         shim = self.root / 'wait.so'
         sp.run([cc, *sdk, '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
                 Path(__file__).with_name('vulkan_wait_inject.c'), '-ldl', '-o', shim], check=True)
+        return shim
+
+    def test_real_pending_shadow_submission_is_quarantined_before_encoder(self):
+        shim = self.wait_shim()
         for name in ('sun', 'sun-packed-material'):
             with self.subTest(name=name):
                 result = self.run_cli(name, LD_PRELOAD=str(shim), BF_TEST_VULKAN_WAIT_MODE='pending',
@@ -352,4 +441,65 @@ class VulkanBlendLit(unittest.TestCase):
         self.assertIn('wait inject: real fence not ready before wait 2', result.stderr)
         self.assertIn('pending at process exit, module resident=1', result.stderr)
         self.assertNotRegex(result.stderr, r'encoder_write|EARLY|destroy device|wait inject: submit 3')
+        self.assertFalse(list(self.cwd.iterdir()))
+
+    def test_pending_moving_shadow_aborts_two_encoded_frames_without_clobber(self):
+        shim = self.wait_shim()
+        link = shutil.which('ln')
+        self.assertIsNotNone(link)
+        existing = self.cwd / 'existing.mp4'
+        sentinel = self.root / 'sentinel'
+        sentinel.write_bytes(b'keep this output')
+        initial = sentinel.stat()
+        for output in ('absent.mp4', existing.name):
+            with self.subTest(output=output):
+                # Stage rejects a destination that already exists. Simulate a
+                # competing publisher after admission, at real encoder spawn.
+                race = ''
+                if output == existing.name:
+                    race = f'{shlex.quote(link)} {shlex.quote(str(sentinel))} {existing.name} || exit $?\n'
+                self.encoder.write_text(f'#!/bin/sh\n{race}exec {shlex.quote(FFMPEG)} "$@"\n')
+                result = self.run_cli('packed-motion', output, LD_PRELOAD=str(shim),
+                                      BF_TEST_VULKAN_WAIT_SUBMIT='4', BF_TEST_VULKAN_WAIT_MODE='pending-timeout')
+                self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+                records = [json.loads(line.split(': ', 1)[1]) for line in result.stderr.splitlines()
+                           if line.startswith('bloodforge timing: ')]
+                for stage in ('vulkan_render', 'encoder_write'):
+                    self.assertEqual([r['frame'] for r in records if r['stage'] == stage and r['ok']], [0, 1])
+                self.assertEqual([(r['frame'], r['ok']) for r in records if r['stage'] == 'vulkan_shadow_update'],
+                                 [(2, False)])
+                self.assertIn('wait inject: submit 4 (1 nonempty draws)', result.stderr)
+                self.assertIn('wait inject: real fence not ready before wait 2', result.stderr)
+                self.assertIn('wait inject: initial fence timeout 120000000000 ns', result.stderr)
+                self.assertIn('wait inject: recovery fence timeout 100000000 ns', result.stderr)
+                self.assertIn('wait inject: real recovery wait 2 => 2', result.stderr)
+                self.assertIn('lit Color session quarantined', result.stderr)
+                self.assertIn('pending at process exit, module resident=1', result.stderr)
+                self.assertEqual(result.stderr.count('wait inject: descriptor sets updated'), 2)
+                self.assertEqual(result.stderr.count('wait inject: descriptor sets bound'), 2)
+                self.assertNotRegex(result.stderr, r'EARLY|destroy device|wait inject: submit 5')
+                self.assertEqual(set(self.cwd.iterdir()), {existing} if race else set())
+                if race:
+                    self.assertEqual(existing.read_bytes(), b'keep this output')
+                    self.assertEqual((existing.stat().st_ino, existing.stat().st_mtime_ns),
+                                     (initial.st_ino, initial.st_mtime_ns))
+
+    def test_completed_failed_shadow_refresh_does_not_publish_video(self):
+        shim = self.wait_shim()
+        self.encoder.write_text(f'#!/bin/sh\nexec {shlex.quote(FFMPEG)} "$@"\n')
+        result = self.run_cli('packed-motion', LD_PRELOAD=str(shim),
+                              BF_TEST_VULKAN_WAIT_SUBMIT='4', BF_TEST_VULKAN_WAIT_MODE='recover')
+        self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+        self.assertIn('wait inject: submit 4 (1 nonempty draws)', result.stderr)
+        self.assertIn('wait inject: real recovery wait 2 => 0', result.stderr)
+        self.assertIn('wait inject: destroy device after 2 wait attempts', result.stderr)
+        self.assertNotRegex(result.stderr, r'quarantined|EARLY|wait inject: submit 5')
+        records = [json.loads(line.split(': ', 1)[1]) for line in result.stderr.splitlines()
+                   if line.startswith('bloodforge timing: ')]
+        self.assertEqual([(r['frame'], r['ok']) for r in records if r['stage'] == 'vulkan_render'],
+                         [(0, True), (1, True), (2, False)])
+        self.assertEqual([(r['frame'], r['ok']) for r in records if r['stage'] == 'encoder_write'],
+                         [(0, True), (1, True)])
+        self.assertEqual([(r['frame'], r['ok']) for r in records if r['stage'] == 'vulkan_shadow_update'],
+                         [(2, False)])
         self.assertFalse(list(self.cwd.iterdir()))

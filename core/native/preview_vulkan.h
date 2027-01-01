@@ -23,12 +23,16 @@
 /* Six float32 words: NDC x/y, reverse depth, then the original face's
  * signed camera-space normal (XYZ). Output is top-first RGB f32le. */
 #define BF_VULKAN_NORMALS_SESSION_OPEN "bf_vulkan_normals_session_open_v1"
-/* Immutable world-space XYZ and RGB24-as-float. Open uploads and renders the
- * shadow map; draw takes a 16-float column-major GL-style camera matrix. */
+/* World-space XYZ and RGB24-as-float. Open uploads and renders the shadow
+ * map; draw takes a 16-float column-major GL-style camera matrix. Optional
+ * update replaces the same-size packet and refits/renders the shadow map.
+ * Rejected input leaves the last good pose drawable; a Vulkan failure during
+ * refresh makes the session unusable (close it; quarantine still applies). */
 #define BF_VULKAN_LIT_SESSION_OPEN "bf_vulkan_lit_session_open_v1"
 #define BF_VULKAN_LIT_SUN_SESSION_OPEN "bf_vulkan_lit_sun_session_open_v1"
 #define BF_VULKAN_LIT_TEXTURE_SESSION_OPEN "bf_vulkan_lit_texture_session_open_v1"
 #define BF_VULKAN_LIT_SESSION_DRAW "bf_vulkan_lit_session_draw_v1"
+#define BF_VULKAN_LIT_SESSION_UPDATE "bf_vulkan_lit_session_update_v1"
 #define BF_VULKAN_SESSION_DRAW "bf_vulkan_session_draw_v1"
 #define BF_VULKAN_SESSION_CLOSE "bf_vulkan_session_close_v1"
 #define BF_VULKAN_INFO 320
@@ -56,6 +60,7 @@ typedef uint32_t (*BfVulkanLitSunSessionOpen)(uint32_t backend, uint32_t width, 
 typedef uint32_t (*BfVulkanSessionDraw)(void *session, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, char *info);
 typedef void (*BfVulkanSessionClose)(void *session);
+typedef uint32_t (*BfVulkanLitSessionUpdate)(void *session, const float *vertices, uint64_t count, char *info);
 
 /* Same xyz as Clay, then RGB24 as an exact float, then (u/z, v/z, 1/z)
  * scaled per triangle, and a flat 1-based packed image ID (0 = RGB24).

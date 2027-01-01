@@ -193,9 +193,13 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
     }
     // Finish source preparation (also used by .blend preflight) before loading the module.
     let vulkan = if options.vulkan_lit {
-        let (vertices, ids) = vulkan_lit_vertices(state.prepared, frames, state.triangles_left)?
+        let (motion, ids) = vulkan_lit_vertices(state.prepared, frames, state.triangles_left)?
+        let moving = !motion.changed.is_empty()
+        if moving { vulkan_lit_retain_motion(mut state.prepared, mut motion) }
         state.prepared.clear()
-        vulkan_lit_open(options, vertices.view_of(), saved_sun, handle, ids.view_of())?
+        let session = vulkan_lit_open(options, motion, saved_sun, handle, ids.view_of())?
+        if moving { state.lit_motion = move motion }
+        session
     } else if options.vulkan_backend != 0 { vulkan_video_open(options, state)? } else { 0 }
     defer { if vulkan != 0 { BeautyCpu.vulkan_close(vulkan) } }
     state.vulkan = vulkan

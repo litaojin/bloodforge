@@ -76,6 +76,7 @@ priv struct BlendVideoRender {
     handle: u64
     egl: u64 = 0
     vulkan: u64 = 0
+    lit_motion: VulkanLitMotion = VulkanLitMotion {}
     tracks: Vec<BlendEglTrack> = []
     morphs: Vec<BlendMorphRun> = []
     tints: Vec<BlendEglTint> = []
@@ -308,7 +309,7 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
     let parent_preview = legacy || (allow_preview_geometry && ctx.blocks.version is .V53)
     // Data passes and finals share the location samples, not extended preview geometry
     // (curves, bevels, other versions' tracks) or preview material handling.
-    let mesh_location = legacy_finals || (ctx.blocks.version is .V52 && (allow_preview_geometry || options.data_pass != .Off || finals))
+    let mesh_location = legacy_finals || (ctx.blocks.version is .V52 && (allow_preview_geometry || options.data_pass != .Off || finals || options.vulkan_lit))
     let seen: Set<u64> = Set.new()
     let materials: Set<u64> = Set.new()
     let geometry: u64 = 0
@@ -937,7 +938,12 @@ priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i
         }
         return egl_preview_frame(state.egl, camera, view, options.width, options.height)?
     }
-    if options.vulkan_lit { return vulkan_lit_frame(state.vulkan, camera, view, options)? }
+    if options.vulkan_lit {
+        if !state.lit_motion.changed.is_empty() && state.lit_motion.changed[i] {
+            vulkan_lit_refresh(state.vulkan, i, options, mut state.lit_motion)?
+        }
+        return vulkan_lit_frame(state.vulkan, camera, view, options)?
+    }
     let raster = blend_video_raster(camera, view, options, i, mut state)?
     if state.vulkan != 0 { return vulkan_video_frame(move raster, state.vulkan, options)? }
     move raster.frame

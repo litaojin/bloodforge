@@ -330,3 +330,94 @@ for name in ('sun', 'sun-turn', 'sun-tint', 'sun-low', 'sun-off', 'sun-zstd'):
                            power=light.data.energy * 2**light.data.exposure, cosine=toward.z,
                            shadow=int(name == 'sun-turn'))
 (out / 'sun-oracle.json').write_text(json.dumps(sun_oracle))
+
+# Hold the caster through the saved cut (frame 23), then move it on frame 24.
+# Frame 21 is deliberately different from the first frame in the output trim.
+motion_oracle = {}
+for name, source in (('builtin-motion', 'solid'), ('sun-motion', 'sun'),
+                     ('packed-motion', 'sun-packed-material')):
+    bpy.ops.wm.open_mainfile(filepath=str(out / (source + '.blend')))
+    s = bpy.context.scene
+    caster = bpy.data.objects['Static Caster']
+    if name == 'packed-motion':
+        # Keep the moving caster's packed JPEG, but give the receiver an
+        # independently predictable solid Base Color at the shadow witnesses.
+        mat = bpy.data.materials['Solid Receiver']
+        mat.node_tree.nodes.remove(next(n for n in mat.node_tree.nodes if n.type == 'TEX_IMAGE'))
+        mat.node_tree.nodes.get('Principled BSDF').inputs['Base Color'].default_value = (*base, 1)
+    for f, x in ((21, -.6), (22, 0), (23, 0), (24, 1.1)):
+        caster.location.x = x
+        caster.keyframe_insert(data_path='location', frame=f)
+    s.frame_set(21)
+    save(name, compress=name == 'packed-motion')
+    if name == 'builtin-motion':
+        caster.animation_data_clear()
+        caster.rotation_euler.z = .3
+        caster.keyframe_insert(data_path='rotation_euler', frame=21)
+        save('unsupported-rotation')
+    if name == 'sun-motion':
+        # All keys stay within the shared sampler's +/-1e6 limit. A loose
+        # vertex crosses the Vulkan world limit only at the last sampled pose.
+        old = caster.data
+        caster.data = bpy.data.meshes.new('Later pose bounds')
+        caster.data.from_pydata([tuple(v.co) for v in old.vertices] + [(9.999996e11, 0, 1)], [], [(0, 1, 2, 3)])
+        caster.location.x = 9e5
+        caster.keyframe_insert(data_path='location', frame=24)
+        save('motion-out-of-bounds')
+    bpy.ops.wm.open_mainfile(filepath=str(out / (name + '.blend')))
+    s = bpy.context.scene
+    frames = []
+    for f in (22, 23, 24):
+        s.frame_set(f)
+        dg = bpy.context.evaluated_depsgraph_get()
+        cam = s.camera.evaluated_get(dg)
+        if name == 'builtin-motion':
+            toward = Vector((.36, -.25, 1)).normalized()
+            radiance = [.61]*3
+            offset_y = .22  # Keep the camera ray outside the visible caster.
+        else:
+            light = bpy.data.objects['Saved Sun'].evaluated_get(dg)
+            toward = (light.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+            radiance = [c*light.data.energy*2**light.data.exposure for c in light.data.color]
+            offset_y = 0
+        picks = []
+        for i, x in enumerate((0, 1.1)):
+            p = Vector((x-toward.x/toward.z, offset_y-toward.y/toward.z, 0))
+            hit, _, _, _, obj, _ = s.ray_cast(dg, p + Vector((0, 0, .001)), toward)
+            assert (obj.name if hit else None) == ('Static Caster' if i == (f == 24) else None), (name, f, i)
+            visible, _, _, _, obj, _ = s.ray_cast(dg, cam.matrix_world.translation, p-cam.matrix_world.translation)
+            assert visible and obj.name == 'Receiver', (name, f, i)
+            q = world_to_camera_view(s, cam, p)
+            picks.append([int(q.x*w), int((1-q.y)*h)])
+        frames.append(picks)
+    assert frames[0] != frames[1] == frames[2]
+    motion_oracle[name] = dict(samples=frames, base=base, direct=[c*toward.z for c in radiance])
+(out / 'motion-oracle.json').write_text(json.dumps(motion_oracle))
+
+# 1,500 sampled poses, changing on every frame: 1,500 camera draws and
+# 1,500 shadow draws. Exactly 10,000 triangles fit the default 30M budget.
+bpy.ops.wm.open_mainfile(filepath=str(out / 'solid.blend'))
+s = bpy.context.scene
+s.frame_end = 1521
+for obj in tuple(s.objects):
+    if obj.type == 'MESH':
+        bpy.data.objects.remove(obj, do_unlink=True)
+budget_mesh = None
+for n in (10000, 10001):
+    mesh = bpy.data.meshes.new(f'{n} casters')
+    verts = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)] * 5000
+    faces = [(4*i, 4*i+1, 4*i+2, 4*i+3) for i in range(5000)]
+    if n == 10001:
+        verts.extend(verts[:3])
+        faces.append((20000, 20001, 20002))
+    mesh.from_pydata(verts, [], faces)
+    if budget_mesh is None:
+        budget_mesh = bpy.data.objects.new('Budget caster', mesh)
+        s.collection.objects.link(budget_mesh)
+        for f, x in ((22, 0), (1521, 1.1)):
+            budget_mesh.location.x = x
+            budget_mesh.keyframe_insert(data_path='location', frame=f)
+    else:
+        budget_mesh.data = mesh
+    s.frame_set(21)
+    save(f'budget-{n}', compress=True)
