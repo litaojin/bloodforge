@@ -28,6 +28,12 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice devic
         props->properties.limits.maxStorageBufferRange=21552+512*512*4;
     if (fault && !strcmp(fault,"mixed-atlas-range"))
         props->properties.limits.maxStorageBufferRange=21584+512*512*4;
+    /* 21520 bytes of texture metadata, then 512x512 RGB words. The
+     * light prefix is 80 bytes for disk or 112 for disk + directional. */
+    if (fault && !strcmp(fault,"disk-atlas-range"))
+        props->properties.limits.maxStorageBufferRange=21600+512*512*4;
+    if (fault && !strcmp(fault,"disk-directional-atlas-range"))
+        props->properties.limits.maxStorageBufferRange=21632+512*512*4;
     if (fault && !strcmp(fault,"allocation")) {
         for (VkBaseOutStructure *p=props->pNext;p;p=p->pNext) {
             if (p->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES)

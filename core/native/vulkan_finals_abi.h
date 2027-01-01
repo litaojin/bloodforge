@@ -29,6 +29,7 @@ typedef struct { VkfDirectional directional; VkfPoint point; } VkfMixed;
 /* Analytic disk: center and area, unit +Z (toward light), normalized emitted
  * RGB, and two full-diameter world-space spans. Other w lanes are reserved. */
 typedef struct { float center_area[4], incident[4], power[4], span_u[4], span_v[4]; } VkfDisk;
+typedef struct { VkfDirectional directional; VkfDisk disk; } VkfDiskDirectional;
 typedef struct {
     float eye[4], right[4], up[4], forward[4], film[4], env_exposure[4], bg[4];
     uint32_t dims[4]; /* width, height, spp, tile start|end<<16 */
@@ -39,7 +40,7 @@ typedef struct { float rgb[3]; uint32_t stats; } VkfPixel;
 typedef struct { VkfTri tri; float uv_tail[4]; } VkfTexTri;
 typedef struct { const uint8_t *rgb; uint32_t width, height; } VkfImage;
 typedef struct {
-    VkfPoint point;
+    /* Appended after the pipeline-specific light packet. */
     uint32_t counts[4]; /* material count, texture count, reserved */
     VkfMat mats[BF_VKF_MATS];
     uint32_t images[BF_VKF_TEXTURES][4]; /* atlas word offset, width, height, reserved */
@@ -55,12 +56,13 @@ _Static_assert(sizeof(VkfDirectional)==32 && offsetof(VkfDirectional,power)==16,
 _Static_assert(sizeof(VkfMixed)==64 && offsetof(VkfMixed,point)==32, "mixed light layout");
 _Static_assert(sizeof(VkfDisk)==80 && offsetof(VkfDisk,incident)==16 && offsetof(VkfDisk,power)==32 &&
                offsetof(VkfDisk,span_u)==48 && offsetof(VkfDisk,span_v)==64, "disk light layout");
+_Static_assert(sizeof(VkfDiskDirectional)==112 && offsetof(VkfDiskDirectional,disk)==32, "disk and directional layout");
 _Static_assert(sizeof(VkfFrame)==128 && offsetof(VkfFrame,film)==64 && offsetof(VkfFrame,dims)==112, "push layout");
 _Static_assert(sizeof(VkfPixel)==16 && offsetof(VkfPixel,stats)==12, "output layout");
 _Static_assert(sizeof(VkfTexTri)==64 && offsetof(VkfTexTri,uv_tail)==48, "texture triangle layout");
-_Static_assert(offsetof(VkfTextureData,counts)==32 && offsetof(VkfTextureData,mats)==48 &&
-               offsetof(VkfTextureData,images)==16432 && offsetof(VkfTextureData,srgb)==20528 &&
-               offsetof(VkfTextureData,atlas)==21552, "texture storage layout");
+_Static_assert(offsetof(VkfTextureData,counts)==0 && offsetof(VkfTextureData,mats)==16 &&
+               offsetof(VkfTextureData,images)==16400 && offsetof(VkfTextureData,srgb)==20496 &&
+               offsetof(VkfTextureData,atlas)==21520, "texture storage layout");
 
 /* Module owns device resources; inputs and output are borrowed until return. */
 typedef void *VkfOpenV1(uint32_t software, uint8_t revision[BF_VKF_REVISION]);
@@ -94,4 +96,11 @@ typedef int VkfRenderMixedTextureV1(void *context, const VkfTexTri *, uint32_t, 
 /* Disk uses a separate open/render pair and the existing single-light stats. */
 typedef int VkfRenderDiskV1(void *context, const VkfTri *, uint32_t, const VkfNode *, uint32_t,
                             const VkfMat *, uint32_t, const VkfFrame *, const VkfDisk *, VkfPixel *);
+typedef int VkfRenderDiskTextureV1(void *context, const VkfTexTri *, uint32_t, const VkfNode *, uint32_t,
+                                   const VkfMat *, uint32_t, const VkfFrame *, const VkfDisk *, VkfPixel *);
+/* Combined disk and directional uses the same nine shadow bits as VkfMixed. */
+typedef int VkfRenderDiskDirectionalV1(void *context, const VkfTri *, uint32_t, const VkfNode *, uint32_t,
+                                       const VkfMat *, uint32_t, const VkfFrame *, const VkfDiskDirectional *, VkfPixel *);
+typedef int VkfRenderDiskDirectionalTextureV1(void *context, const VkfTexTri *, uint32_t, const VkfNode *, uint32_t,
+                                              const VkfMat *, uint32_t, const VkfFrame *, const VkfDiskDirectional *, VkfPixel *);
 #endif

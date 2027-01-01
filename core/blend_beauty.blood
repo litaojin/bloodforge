@@ -18,6 +18,7 @@ extern service BeautyCpu {
     fn vulkan_finals_open_directional(software: u32, mut revision: [u8]) -> u32 = "bf_vk_finals_open_directional";
     fn vulkan_finals_open_directional_texture(software: u32, handle: u64, mut revision: [u8]) -> u32 = "bf_vk_finals_open_directional_texture";
     fn vulkan_finals_open_mixed(software: u32, handle: u64, mut revision: [u8]) -> u32 = "bf_vk_finals_open_mixed";
+    fn vulkan_finals_open_disk_combined(software: u32, handle: u64, directional: u32, mut revision: [u8]) -> u32 = "bf_vk_finals_open_disk_combined";
     fn vulkan_finals_open_disk(software: u32, mut revision: [u8]) -> u32 = "bf_vk_finals_open_disk";
     fn vulkan_finals_open_texture(software: u32, handle: u64, mut revision: [u8]) -> u32 = "bf_vk_finals_open_texture";
     fn vulkan_finals_texture(handle: u64, bytes: [u8]) -> u32 = "bf_vk_finals_texture";

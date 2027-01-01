@@ -249,8 +249,6 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
     let directional = false
     if vulkan {
         if project.textures.len() > 256 { fail job_error(true, "Vulkan finals supports at most 256 project textures") }
-        if disk && mixed { fail job_error(true, "Vulkan finals does not support disk lights with directional lights") }
-        if disk && textured { fail job_error(true, "Vulkan finals does not support disk lights with project textures") }
         for lamp in lamps {
             if !lamp.point { directional = true }
         }
@@ -312,7 +310,10 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
         let software: u32 = if options.backend is .VulkanSoftware { 1 } else { 0 }
         let driver = Vec.filled<u8>(128, 0)
         let point: u32 = if lit { 1 } else { 0 }
-        let token = if disk { BeautyCpu.vulkan_finals_open_disk(software, mut driver.items.slice_mut(0, 128)) }
+        let token = if disk && (mixed || textured) {
+                        BeautyCpu.vulkan_finals_open_disk_combined(software, handle, if mixed { 1 } else { 0 }, mut driver.items.slice_mut(0, 128))
+                    }
+                    else if disk { BeautyCpu.vulkan_finals_open_disk(software, mut driver.items.slice_mut(0, 128)) }
                     else if mixed { BeautyCpu.vulkan_finals_open_mixed(software, handle, mut driver.items.slice_mut(0, 128)) }
                     else if directional && textured { BeautyCpu.vulkan_finals_open_directional_texture(software, handle, mut driver.items.slice_mut(0, 128)) }
                     else if textured { BeautyCpu.vulkan_finals_open_texture(software, handle, mut driver.items.slice_mut(0, 128)) }
@@ -321,7 +322,10 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
         if token == 0 { fail job_error(true, "Vulkan initialization failed; no CPU fallback") }
         defer BeautyCpu.vulkan_finals_close()
         let prefix = if software == 1 { "vulkan-software" } else { "vulkan" }
-        let policy = if disk { "$prefix-stage-disk-1" }
+        let policy = if disk && mixed && textured { "$prefix-stage-disk-directional-texture-1" }
+                     else if disk && mixed { "$prefix-stage-disk-directional-1" }
+                     else if disk && textured { "$prefix-stage-disk-texture-1" }
+                     else if disk { "$prefix-stage-disk-1" }
                      else if mixed && textured { "$prefix-stage-mixed-texture-1" }
                      else if mixed { "$prefix-stage-mixed-1" }
                      else if directional && textured { "$prefix-stage-directional-texture-1" }
