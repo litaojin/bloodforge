@@ -20,17 +20,21 @@
  * The draw ABI counts 32-bit words; only the last word changes interpretation.
  * Output is top-first u32le, with zero reserved for background. */
 #define BF_VULKAN_IDS_SESSION_OPEN "bf_vulkan_ids_session_open_v1"
+/* Six float32 words: NDC x/y, reverse depth, then the original face's
+ * signed camera-space normal (XYZ). Output is top-first RGB f32le. */
+#define BF_VULKAN_NORMALS_SESSION_OPEN "bf_vulkan_normals_session_open_v1"
 #define BF_VULKAN_SESSION_DRAW "bf_vulkan_session_draw_v1"
 #define BF_VULKAN_SESSION_CLOSE "bf_vulkan_session_close_v1"
 #define BF_VULKAN_INFO 320
 #define BF_VULKAN_MAX_FLOATS (1000000u * 3u * 4u)
 #define BF_VULKAN_COLOR_STRIDE 8u
+#define BF_VULKAN_NORMAL_STRIDE 6u
 #define BF_VULKAN_COLOR_MAX_FLOATS (1000000u * 3u * BF_VULKAN_COLOR_STRIDE)
 enum { BF_VK_OK = 0, BF_VK_MODULE_MISSING, BF_VK_NO_DEVICE, BF_VK_FAILED,
        BF_VK_MODULE_LOAD_FAILED, BF_VK_MODULE_BAD_ABI, BF_VK_MODULE_NO_SESSION, BF_VK_MODULE_NO_COLOR,
        /* Outstanding driver work may race ordinary process-exit destructors. */
        BF_VK_QUARANTINED, BF_VK_MODULE_NO_COLOR_SESSION, BF_VK_MODULE_NO_DEPTH_SESSION,
-       BF_VK_MODULE_NO_IDS_SESSION };
+       BF_VK_MODULE_NO_IDS_SESSION, BF_VK_MODULE_NO_NORMALS_SESSION };
 typedef uint32_t (*BfVulkanDraw)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, uint8_t *rgb, uint64_t rgb_size, char *info);
 /* A session is serial, fixed-size and bound to one device. Discard it after any failed draw. */

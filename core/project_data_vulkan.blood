@@ -1,7 +1,7 @@
 namespace bloodforge
 
 priv fn vulkan_project_data_mode(pass: PreviewDataPass) -> str {
-    if pass == .ObjectIds { "object IDs" } else { "linear depth" }
+    if pass == .ObjectIds { "object IDs" } else if pass == .CameraNormals { "camera normals" } else { "linear depth" }
 }
 
 priv fn vulkan_project_data_open(options: PreviewOptions) -> u64
@@ -13,6 +13,8 @@ priv fn vulkan_project_data_open(options: PreviewOptions) -> u64
     let height = options.height.to_u32()
     let status = if options.data_pass == .ObjectIds {
         BeautyCpu.vulkan_ids_open(backend, width, height, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+    } else if options.data_pass == .CameraNormals {
+        BeautyCpu.vulkan_normals_open(backend, width, height, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
     } else {
         BeautyCpu.vulkan_depth_open(backend, width, height, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
     }
@@ -65,9 +67,9 @@ priv fn write_vulkan_project_data(staging: std.sys.AtomicFile, layout: DataLayou
                                    move raster: PreviewRaster, camera: PreviewCamera, session: u64)
     needs { BeautyCpu, std.sys.Fs } fails { StageError, std.sys.IoError } {
     let ids = options.data_pass == .ObjectIds
-    if ids { vulkan_normalize_depth(mut raster)? }
-    else { prepare_vulkan_project_depth(mut raster, camera)? }
-    let stride = options.width*4
+    if options.data_pass == .LinearDepth { prepare_vulkan_project_depth(mut raster, camera)? }
+    else { vulkan_normalize_depth(mut raster)? }
+    let stride = options.width * (if options.data_pass == .CameraNormals { 12 } else { 4 })
     let size = stride*options.height
     let bytes = Vec.filled<u8>(size, 0)
     let info = Vec.filled<u8>(320, 0)

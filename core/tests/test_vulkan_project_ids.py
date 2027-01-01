@@ -139,7 +139,6 @@ class VulkanProjectIds(unittest.TestCase):
         self.assert_refused(self.invoke('--time', '.01', binary=binary), 'integer scene frames', initial)
         self.assert_refused(self.invoke('--camera', 'A', shots=False), 'requires native .blend video or project video with --shots', initial, 2)
         self.assert_refused(self.invoke(backend='auto'), '--backend must be', initial, 2)
-        self.assert_refused(self.invoke(mode='camera-normals'), 'Vulkan requires an explicit', initial, 2)
 
     def test_strict_hardware_and_missing_icd(self):
         self.software()

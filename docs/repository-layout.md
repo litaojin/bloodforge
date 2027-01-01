@@ -130,6 +130,8 @@ Supported scene and rendering workflows do not require `bpy`.
 
 | File | Purpose |
 |---|---|
+| [`core/native/shaders/camera_normals.frag`](../core/native/shaders/camera_normals.frag) | Writes the winning signed geometric normal into a float32 attachment. |
+| [`core/native/shaders/camera_normals.vert`](../core/native/shaders/camera_normals.vert) | Carries clipped position, reverse depth and the original winding normal. |
 | [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | Vulkan Clay fragment shader for flat grayscale output. |
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | Vulkan Clay vertex shader for host-projected positions and reverse depth. |
 | [`core/native/shaders/color.frag`](../core/native/shaders/color.frag) | Vulkan unlit Color fragment shader for wrapped, linear-light packed texture filtering and RGB output. |
@@ -409,6 +411,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | Checks software Vulkan finals admission, EXR readback, resume, and failure handling. |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | Checks Vulkan Stage depth values, coverage, frame clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
+| [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | Checks Vulkan camera-space winding normals, trim/cut parity, ABI and late-fault cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |

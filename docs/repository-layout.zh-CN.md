@@ -130,6 +130,8 @@ tools/            可选 Blender 交接工具及其测试
 
 | 文件 | 用途 |
 |---|---|
+| [`core/native/shaders/camera_normals.frag`](../core/native/shaders/camera_normals.frag) | 将深度测试胜出的有符号几何法线写入 float32 附件。 |
+| [`core/native/shaders/camera_normals.vert`](../core/native/shaders/camera_normals.vert) | 传递裁剪后的位置、反向深度及原三角形绕序法线。 |
 | [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | 输出平面灰度着色的 Vulkan 白模片元着色器。 |
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | 接收主机投影坐标及反向深度的 Vulkan 白模顶点着色器。 |
 | [`core/native/shaders/color.frag`](../core/native/shaders/color.frag) | Vulkan 无光照彩色片元着色器，在线性光空间重复采样打包纹理并输出 RGB。 |
@@ -409,6 +411,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | 检查软件 Vulkan 终稿的准入、EXR 读回、续跑和错误处理。 |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | 检查 Vulkan Stage 深度值、覆盖范围、帧时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | 检查 Vulkan Stage 精确物体 ID、切镜和裁剪稳定性、工作量上限及故障清理。 |
+| [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | 检查 Vulkan 相机空间绕序法线、裁剪与切镜、ABI 及后期故障清理。 |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |
