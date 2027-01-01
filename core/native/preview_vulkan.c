@@ -688,7 +688,8 @@ static uint32_t upload_lit(ClaySession *s, const float *vertices, uint64_t count
         vkUnmapMemory(d, s->vb.memory);
         mapped = NULL;
     }
-    const uint32_t vertex_count = (uint32_t)(count/vertex_stride(s->mode));
+    // A light-only refresh redraws the shadow from the resident vertex buffer.
+    const uint32_t vertex_count = count ? (uint32_t)(count/vertex_stride(s->mode)) : s->lit_vertices;
     VK(vkResetCommandPool(d, s->pool, 0));
     VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
@@ -778,13 +779,9 @@ uint32_t bf_vulkan_lit_sun_session_open_v1(uint32_t backend, uint32_t w, uint32_
     return lit_session_open(backend, w, h, vertices, count, sun, NULL, 0, RASTER_LIT, session, info);
 }
 
-static uint32_t lit_point_session_open(uint32_t backend, uint32_t w, uint32_t h,
-    const float *vertices, uint64_t count, const double *point,
-    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
+static VkBool32 lit_point_packet(const double *point, float light[16], char *info)
 {
-    *session = NULL;
     if (!point || !(point[6] >= 0 && isfinite(point[6]))) goto bad_light;
-    float light[16] = {0};
     // Match EGL's input bounds and GLfloat caps, retaining tiny positive
     // ranges instead of rounding them to the omitted-range sentinel.
     for (int i = 0; i < 3; ++i) {
@@ -794,6 +791,19 @@ static uint32_t lit_point_session_open(uint32_t backend, uint32_t w, uint32_t h,
     }
     light[3] = point[6] == 0 ? 0 : (float)fmin(fmax(point[6], FLT_MIN), FLT_MAX);
     light[7] = (float)point_shadow_near(light[3]);
+    return VK_TRUE;
+bad_light:
+    snprintf(info, BF_VULKAN_INFO, "invalid project point light position, radiance or range");
+    return VK_FALSE;
+}
+
+static uint32_t lit_point_session_open(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *point,
+    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
+{
+    *session = NULL;
+    float light[16] = {0};
+    if (!lit_point_packet(point, light, info)) return BF_VK_FAILED;
     if (!count) {
         snprintf(info, BF_VULKAN_INFO, "invalid lit Color world geometry");
         return BF_VK_FAILED;
@@ -810,9 +820,6 @@ static uint32_t lit_point_session_open(uint32_t backend, uint32_t w, uint32_t h,
     if (status == BF_VK_OK) *session = s;
     else bf_vulkan_session_close_v1(s);
     return status;
-bad_light:
-    snprintf(info, BF_VULKAN_INFO, "invalid project point light position, radiance or range");
-    return BF_VK_FAILED;
 }
 
 __attribute__((visibility("default")))
@@ -868,10 +875,8 @@ uint32_t bf_vulkan_project_lit_texture_session_open_v1(uint32_t backend, uint32_
     return lit_texture_session_open(backend, w, h, vertices, count, sun, images, image_count, RASTER_PROJECT_LIT_TEXTURE, session, info);
 }
 
-__attribute__((visibility("default")))
-uint32_t bf_vulkan_lit_session_update_v1(void *session, const float *vertices, uint64_t count, char *info)
+static uint32_t lit_update_ready(const ClaySession *s, char *info)
 {
-    ClaySession *s = session;
     if (s->pending) {
         snprintf(info, BF_VULKAN_INFO, "lit Color session quarantined: previous submission completion unknown");
         return BF_VK_QUARANTINED;
@@ -880,13 +885,18 @@ uint32_t bf_vulkan_lit_session_update_v1(void *session, const float *vertices, u
         snprintf(info, BF_VULKAN_INFO, "lit Color session unusable: previous shadow update failed");
         return BF_VK_FAILED;
     }
-    float light[16];
+    return BF_VK_OK;
+}
+
+static VkBool32 lit_update_geometry_valid(const ClaySession *s, const float *vertices, uint64_t count,
+    const double *toward, float *projection, char *info)
+{
     const uint32_t stride = vertex_stride(s->mode);
-    if (!lit_mode(s->mode) || lit_point_mode(s->mode) || !vertices || !count ||
+    if (!vertices || !count ||
         count != (uint64_t)s->lit_vertices * stride || !s->vb.buffer ||
-        !lit_shadow_projection(vertices, count, stride, s->saved_sun ? s->sun_toward : NULL, light)) {
+        !lit_shadow_projection(vertices, count, stride, toward, projection)) {
         snprintf(info, BF_VULKAN_INFO, "invalid lit Color geometry update");
-        return BF_VK_FAILED;
+        return VK_FALSE;
     }
     if (lit_texture_mode(s->mode)) {
         for (uint64_t i = 0; i < count; i += stride) {
@@ -896,10 +906,16 @@ uint32_t bf_vulkan_lit_session_update_v1(void *session, const float *vertices, u
                 (id != 0 && (!(id >= 1 && id <= BF_PREVIEW_TEXTURE_LIMIT) ||
                              id != (uint32_t)id || !s->image_present[(uint32_t)id-1]))) {
                 snprintf(info, BF_VULKAN_INFO, "invalid lit Color update corner UV or image ID");
-                return BF_VK_FAILED;
+                return VK_FALSE;
             }
         }
     }
+    return VK_TRUE;
+}
+
+static uint32_t refresh_lit(ClaySession *s, const float *vertices, uint64_t count,
+    const float light[16], char *info)
+{
     // Prior camera and shadow submissions are complete. Reuse the same
     // vertex storage, depth attachment, atlas and synchronization objects.
     // After this point failure can leave overwritten storage even if the
@@ -908,6 +924,46 @@ uint32_t bf_vulkan_lit_session_update_v1(void *session, const float *vertices, u
     const uint32_t status = upload_lit(s, vertices, count, light, LIT_REFRESH_WAIT_NS, info);
     if (status != BF_VK_OK) s->shadow_update_failed = VK_TRUE;
     return status;
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_session_update_v1(void *session, const float *vertices, uint64_t count, char *info)
+{
+    ClaySession *s = session;
+    const uint32_t status = lit_update_ready(s, info);
+    if (status != BF_VK_OK) return status;
+    if (!lit_mode(s->mode) || lit_point_mode(s->mode)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color geometry update");
+        return BF_VK_FAILED;
+    }
+    float light[16];
+    if (!lit_update_geometry_valid(s, vertices, count, s->saved_sun ? s->sun_toward : NULL, light, info))
+        return BF_VK_FAILED;
+    return refresh_lit(s, vertices, count, light, info);
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_point_session_update_v1(void *session, const float *vertices, uint64_t count,
+    const double *point, char *info)
+{
+    ClaySession *s = session;
+    const uint32_t status = lit_update_ready(s, info);
+    if (status != BF_VK_OK) return status;
+    if (!lit_point_mode(s->mode)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color point update session");
+        return BF_VK_FAILED;
+    }
+    float light[16] = {0};
+    if (!lit_point_packet(point, light, info) ||
+        (count && !lit_update_geometry_valid(s, vertices, count, NULL, NULL, info)))
+        return BF_VK_FAILED;
+    // Only geometry, the effective source XYZ, and the range used by the
+    // cube projection can dirty it. Radiance is just a camera push constant.
+    if (count || light[0] != s->light[0] || light[1] != s->light[1] ||
+        light[2] != s->light[2] || light[3] != s->light[3])
+        return refresh_lit(s, vertices, count, light, info);
+    memcpy(s->light, light, sizeof(s->light));
+    return BF_VK_OK;
 }
 
 static uint32_t session_draw(void *session, const float *vertices, uint64_t count, const float *camera,

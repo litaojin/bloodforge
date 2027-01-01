@@ -147,7 +147,8 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], light: VulkanL
     if project {
         let materials = if tint == 0 { "opaque solid materials only" } else { "opaque materials with projected base-color textures" }
         let kind = if count == 7 { "point" } else { "directional" }
-        std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one static project $kind light with world-space shadows; $materials")
+        let motion = if count == 7 && moving { "project" } else { "static project" }
+        std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one $motion $kind light with world-space shadows; $materials")
     } else if count == 6 {
         std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one saved Blender Sun with world-space shadows; no transparency shading")
     } else {

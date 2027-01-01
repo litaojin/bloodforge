@@ -179,7 +179,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | Adapts native Stage shot-list frames to Vulkan depth and object ID outputs. |
 | [`core/project_finals.blood`](../core/project_finals.blood) | Bake shot geometry for CPU or CUDA finals. |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | Prepare project poses and lights for EGL. |
-| [`core/project_preview_vulkan_lit.blood`](../core/project_preview_vulkan_lit.blood) | Prepares Stage geometry, materials, and a static directional or point light for Vulkan lit video. |
+| [`core/project_preview_vulkan_lit.blood`](../core/project_preview_vulkan_lit.blood) | Prepares Stage materials, mesh poses, and one static directional or animated point light for Vulkan lit video. |
 | [`core/shot_cache.blood`](../core/shot_cache.blood) | Key and verify reusable shot RGB records. |
 | [`core/stage_attach.blood`](../core/stage_attach.blood) | Bake rigid attachment tracks. |
 | [`core/stage_contact.blood`](../core/stage_contact.blood) | Measure object landing against a support. |
@@ -429,7 +429,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
 | [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | Checks Stage Vulkan texture projection, tint, directional shadows, camera clocks and failure cleanup. |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | Checks Vulkan camera-space winding normals, trim/cut parity, ABI and late-fault cleanup. |
-| [`core/tests/test_vulkan_project_point.py`](../core/tests/test_vulkan_project_point.py) | Checks Stage point shadows across a cube seam, texture projection and tint, attenuation, cuts, exact clocks and failure cleanup. |
+| [`core/tests/test_vulkan_project_point.py`](../core/tests/test_vulkan_project_point.py) | Checks moving Stage point shadows across a cube seam, projected textures, attenuation, cuts, clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |

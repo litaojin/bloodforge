@@ -16,6 +16,7 @@ typedef struct {
     BfVulkanSessionDraw draw;
     BfVulkanSessionClose close;
     BfVulkanLitSessionUpdate update;
+    BfVulkanLitPointSessionUpdate update_point;
 } LoadedRasterSession;
 
 /* The CLI runs one serial Vulkan render, without fallback. */
@@ -263,7 +264,7 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
     *handle = 0;
     const uint32_t point = light_count == 7;
     if ((light_count && (!light || (light_count != 6 && !point))) ||
-        (point && flags != (id_count ? 1u : 0u))) {
+        (point && ((flags & ~3u) || tint != (id_count ? 1u : 0u)))) {
         snprintf((char *)info, BF_VULKAN_INFO, "invalid lit Color light packet or unsupported point session flags");
         return BF_VK_FAILED;
     }
@@ -293,7 +294,9 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
         tint ? BF_VULKAN_PROJECT_LIT_TEXTURE_SESSION_OPEN : BF_VULKAN_LIT_TEXTURE_SESSION_OPEN) : NULL;
     BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_LIT_SESSION_DRAW);
     BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
-    BfVulkanLitSessionUpdate update = moving ? (BfVulkanLitSessionUpdate)dlsym(module, BF_VULKAN_LIT_SESSION_UPDATE) : NULL;
+    BfVulkanLitSessionUpdate update = (moving && !point) ? (BfVulkanLitSessionUpdate)dlsym(module, BF_VULKAN_LIT_SESSION_UPDATE) : NULL;
+    BfVulkanLitPointSessionUpdate update_point = (moving && point) ?
+        (BfVulkanLitPointSessionUpdate)dlsym(module, BF_VULKAN_LIT_POINT_SESSION_UPDATE) : NULL;
     if (point && (!(id_count ? open_texture != NULL : open_point != NULL) || !draw || !close)) {
         dlclose(module);
         snprintf((char *)info, BF_VULKAN_INFO, "optional Vulkan module lacks the lit Color point shadow%s ABI; rebuild it with make vulkan",
@@ -304,9 +307,10 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
         dlclose(module);
         return BF_VK_MODULE_NO_LIT_SESSION;
     }
-    if (moving && !update) {
+    if (moving && !(point ? update_point != NULL : update != NULL)) {
         dlclose(module);
-        snprintf((char *)info, BF_VULKAN_INFO, "optional Vulkan module lacks the lit Color shadow update ABI; rebuild it with make vulkan");
+        snprintf((char *)info, BF_VULKAN_INFO, "optional Vulkan module lacks the lit Color %sshadow update ABI; rebuild it with make vulkan",
+                 point ? "point " : "");
         return BF_VK_FAILED;
     }
     LoadedRasterSession *loaded = malloc(sizeof(*loaded));
@@ -315,7 +319,8 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
         snprintf((char *)info, BF_VULKAN_INFO, "unable to allocate a loaded lit Color session");
         return BF_VK_FAILED;
     }
-    *loaded = (LoadedRasterSession){ .module = module, .draw = draw, .close = close, .update = update };
+    *loaded = (LoadedRasterSession){ .module = module, .draw = draw, .close = close, .update = update,
+        .update_point = update_point };
     status = open_point ? open_point(backend, width, height, vertices, count, light, &loaded->session, (char *)info)
              : open_texture ? open_texture(backend, width, height, vertices, count, light_count ? light : NULL,
                                            images, image_count, &loaded->session, (char *)info)
@@ -348,6 +353,21 @@ uint32_t bf_vulkan_lit_update(uint64_t handle, const float *vertices, uint64_t c
     return status;
 #else
     (void)handle; (void)vertices; (void)count; (void)info; (void)info_size;
+    return BF_VK_MODULE_MISSING;
+#endif
+}
+
+uint32_t bf_vulkan_lit_point_update(uint64_t handle, const float *vertices, uint64_t count,
+    const double *point, uint64_t point_count, uint8_t *info, uint64_t info_size)
+{
+#ifdef __linux__
+    LoadedRasterSession *loaded = (LoadedRasterSession *)(uintptr_t)handle;
+    if (!loaded || !loaded->update_point || point_count != 7 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
+    uint32_t status = loaded->update_point(loaded->session, vertices, count, point, (char *)info);
+    if (status == BF_VK_QUARANTINED) quarantined = 1;
+    return status;
+#else
+    (void)handle; (void)vertices; (void)count; (void)point; (void)point_count; (void)info; (void)info_size;
     return BF_VK_MODULE_MISSING;
 #endif
 }
