@@ -15,7 +15,7 @@ typedef struct {
     void *module, *session;
     BfVulkanSessionDraw draw;
     BfVulkanSessionClose close;
-} LoadedClaySession;
+} LoadedRasterSession;
 
 /* The CLI runs one serial Vulkan render, without fallback. */
 static int quarantined;
@@ -44,6 +44,23 @@ static uint32_t open_module(void **out)
         return BF_VK_MODULE_LOAD_FAILED;
     }
     *out = module;
+    return BF_VK_OK;
+}
+
+/* The caller checks the one-based index; duplicate references are free. */
+static uint32_t collect_color_image(uint64_t scene, uint32_t index, BfVulkanColorImage *images,
+    uint32_t *image_count, uint8_t *info)
+{
+    BfVulkanColorImage *image = &images[index-1];
+    if (image->rgb) return BF_VK_OK;
+    int w, h;
+    if (!bf_preview_image_view(scene, index, &image->rgb, &w, &h)) {
+        snprintf((char *)info, BF_VULKAN_INFO, "missing decoded Color texture");
+        return BF_VK_FAILED;
+    }
+    image->w = (uint32_t)w;
+    image->h = (uint32_t)h;
+    if (*image_count < index) *image_count = index;
     return BF_VK_OK;
 }
 #endif
@@ -88,17 +105,8 @@ uint32_t bf_vulkan_color(uint32_t backend, uint32_t width, uint32_t height, uint
             snprintf((char *)info, BF_VULKAN_INFO, "invalid Color image ID");
             return BF_VK_FAILED;
         }
-        const uint32_t index = (uint32_t)value;
-        BfVulkanColorImage *image = &images[index-1];
-        if (image->rgb) continue;
-        int w, h;
-        if (!bf_preview_image_view(scene, index, &image->rgb, &w, &h)) {
-            snprintf((char *)info, BF_VULKAN_INFO, "missing decoded Color texture");
-            return BF_VK_FAILED;
-        }
-        image->w = (uint32_t)w;
-        image->h = (uint32_t)h;
-        if (image_count < index) image_count = index;
+        uint32_t status = collect_color_image(scene, (uint32_t)value, images, &image_count, info);
+        if (status != BF_VK_OK) return status;
     }
     void *module = NULL;
     uint32_t status = open_module(&module);
@@ -115,40 +123,82 @@ uint32_t bf_vulkan_color(uint32_t backend, uint32_t width, uint32_t height, uint
 #endif
 }
 
+#ifdef __linux__
+/* A non-null image table chooses Color, including untextured Color clips. */
+static uint32_t raster_open(uint32_t backend, uint32_t width, uint32_t height,
+    const BfVulkanColorImage *images, uint32_t image_count, uint64_t *handle, uint8_t *info)
+{
+    *handle = 0;
+    void *module = NULL;
+    uint32_t status = open_module(&module);
+    if (status != BF_VK_OK) return status;
+    BfVulkanSessionOpen open = NULL;
+    BfVulkanColorSessionOpen open_color = NULL;
+    if (images) open_color = (BfVulkanColorSessionOpen)dlsym(module, BF_VULKAN_COLOR_SESSION_OPEN);
+    else open = (BfVulkanSessionOpen)dlsym(module, BF_VULKAN_SESSION_OPEN);
+    BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_SESSION_DRAW);
+    BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
+    if ((!open && !open_color) || !draw || !close) {
+        dlclose(module);
+        return images ? BF_VK_MODULE_NO_COLOR_SESSION : BF_VK_MODULE_NO_SESSION;
+    }
+    LoadedRasterSession *loaded = malloc(sizeof(*loaded));
+    if (!loaded) {
+        dlclose(module);
+        snprintf((char *)info, BF_VULKAN_INFO, "unable to allocate a loaded %s session", images ? "Color" : "Clay");
+        return BF_VK_FAILED;
+    }
+    *loaded = (LoadedRasterSession){ .module = module, .draw = draw, .close = close };
+    status = open_color ? open_color(backend, width, height, images, image_count, &loaded->session, (char *)info)
+                        : open(backend, width, height, &loaded->session, (char *)info);
+    if (status != BF_VK_OK) {
+        free(loaded);
+        release_module(module, status);
+        return status;
+    }
+    *handle = (uint64_t)(uintptr_t)loaded;
+    return status;
+}
+#endif
+
 uint32_t bf_vulkan_open(uint32_t backend, uint32_t width, uint32_t height, uint64_t *handle,
     uint64_t handles, uint8_t *info, uint64_t info_size)
 {
 #ifdef __linux__
     if (handles != 1 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
-    *handle = 0;
-    void *module = NULL;
-    uint32_t status = open_module(&module);
-    if (status != BF_VK_OK) return status;
-    BfVulkanSessionOpen open = (BfVulkanSessionOpen)dlsym(module, BF_VULKAN_SESSION_OPEN);
-    BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_SESSION_DRAW);
-    BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
-    if (!open || !draw || !close) {
-        dlclose(module);
-        return BF_VK_MODULE_NO_SESSION;
-    }
-    LoadedClaySession *loaded = malloc(sizeof(*loaded));
-    if (!loaded) {
-        dlclose(module);
-        memcpy(info, "unable to allocate a loaded Clay session", sizeof("unable to allocate a loaded Clay session"));
-        return BF_VK_FAILED;
-    }
-    *loaded = (LoadedClaySession){ .module = module, .draw = draw, .close = close };
-    status = open(backend, width, height, &loaded->session, (char *)info);
-    if (status != BF_VK_OK) {
-        free(loaded);
-        dlclose(module);
-        return status;
-    }
-    *handle = (uint64_t)(uintptr_t)loaded;
-    return status;
+    return raster_open(backend, width, height, NULL, 0, handle, info);
 #else
     (void)backend; (void)width; (void)height; (void)handle; (void)handles;
     (void)info; (void)info_size;
+    return BF_VK_MODULE_MISSING;
+#endif
+}
+
+uint32_t bf_vulkan_color_open(uint32_t backend, uint32_t width, uint32_t height, uint64_t scene,
+    const uint32_t *ids, uint64_t count, uint64_t *handle, uint64_t handles, uint8_t *info, uint64_t info_size)
+{
+#ifdef __linux__
+    if (handles != 1 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
+    *handle = 0;
+    if (count > BF_PREVIEW_TEXTURE_LIMIT || (count && !ids)) {
+        snprintf((char *)info, BF_VULKAN_INFO, "invalid Color image table");
+        return BF_VK_FAILED;
+    }
+    BfVulkanColorImage images[BF_PREVIEW_TEXTURE_LIMIT] = {0};
+    uint32_t image_count = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint32_t index = ids[i];
+        if (index < 1 || index > BF_PREVIEW_TEXTURE_LIMIT) {
+            snprintf((char *)info, BF_VULKAN_INFO, "invalid Color image ID");
+            return BF_VK_FAILED;
+        }
+        uint32_t status = collect_color_image(scene, index, images, &image_count, info);
+        if (status != BF_VK_OK) return status;
+    }
+    return raster_open(backend, width, height, images, image_count, handle, info);
+#else
+    (void)backend; (void)width; (void)height; (void)scene; (void)ids; (void)count;
+    (void)handle; (void)handles; (void)info; (void)info_size;
     return BF_VK_MODULE_MISSING;
 #endif
 }
@@ -157,7 +207,7 @@ uint32_t bf_vulkan_frame(uint64_t handle, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, uint8_t *info, uint64_t info_size)
 {
 #ifdef __linux__
-    LoadedClaySession *loaded = (LoadedClaySession *)(uintptr_t)handle;
+    LoadedRasterSession *loaded = (LoadedRasterSession *)(uintptr_t)handle;
     if (!loaded || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
     uint32_t status = loaded->draw(loaded->session, vertices, count, rgb, rgb_size, (char *)info);
     if (status == BF_VK_QUARANTINED) quarantined = 1;
@@ -172,7 +222,7 @@ uint32_t bf_vulkan_frame(uint64_t handle, const float *vertices, uint64_t count,
 void bf_vulkan_close(uint64_t handle)
 {
 #ifdef __linux__
-    LoadedClaySession *loaded = (LoadedClaySession *)(uintptr_t)handle;
+    LoadedRasterSession *loaded = (LoadedRasterSession *)(uintptr_t)handle;
     if (!loaded) return;
     loaded->close(loaded->session);
     if (!quarantined) dlclose(loaded->module);

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 
+from test_blend_color import ray_pixel
 from test_blend_video import BIN, FFMPEG, FFPROBE, FIXTURES, inside
 from test_blender52_moving_passes import cross, dot, interior_labels, winner_labels
 from test_blender_lts import run
@@ -28,7 +29,7 @@ class VulkanBlendVideoTests(unittest.TestCase):
         self.tools = self.cwd / 'tools'
         self.tools.mkdir()
         (self.tools / 'ffmpeg').symlink_to(FFMPEG)
-        self.env = {'PATH': str(self.tools)}
+        self.env = {'PATH': str(self.tools), 'MESA_SHADER_CACHE_DISABLE': 'true'}
 
     def use_software_icd(self):
         icd = os.environ.get('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD')
@@ -68,6 +69,139 @@ class VulkanBlendVideoTests(unittest.TestCase):
             self.skipTest('requires tee for the raw RGB oracle')
         encoder.write_text(f'#!/bin/sh\n"{tee}" rgb.capture | "{FFMPEG}" "$@"\n')
         encoder.chmod(0o700)
+
+    def test_color_software_trim_preserves_saved_swatches_cuts_and_pts(self):
+        self.use_software_icd()
+        self.capture_rgb()
+        w, h, fps = 128, 96, 4
+        stride = w*h*3
+        capture = self.cwd / 'rgb.capture'
+        backend = ('--color', '--backend', 'vulkan-software')
+        source = FIXTURES / 'camera-cuts-three-shot.blend'
+        original = source.read_bytes()
+        result = self.invoke('video', source, *backend, '--time', '.5', '--end', '2.25',
+                             '--timings', '-o', 'cuts.mp4')
+        self.assertEqual((result.returncode, result.stdout), (0, 'cuts.mp4\n'), result.stderr)
+        self.assertEqual(result.stderr.count('Vulkan software: llvmpipe'), 1, result.stderr)
+        timings = [json.loads(line.split(': ', 1)[1]) for line in result.stderr.splitlines()
+                   if line.startswith('bloodforge timing: ')]
+        self.assertEqual([r['ok'] for r in timings if r['stage'] == 'vulkan_init'], [True])
+        for stage in ('vulkan_render', 'encoder_write'):
+            self.assertEqual([(r['frame'], r['ok']) for r in timings if r['stage'] == stage],
+                             [(i, True) for i in range(7)])
+        frames = self.decode('cuts.mp4', w, h, fps, 7)
+        trim = capture.read_bytes()
+        self.assertEqual(len(trim), 7*stride)
+        result = self.invoke('video', source, *backend, '-o', 'full.mp4')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.decode('full.mp4', w, h, fps, 11)
+        self.assertEqual(trim, capture.read_bytes()[2*stride:9*stride])
+        self.assertEqual(source.read_bytes(), original)
+        samples = json.loads((FIXTURES / 'camera-cuts-oracle.json').read_text())['samples'][2:9]
+        self.assertEqual([s['frame'] for s in samples], list(range(23, 30)))
+        for i, sample in enumerate(samples):
+            quads = [[(x, y) for x, y, _ in obj['corners']] for obj in sample['landmarks']]
+            for rgb in (trim[i*stride:(i+1)*stride], frames[i]):
+                for q, quad in enumerate(quads):
+                    expect = {p for p in range(w*h) if inside(quad, (p%w+.5)/w, 1-(p//w+.5)/h)}
+                    actual = set()
+                    for p in range(w*h):
+                        r, g, b = rgb[3*p:3*p+3]
+                        wanted, other = (r, g) if q == 0 else (g, r)
+                        if wanted > 110 and wanted > 1.5*max(other, b):
+                            actual.add(p)
+                    self.assertGreater(len(expect & actual)/len(expect | actual), .94,
+                                       (sample['frame'], q, len(expect), len(actual)))
+
+    def test_color_software_packed_texture_on_saved_bevel(self):
+        self.use_software_icd()
+        self.capture_rgb()
+        oracle = json.loads((FIXTURES / 'video-bevel-textured-oracle.json').read_text())
+        w, h, fps = (oracle[k] for k in ('width', 'height', 'fps'))
+        result = self.invoke('video', 'video-bevel-textured', '--color', '--backend',
+                             'vulkan-software', '--end', str(1/fps), '-o', 'texture.mp4')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        decoded, = self.decode('texture.mp4', w, h, fps, 1)
+        raw = (self.cwd / 'rgb.capture').read_bytes()
+        self.assertEqual(len(raw), w*h*3)
+        for name, band in oracle['bands'].items():
+            for x, y in band['pixels']:
+                p = 3*(y*w+x)
+                for rgb, tolerance in ((raw, 1), (decoded, 14)):
+                    self.assertLessEqual(max(abs(c-r) for c, r in zip(rgb[p:p+3], band['rgb'])),
+                                         tolerance, (name, x, y, list(rgb[p:p+3]), band['rgb']))
+
+    def test_color_software_packed_texture_perspective_near_clip_and_depth(self):
+        self.use_software_icd()
+        self.capture_rgb()
+        w = h = 96
+        oracle = {(x, y): ray_pixel(x, y) for y in range(h) for x in range(w)}
+        for fixture in ('color', 'color-reversed'):
+            with self.subTest(fixture=fixture):
+                result = self.invoke('video', fixture, '--color', '--backend', 'vulkan-software',
+                                     '--end', '.04', '-o', fixture + '.mp4')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('Vulkan software: llvmpipe', result.stderr)
+                self.decode(fixture + '.mp4', w, h, 24, 1)
+                raw = (self.cwd / 'rgb.capture').read_bytes()
+                self.assertEqual(len(raw), w*h*3)
+                counts = Counter()
+                for (x, y), (kind, expected) in oracle.items():
+                    if not all(oracle.get((x+dx, y+dy), (None,))[0] == kind
+                               for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1))):
+                        continue
+                    p = 3*(y*w+x)
+                    self.assertLessEqual(max(abs(a-b) for a, b in zip(raw[p:p+3], expected)), 1,
+                                         (kind, x, y, tuple(raw[p:p+3]), expected))
+                    counts[kind] += 1
+                for kind in ('background', 'clipped', 'occluded', 'texture'):
+                    self.assertGreater(counts[kind], 80, counts)
+
+    def test_color_video_does_not_expand_other_vulkan_modes(self):
+        for backend, flags in [('vulkan-software', flags) for flags in (
+                (), ('--layout',), ('--lit-color',), ('--clay', '--color'), ('--linear-depth',),
+                ('--color', '--cpu-frame-workers', '1'))] + [('auto', ('--color',))]:
+            with self.subTest(backend=backend, flags=flags):
+                result = self.invoke('video', 'camera-cuts-three-shot', '--backend', backend,
+                                     *flags, '-o', 'never.mp4')
+                self.assertEqual((result.returncode, result.stdout), (2, ''), result.stderr)
+                self.assertEqual(set(self.cwd.iterdir()), {self.tools})
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_COLOR_PRIOR'), 'set a frozen baseline executable')
+    def test_cpu_video_bytes_match_frozen_binary(self):
+        prior = Path(os.environ['BLOODFORGE_TEST_VULKAN_COLOR_PRIOR']).resolve(strict=True)
+        self.assertNotEqual(prior, BIN.resolve())
+        for fixture, mode in (('camera-video-packed', '--color'), ('video-bevel-textured', '--color'),
+                              ('camera-cuts-three-shot', '--color'), ('camera-cuts-three-shot', '--clay'),
+                              ('camera-cuts-three-shot', '--layout')):
+            with self.subTest(fixture=fixture, mode=mode):
+                outputs = []
+                trim = () if fixture == 'video-bevel-textured' else ('--end', '.75')
+                for i, binary in enumerate((prior, BIN)):
+                    name = f'control-{i}.mp4'
+                    result = self.invoke('video', fixture, mode, *trim, '-o', name, binary=binary)
+                    self.assertEqual((result.returncode, result.stdout), (0, name+'\n'), result.stderr)
+                    path = self.cwd / name
+                    outputs.append(path.read_bytes())
+                    path.unlink()
+                self.assertEqual(*outputs)
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_COLOR_PRIOR'), 'set a frozen baseline executable')
+    def test_color_video_refuses_older_real_snapshot_and_clay_module(self):
+        self.use_software_icd()
+        module = 'bloodforge-vulkan-v1.so'
+        prior = Path(os.environ['BLOODFORGE_TEST_VULKAN_COLOR_PRIOR']).resolve(strict=True)
+        if not prior.with_name(module).is_file():
+            self.skipTest('requires the pre-Color-video module beside the baseline executable')
+        binary = self.cwd / 'bloodforge'
+        shutil.copy2(BIN, binary)
+        shutil.copy2(prior.with_name(module), self.cwd / module)
+        result = self.invoke('video', 'camera-video-packed', '--color', '--backend', 'vulkan-software',
+                             '--end', '.25', '--timings', '-o', 'never.mp4', binary=binary)
+        self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+        self.assertIn('lacks the Color video session ABI', result.stderr)
+        self.assertNotIn('encoder_start', result.stderr)
+        self.assertEqual({p.name for p in self.cwd.iterdir()}, {'tools', binary.name, module})
 
     def test_software_trim_matches_saved_camera_motion_and_cuts(self):
         self.use_software_icd()
@@ -118,19 +252,25 @@ class VulkanBlendVideoTests(unittest.TestCase):
         self.assertEqual({p.name for p in self.cwd.iterdir()}, {'tools', 'cuts.mp4', 'full.mp4', 'rgb.capture'})
 
     def test_preflight_matches_video_admission_before_loading_any_backend(self):
+        self.check_preflight_matches_video('--clay')
+
+    def test_color_preflight_matches_video_admission_before_loading_any_backend(self):
+        self.check_preflight_matches_video('--color')
+
+    def check_preflight_matches_video(self, mode):
         # An isolated copy has neither module nor encoder. A scene refusal must win.
         binary = self.cwd / 'bloodforge'
         shutil.copyfile(BIN, binary)
         binary.chmod(0o700)
         env = {'PATH': '/nonexistent'}
         for backend in ('vulkan', 'vulkan-software'):
-            args = ('--clay', '--backend', backend, '--time', '.5', '--width', '160', '--height', '96')
+            args = (mode, '--backend', backend, '--time', '.5', '--width', '160', '--height', '96')
             src = 'camera-cuts-orthographic'
             preflight = self.invoke('preflight', src, *args, '--end', '2', binary=binary, env=env)
             self.assertEqual(preflight.returncode, 0, preflight.stderr)
             report = json.loads(preflight.stdout)
             self.assertEqual((report['schema_version'], report['mode'], report['backend'], report['admitted']),
-                             (1, 'clay', backend, True))
+                             (1, mode[2:], backend, True))
             self.assertEqual(report['clip'], dict(first_frame=23, last_frame=28, frames=6,
                                                   fps=4, width=160, height=96, cameras=2))
             preflight = self.invoke('preflight', src, *args, '--end', '2.25', binary=binary, env=env)
@@ -149,6 +289,12 @@ class VulkanBlendVideoTests(unittest.TestCase):
                 self.assertEqual({p.name for p in self.cwd.iterdir()}, {'tools', 'bloodforge'})
 
     def test_software_clip_refuses_missing_encoder_or_incompatible_device(self):
+        self.check_missing_encoder_or_incompatible_device('--clay')
+
+    def test_color_software_clip_refuses_missing_encoder_or_incompatible_device(self):
+        self.check_missing_encoder_or_incompatible_device('--color')
+
+    def check_missing_encoder_or_incompatible_device(self, mode):
         self.use_software_icd()
         for backend, env, message in (
             ('vulkan', self.env, 'no eligible Vulkan hardware device'),
@@ -157,7 +303,7 @@ class VulkanBlendVideoTests(unittest.TestCase):
                                 'VK_ICD_FILENAMES': '/nonexistent'}, 'vkCreateInstance'),
         ):
             with self.subTest(message=message):
-                result = self.invoke('video', 'camera-cuts-three-shot', '--clay', '--backend', backend,
+                result = self.invoke('video', 'camera-cuts-three-shot', mode, '--backend', backend,
                                      '--end', '.25', '-o', 'never.mp4', env=env)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(message, result.stderr)
@@ -180,8 +326,14 @@ class VulkanBlendVideoTests(unittest.TestCase):
         self.assertEqual({p.name for p in self.cwd.iterdir()}, {'tools', binary.name, module.name})
 
     def test_software_clip_cleans_up_on_broken_encoder_and_never_clobbers(self):
+        self.check_encoder_rollback('--clay')
+
+    def test_color_software_clip_cleans_up_on_broken_encoder_and_never_clobbers(self):
+        self.check_encoder_rollback('--color')
+
+    def check_encoder_rollback(self, mode):
         self.use_software_icd()
-        args = ('--clay', '--backend', 'vulkan-software', '--end', '.25')
+        args = (mode, '--backend', 'vulkan-software', '--end', '.25')
         src = 'camera-cuts-three-shot'
         output = self.cwd / 'never.mp4'
         for dangling in (False, True):
@@ -205,14 +357,22 @@ class VulkanBlendVideoTests(unittest.TestCase):
         encoder.write_text('#!/bin/sh\nfor last do :; done\n/bin/cat >/dev/null\n'
                            'printf incomplete > "${last#file:}"\nexit 7\n')
         encoder.chmod(0o700)
-        video = self.invoke('video', src, *args, '-o', output)
+        video = self.invoke('video', src, *args, '--timings', '-o', output)
         self.assertEqual(video.returncode, 1, video.stderr)
         self.assertEqual(video.stdout, '')
         self.assertIn('ffmpeg could not encode H.264 MP4', video.stderr)
+        self.assertIn('"stage":"encoder_write"', video.stderr)
         self.assertEqual({p.name for p in self.cwd.iterdir()}, {'tools'})
 
     @unittest.skipUnless(sys.platform == 'linux' and CC, 'requires Linux and a C compiler')
     def test_second_submission_wait_failure_only_tears_down_when_safe(self):
+        self.check_second_submission_wait_failure('--clay', 'camera-cuts-three-shot', 'unknown')
+
+    @unittest.skipUnless(sys.platform == 'linux' and CC, 'requires Linux and a C compiler')
+    def test_color_second_submission_quarantines_real_pending_draw_and_atlas(self):
+        self.check_second_submission_wait_failure('--color', 'camera-video-packed', 'pending')
+
+    def check_second_submission_wait_failure(self, color_flag, scene, unknown_mode):
         self.use_software_icd()
         sdk = shlex.split(os.environ.get('VULKAN_CPPFLAGS', ''))
         headers = subprocess.run([CC, *sdk, '-E', '-x', 'c', '-'], input='#include <vulkan/vulkan.h>\n',
@@ -222,10 +382,13 @@ class VulkanBlendVideoTests(unittest.TestCase):
         shim = self.cwd / 'vulkan-wait-inject.so'
         subprocess.run([CC, *sdk, '-Werror', '-Wall', '-Wextra', '-shared', '-fPIC',
                         Path(__file__).with_name('vulkan_wait_inject.c'), '-ldl', '-o', shim], check=True)
-        for mode, error, attempts in (('unknown', -1, 2), ('lost', -4, 1), ('recover', -1, 2)):
+        faults = [(unknown_mode, -1, 2), ('lost', -4, 1), ('recover', -1, 2)]
+        if unknown_mode == 'pending':
+            faults.append(('pending-timeout', -1, 2))
+        for mode, error, attempts in faults:
             with self.subTest(mode=mode):
                 env = {**self.env, 'LD_PRELOAD': str(shim), 'BF_TEST_VULKAN_WAIT_MODE': mode}
-                result = self.invoke('video', 'camera-cuts-three-shot', '--clay', '--backend',
+                result = self.invoke('video', scene, color_flag, '--backend',
                                      'vulkan-software', '--width', '160', '--height', '96', '--end', '.75',
                                      '--timings', '-o', 'never.mp4', env=env)
                 self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
@@ -249,19 +412,35 @@ class VulkanBlendVideoTests(unittest.TestCase):
                 self.assertEqual(len(retries), attempts - 1, result.stderr)
                 if retries:
                     self.assertTrue(0 < int(retries[0].split()[-2]) <= 1_000_000_000, retries)
-                if mode == 'unknown':
-                    self.assertIn('wait inject: wait 2 => -2\n', result.stderr)
-                    self.assertIn('recovery returned VkResult -2, Clay session quarantined', result.stderr)
+                if color_flag == '--color':
+                    self.assertEqual(result.stderr.count('wait inject: descriptor sets updated'), 1, result.stderr)
+                    self.assertEqual(result.stderr.count('wait inject: descriptor sets bound'), 2, result.stderr)
+                if mode in (unknown_mode, 'pending-timeout'):
+                    status = 2 if mode == 'pending-timeout' else -2
+                    receipt = 'real recovery wait' if status == 2 else 'wait'
+                    self.assertIn(f'wait inject: {receipt} 2 => {status}\n', result.stderr)
+                    self.assertIn(f'recovery returned VkResult {status}, {color_flag[2:].title()} session quarantined',
+                                  result.stderr)
                     self.assertIn('pending at process exit, module resident=1', result.stderr)
+                    self.assertIn('immediate exit status=1', result.stderr)
                     self.assertNotIn('wait inject: destroy device', result.stderr)
+                    if mode.startswith('pending'):
+                        for i in (1, 2):
+                            self.assertIn(f'wait inject: real fence not ready before wait {i}', result.stderr)
                 else:
                     self.assertIn(f'wait inject: destroy device after {attempts} wait attempts', result.stderr)
                     self.assertNotIn('pending at process exit', result.stderr)
 
     def test_software_clip_uses_cpu_scanline_charge_when_bbox_exceeds_clip_budget(self):
+        self.check_software_clip_uses_cpu_scanline_charge('--clay')
+
+    def test_color_software_clip_uses_cpu_scanline_charge_without_cpu_shading(self):
+        self.check_software_clip_uses_cpu_scanline_charge('--color')
+
+    def check_software_clip_uses_cpu_scanline_charge(self, mode):
         self.use_software_icd()
         w, h = 4096, 3072
-        args = ('--clay', '--width', str(w), '--height', str(h), '--end', '.5', '--timings')
+        args = (mode, '--width', str(w), '--height', str(h), '--end', '.5', '--timings')
         work = []
         for name, backend in (('cpu.mp4', ()), ('vulkan.mp4', ('--backend', 'vulkan-software'))):
             result = self.invoke('video', 'camera-video-backdrop', *args, *backend, '-o', name)
@@ -279,12 +458,18 @@ class VulkanBlendVideoTests(unittest.TestCase):
         self.decode('vulkan.mp4', w, h, 4, 2)
 
     def test_software_clip_aborts_after_completed_encoder_writes_on_cumulative_work_limit(self):
+        self.check_cumulative_work_rollback('--clay')
+
+    def test_color_software_clip_aborts_after_completed_encoder_writes_on_cumulative_work_limit(self):
+        self.check_cumulative_work_rollback('--color')
+
+    def check_cumulative_work_rollback(self, mode):
         self.use_software_icd()
-        result = self.invoke('video', 'camera-video-backdrop', '--clay', '--backend', 'vulkan-software',
+        result = self.invoke('video', 'camera-video-backdrop', mode, '--backend', 'vulkan-software',
                              '--width', '4096', '--height', '3072', '--timings', '-o', 'never.mp4')
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, '')
-        self.assertIn('Vulkan Clay video raster work limit exceeded', result.stderr)
+        self.assertIn(f'Vulkan {mode[2:].title()} video raster work limit exceeded', result.stderr)
         rows = [json.loads(line.split(': ', 1)[1]) for line in result.stderr.splitlines()
                 if line.startswith('bloodforge timing: ')]
         self.assertEqual([r['frame'] for r in rows if r['stage'] == 'encoder_write' and r['ok']], [0, 1, 2])
@@ -309,6 +494,13 @@ class VulkanBlendVideoTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv('BLENDER52_LTS'), 'set BLENDER52_LTS to Blender 5.2.6')
     def test_software_raw_and_zstd_preserve_moving_mesh_depth_winners_across_trimmed_cut(self):
+        self.check_moving_mesh_depth_winners('--clay')
+
+    @unittest.skipUnless(os.getenv('BLENDER52_LTS'), 'set BLENDER52_LTS to Blender 5.2.6')
+    def test_color_software_raw_and_zstd_preserve_moving_mesh_depth_winners_across_trimmed_cut(self):
+        self.check_moving_mesh_depth_winners('--color')
+
+    def check_moving_mesh_depth_winners(self, mode):
         self.use_software_icd()
         self.capture_rgb()
         folder = self.author(os.environ['BLENDER52_LTS'], 'author_blender52_moving_passes.py')
@@ -319,7 +511,7 @@ class VulkanBlendVideoTests(unittest.TestCase):
             source = folder / name
             before = source.read_bytes()
             output = name + '.mp4'
-            args = ('--clay', '--backend', 'vulkan-software', '--time', str(1/fps), '--end', str(5/fps))
+            args = (mode, '--backend', 'vulkan-software', '--time', str(1/fps), '--end', str(5/fps))
             result = self.invoke('video', source, *args, '-o', output)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(source.read_bytes(), before)
@@ -333,22 +525,25 @@ class VulkanBlendVideoTests(unittest.TestCase):
             for i, sample in enumerate(samples):
                 swatches = {'background': (28, 31, 38)}
                 for tri in sample['triangles']:
-                    a, b, c = tri['points']
-                    n = cross([v-u for u, v in zip(a, b)], [v-u for u, v in zip(a, c)])
-                    light = dot(n, (-.334, .459, .835)) / math.hypot(*n)
-                    swatches[tri['name']] = (int(105 + 125*min(1, max(0, light))),)*3
+                    if mode == '--color':
+                        swatches[tri['name']] = {'Mover': (255, 0, 0), 'Stationary': (255, 255, 255)}[tri['name']]
+                    else:
+                        a, b, c = tri['points']
+                        n = cross([v-u for u, v in zip(a, b)], [v-u for u, v in zip(a, c)])
+                        light = dot(n, (-.334, .459, .835)) / math.hypot(*n)
+                        swatches[tri['name']] = (int(105 + 125*min(1, max(0, light))),)*3
                 for p, label in interior_labels(w, h, winner_labels(w, h, sample), 4):
                     pixel = decoded[i][3*p:3*p+3]
                     self.assertEqual(min(swatches, key=lambda k: math.dist(pixel, swatches[k])), label,
                                      (name, sample['frame'], p, list(pixel)))
-                    # The exact background and each distinct winning flat gray also
+                    # The exact background and each distinct winning swatch also
                     # have to survive at the raw encoder boundary, without a codec halo.
                     start = 3*(i*w*h+p)
                     self.assertEqual(tuple(rgb[start:start+3]), swatches[label], (name, label, p))
                     counts[label] += 1
             self.assertTrue(all(counts[k] > 100 for k in swatches), counts)
         self.assertEqual(*captures)
-        options = ('--clay', '--backend', 'vulkan-software')
+        options = (mode, '--backend', 'vulkan-software')
         before = set(self.cwd.iterdir())
         refused = folder / 'unsupported.blend'
         preflight = self.invoke('preflight', refused, *options)
@@ -363,6 +558,13 @@ class VulkanBlendVideoTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv('BLENDER45_LTS'), 'set BLENDER45_LTS to Blender 4.5.18')
     def test_software_blender45_sampled_mesh_and_cut(self):
+        self.check_blender45_sampled_mesh_and_cut('--clay')
+
+    @unittest.skipUnless(os.getenv('BLENDER45_LTS'), 'set BLENDER45_LTS to Blender 4.5.18')
+    def test_color_software_blender45_sampled_mesh_and_cut(self):
+        self.check_blender45_sampled_mesh_and_cut('--color')
+
+    def check_blender45_sampled_mesh_and_cut(self, mode):
         self.use_software_icd()
         folder = self.author(os.environ['BLENDER45_LTS'], 'author_blender_lts.py', '4.5.18')
         oracle = json.loads((folder / 'oracle.json').read_text())['samples']
@@ -371,14 +573,14 @@ class VulkanBlendVideoTests(unittest.TestCase):
         for encoding in ('raw', 'zstd'):
             name = f'motion-{encoding}.blend'
             output = name + '.mp4'
-            result = self.invoke('video', folder / name, '--clay', '--backend', 'vulkan-software',
+            result = self.invoke('video', folder / name, mode, '--backend', 'vulkan-software',
                                  '--width', str(w), '--height', str(h), '--time', str(1/fps), '-o', output)
             self.assertEqual(result.returncode, 0, result.stderr)
             samples = oracle[name][1:]
             self.assertEqual([s['camera'] for s in samples], ['Camera A']*2 + ['Camera B']*3)
             frames = self.decode(output, w, h, fps, 5)
             for rgb, sample in zip(frames, samples):
-                pixels = [p for p in range(w*h) if min(rgb[3*p:3*p+3]) > 85]
+                pixels = self.foreground(rgb, mode)
                 self.assertGreater(len(pixels), 150)
                 x, y = zip(*[(p%w+.5, p//w+.5) for p in pixels])
                 for got, want in zip((min(x), min(y), max(x), max(y)), sample['bounds']):
@@ -388,22 +590,34 @@ class VulkanBlendVideoTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv('BLENDER53'), 'set BLENDER53 to a Blender 5.3 executable')
     def test_software_blender53_parented_motion_and_cut(self):
+        self.check_blender53_parented_motion_and_cut('--clay')
+
+    @unittest.skipUnless(os.getenv('BLENDER53'), 'set BLENDER53 to a Blender 5.3 executable')
+    def test_color_software_blender53_parented_motion_and_cut(self):
+        self.check_blender53_parented_motion_and_cut('--color')
+
+    def check_blender53_parented_motion_and_cut(self, mode):
         self.use_software_icd()
         folder = self.author(os.environ['BLENDER53'], 'author_motion53.py')
         clips = []
         w, h, fps = 320, 180, 24
         for name in ('motion', 'motion-z'):
             output = name + '.mp4'
-            result = self.invoke('video', folder / (name + '.blend'), '--clay', '--backend', 'vulkan-software',
+            result = self.invoke('video', folder / (name + '.blend'), mode, '--backend', 'vulkan-software',
                                  '--time', str(1/fps), '-o', output)
             self.assertEqual(result.returncode, 0, result.stderr)
             samples = json.loads((folder / (name + '.json')).read_text())[1:]
             frames = self.decode(output, w, h, fps, 4)
             self.assertEqual(len(samples), len(frames))
             for rgb, (x, y) in zip(frames, samples):
-                pixels = [p for p in range(w*h) if min(rgb[3*p:3*p+3]) > 85]
+                pixels = self.foreground(rgb, mode)
                 self.assertGreater(len(pixels), 150)
                 self.assertAlmostEqual(sum(p%w+.5 for p in pixels)/len(pixels), x, delta=1.5)
                 self.assertAlmostEqual(sum(p//w+.5 for p in pixels)/len(pixels), y, delta=1.5)
             clips.append(frames)
         self.assertEqual(*clips)
+
+    def foreground(self, rgb, mode):
+        if mode == '--color':
+            return [p for p, r in enumerate(rgb[::3]) if r > 170 and max(rgb[3*p+1:3*p+3]) < 70]
+        return [p for p in range(len(rgb)//3) if min(rgb[3*p:3*p+3]) > 85]

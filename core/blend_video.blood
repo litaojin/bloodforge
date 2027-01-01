@@ -730,10 +730,17 @@ priv fn blend_cache_video_topology(source: BlendVideoInput, item: BlendVideoObje
             }
         }
         let rgb = if color { BeautyCpu.base_rgb(beauty.handle, mat.plain, 0.0, 0.0) } else { 0 }
+        // CPU uses a material sampler; the Color shader indexes decoded images.
+        let binding = if uv_count == 0 { 0 } else if beauty.preview_vulkan_color && mat.textured != 0 {
+            let .Some(image) = beauty.material_images.lookup(mat.textured) else {
+                fail blend_video_error("missing decoded Color texture binding")
+            }
+            image
+        } else { mat.textured }
         for tri in tess {
             let vertices: [u32; 3] = [0; 3]
             let corners: [u32; 3] = [0; 3]
-            let textured = if uv_count != 0 { mat.textured } else { 0 }
+            let textured = binding
             for k in 0..3 {
                 vertices[k] = refs[tri[k]].to_u32()
                 let corner = start + tri[k]
@@ -756,11 +763,11 @@ priv fn blend_cache_video_topology(source: BlendVideoInput, item: BlendVideoObje
 }
 
 priv fn blend_prepare_video_geometry(move source: BlendVideoInput, color: bool, data_pass: bool, handle: u64,
-                                     mut admission: BlendVideoAdmission)
+                                     mut admission: BlendVideoAdmission, vulkan_color: bool = false)
     -> Vec<BlendPreparedMesh> needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let masks: Map<u64, bool> = Map.new()
     let beauty = BlendBeauty { handle, material_output: source.material_output, preview_emission: source.ctx.blocks.version is .V45,
-                               workbench_diffuse: source.diffuse }
+                               workbench_diffuse: source.diffuse, preview_vulkan_color: vulkan_color }
     let prepared: Vec<BlendPreparedMesh> = []
     let bytes_left = BLEND_VIDEO_CACHE_BYTES
     let tessellation_left: Option<u64> = .Some(BLEND_VIDEO_GEOMETRY_WORK)
@@ -913,7 +920,7 @@ priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i
         return egl_preview_frame(state.egl, camera, view, options.width, options.height)?
     }
     let raster = blend_video_raster(camera, view, options, i, mut state)?
-    if state.vulkan != 0 { return vulkan_video_frame(move raster, state.vulkan, options.vulkan_backend)? }
+    if state.vulkan != 0 { return vulkan_video_frame(move raster, state.vulkan, options)? }
     move raster.frame
 }
 

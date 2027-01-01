@@ -1,6 +1,6 @@
 /* Linux LD_PRELOAD test: forward real draws to the chosen Vulkan ICD.
- * Fault completion observations for the second submission, or the first
- * for the one-shot Color path. */
+ * Fault completion observations for the second submission (or the first
+ * for stills). Pending modes also hold the real fence unsignaled. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <link.h>
@@ -12,6 +12,8 @@
 static unsigned submits, draws, waits;
 static VkQueue pending;
 static VkFence submission_fence;
+static VkDevice device;
+static VkEvent blocker;
 static void *loader;
 
 static void *real(const char *name)
@@ -23,6 +25,11 @@ static void *real(const char *name)
     return p;
 }
 
+static int blocks_submission(const char *mode)
+{
+    return mode && (!strcmp(mode, "pending") || !strcmp(mode, "pending-timeout"));
+}
+
 static VkResult complete(VkResult r)
 {
     if (r == VK_SUCCESS || r == VK_ERROR_DEVICE_LOST) pending = VK_NULL_HANDLE;
@@ -32,8 +39,41 @@ static VkResult complete(VkResult r)
 static void drain(void)
 {
     /* Never forward invalid teardown to the real driver, even on a RED run. */
+    if (pending && blocker && ((PFN_vkSetEvent)real("vkSetEvent"))(device, blocker) != VK_SUCCESS)
+        abort();
     if (pending && complete(((PFN_vkQueueWaitIdle)real("vkQueueWaitIdle"))(pending)) != VK_SUCCESS)
         abort();
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *info,
+    const VkAllocationCallbacks *a, VkDevice *d)
+{
+    VkResult r = ((PFN_vkCreateDevice)real("vkCreateDevice"))(p, info, a, d);
+    if (r == VK_SUCCESS) device = *d;
+    return r;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer cmd, const VkCommandBufferBeginInfo *info)
+{
+    VkResult r = ((PFN_vkBeginCommandBuffer)real("vkBeginCommandBuffer"))(cmd, info);
+    const char *mode = getenv("BF_TEST_VULKAN_WAIT_MODE");
+    const unsigned target = getenv("BF_TEST_VULKAN_WAIT_FIRST") ? 1u : 2u;
+    if (r != VK_SUCCESS || submits + 1 != target || !blocks_submission(mode)) return r;
+    // Hold the actual render command buffer before any draw or readback. Do
+    // not signal the event unless a broken renderer tries to destroy it.
+    VkEventCreateInfo event_info = {.sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
+    if (blocker || ((PFN_vkCreateEvent)real("vkCreateEvent"))(device, &event_info, NULL, &blocker) != VK_SUCCESS)
+        abort();
+    ((PFN_vkCmdWaitEvents)real("vkCmdWaitEvents"))(cmd, 1, &blocker, VK_PIPELINE_STAGE_HOST_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, NULL, 0, NULL, 0, NULL);
+    return r;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSets(VkDevice d, uint32_t writes,
+    const VkWriteDescriptorSet *write, uint32_t copies, const VkCopyDescriptorSet *copy)
+{
+    fprintf(stderr, "wait inject: descriptor sets updated\n");
+    ((PFN_vkUpdateDescriptorSets)real("vkUpdateDescriptorSets"))(d, writes, write, copies, copy);
 }
 
 VKAPI_ATTR void VKAPI_CALL vkCmdDraw(VkCommandBuffer cmd, uint32_t vertices,
@@ -79,11 +119,11 @@ static int inject(VkResult *out)
         *out = VK_ERROR_DEVICE_LOST;
     } else if (waits == 1) {
         *out = VK_ERROR_OUT_OF_HOST_MEMORY;
-    } else if (!strcmp(mode, "unknown")) {
+    } else if (!strcmp(mode, "unknown") || !strcmp(mode, "pending")) {
         *out = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     } else if (!strcmp(mode, "timeout")) {
         *out = VK_TIMEOUT;
-    } else if (!strcmp(mode, "recover")) {
+    } else if (!strcmp(mode, "recover") || !strcmp(mode, "pending-timeout")) {
         return 0;
     } else {
         abort();
@@ -103,7 +143,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice d, uint32_t n, const VkF
         if (!mode) abort();
         if (waits != 0) {
             fprintf(stderr, "wait inject: recovery fence timeout %llu ns\n", (unsigned long long)timeout);
-        } else if (!strcmp(mode, "recover")) {
+        }
+        if (blocks_submission(mode)) {
+            if (!blocker || ((PFN_vkGetFenceStatus)real("vkGetFenceStatus"))(d, f[0]) != VK_NOT_READY) abort();
+            fprintf(stderr, "wait inject: real fence not ready before wait %u\n", waits + 1);
+        } else if (waits == 0 && !strcmp(mode, "recover")) {
             /* Complete the real draw before hiding the first wait's result.
              * Keep pending until the caller observes the same-fence retry.
              * Cold shader compilation must not race its 100 ms deadline. */
@@ -161,6 +205,7 @@ WATCH_DESTROY(vkFreeMemory, VkDeviceMemory)
 VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice d, const VkAllocationCallbacks *a)
 {
     check_teardown("vkDestroyDevice");
+    if (blocker) ((PFN_vkDestroyEvent)real("vkDestroyEvent"))(d, blocker, NULL);
     fprintf(stderr, "wait inject: destroy device after %u wait attempts\n", waits);
     ((PFN_vkDestroyDevice)real("vkDestroyDevice"))(d, a);
 }
