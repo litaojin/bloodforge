@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -15,6 +16,15 @@ typedef struct {
     BfVulkanSessionDraw draw;
     BfVulkanSessionClose close;
 } LoadedClaySession;
+
+/* The CLI runs one serial Vulkan render, without fallback. */
+static int quarantined;
+
+static void release_module(void *module, uint32_t status)
+{
+    if (status == BF_VK_QUARANTINED) quarantined = 1;
+    if (!quarantined) dlclose(module);
+}
 
 static uint32_t open_module(void **out)
 {
@@ -50,10 +60,56 @@ uint32_t bf_vulkan_clay(uint32_t backend, uint32_t width, uint32_t height,
     BfVulkanDraw draw = (BfVulkanDraw)dlsym(module, BF_VULKAN_RENDER);
     status = draw ? draw(backend, width, height, vertices, count, rgb, rgb_size,
                          (char *)info) : BF_VK_MODULE_BAD_ABI;
-    dlclose(module);
+    release_module(module, status);
     return status;
 #else
     (void)backend; (void)width; (void)height; (void)vertices; (void)count;
+    (void)rgb; (void)rgb_size; (void)info; (void)info_size;
+    return BF_VK_MODULE_MISSING;
+#endif
+}
+
+uint32_t bf_vulkan_color(uint32_t backend, uint32_t width, uint32_t height, uint64_t scene,
+    const float *vertices, uint64_t count, uint8_t *rgb, uint64_t rgb_size,
+    uint8_t *info, uint64_t info_size)
+{
+#ifdef __linux__
+    if (info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
+    if ((count && !vertices) || count > BF_VULKAN_COLOR_MAX_FLOATS || count % (3 * BF_VULKAN_COLOR_STRIDE)) {
+        snprintf((char *)info, BF_VULKAN_INFO, "invalid Color vertex layout");
+        return BF_VK_FAILED;
+    }
+    BfVulkanColorImage images[BF_PREVIEW_TEXTURE_LIMIT] = {0};
+    uint32_t image_count = 0;
+    for (uint64_t i = 7; i < count; i += BF_VULKAN_COLOR_STRIDE) {
+        const float value = vertices[i];
+        if (value == 0) continue;
+        if (!(value >= 1 && value <= BF_PREVIEW_TEXTURE_LIMIT) || value != (uint32_t)value) {
+            snprintf((char *)info, BF_VULKAN_INFO, "invalid Color image ID");
+            return BF_VK_FAILED;
+        }
+        const uint32_t index = (uint32_t)value;
+        BfVulkanColorImage *image = &images[index-1];
+        if (image->rgb) continue;
+        int w, h;
+        if (!bf_preview_image_view(scene, index, &image->rgb, &w, &h)) {
+            snprintf((char *)info, BF_VULKAN_INFO, "missing decoded Color texture");
+            return BF_VK_FAILED;
+        }
+        image->w = (uint32_t)w;
+        image->h = (uint32_t)h;
+        if (image_count < index) image_count = index;
+    }
+    void *module = NULL;
+    uint32_t status = open_module(&module);
+    if (status != BF_VK_OK) return status;
+    BfVulkanColor draw = (BfVulkanColor)dlsym(module, BF_VULKAN_COLOR);
+    status = draw ? draw(backend, width, height, vertices, count, images, image_count,
+                         rgb, rgb_size, (char *)info) : BF_VK_MODULE_NO_COLOR;
+    release_module(module, status);
+    return status;
+#else
+    (void)backend; (void)width; (void)height; (void)scene; (void)vertices; (void)count;
     (void)rgb; (void)rgb_size; (void)info; (void)info_size;
     return BF_VK_MODULE_MISSING;
 #endif
@@ -103,7 +159,9 @@ uint32_t bf_vulkan_frame(uint64_t handle, const float *vertices, uint64_t count,
 #ifdef __linux__
     LoadedClaySession *loaded = (LoadedClaySession *)(uintptr_t)handle;
     if (!loaded || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
-    return loaded->draw(loaded->session, vertices, count, rgb, rgb_size, (char *)info);
+    uint32_t status = loaded->draw(loaded->session, vertices, count, rgb, rgb_size, (char *)info);
+    if (status == BF_VK_QUARANTINED) quarantined = 1;
+    return status;
 #else
     (void)handle; (void)vertices; (void)count; (void)rgb; (void)rgb_size;
     (void)info; (void)info_size;
@@ -117,9 +175,19 @@ void bf_vulkan_close(uint64_t handle)
     LoadedClaySession *loaded = (LoadedClaySession *)(uintptr_t)handle;
     if (!loaded) return;
     loaded->close(loaded->session);
-    dlclose(loaded->module);
+    if (!quarantined) dlclose(loaded->module);
     free(loaded);
 #else
     (void)handle;
+#endif
+}
+
+/* Called at the CLI boundary, after diagnostics, encoder abort, and file
+ * cleanup. Process-exit destructors can otherwise tear down driver globals
+ * while an unconfirmed submission is executing (e.g. llvmpipe's LLVM JIT). */
+void bf_vulkan_exit_if_quarantined(void)
+{
+#ifdef __linux__
+    if (quarantined) _Exit(1);
 #endif
 }

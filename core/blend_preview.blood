@@ -342,7 +342,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let raster = if trace { preview_raster(0, 0) }
         else if options.vulkan_backend != 0 {
             PreviewRaster {
-                frame: PreviewFrame { width, height, rgb: [] }, depth: [], vulkan: true,
+                frame: PreviewFrame { width, height, rgb: [] }, depth: [], vulkan: true, vulkan_color: options.color,
                 vulkan_scale_depth: camera.near / camera.far < std.f32.MIN_POSITIVE.to_f64(),
             }
         } else { preview_raster(width, height) }
@@ -512,7 +512,12 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         return
     }
     if color_scene is .Some(saved) {
-        publish_bytes(output, preview_png(raster.frame))?
+        if options.vulkan_backend != 0 {
+            let (frame, device) = vulkan_color_frame(move raster, options.vulkan_backend, handle)?
+            publish_bytes(output, preview_png(frame))?
+            let kind = if options.vulkan_backend == 2 { "software" } else { "hardware" }
+            std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
+        } else { publish_bytes(output, preview_png(raster.frame))? }
         std.sys.Stdio.eprintln("bloodforge stage: Blender scene ${saved.name}, view layer ${saved.layer}, saved frame ${saved.frame}, subframe ${saved.subframe} (authored state only)")
         std.sys.Stdio.eprintln("bloodforge stage: Blender native color (${saved.camera_name}; saved frame ${saved.frame}; ${saved.width} x ${saved.height}): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${stats.omitted_faces} volume/glass/disconnected surface faces omitted, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
         std.sys.Stdio.eprintln("bloodforge stage: ${beauty.principled} direct Principled materials; ${beauty.fallback_shaders} surface graph/linked material fallbacks to saved diffuse or neutral gray, ${beauty.fallback_colors} base-color graph fallbacks to socket defaults, ${beauty.partial_shaders} Principled materials with unsupported inputs; ${color_draw.bound_images.len()} distinct packed textures bound to submitted triangles, ${beauty.failed_textures} failed/unsupported image bindings, ${color_draw.missing_uv_faces} textured faces without UVs, ${color_draw.invalid_uv_triangles} triangles with invalid UVs (unusable textures use the base-color default)")

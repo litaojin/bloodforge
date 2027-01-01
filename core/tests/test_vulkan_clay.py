@@ -146,10 +146,10 @@ class VulkanClayTests(unittest.TestCase):
     def test_vulkan_options_refuse_other_modes_before_output(self):
         with tempfile.TemporaryDirectory() as directory:
             for command, source, mode, error in (
-                ('snapshot', SAVED, '--color', 'Vulkan requires an explicit .blend --clay snapshot'),
                 ('snapshot', FIXTURES / 'nested.bfs.json', '--color', 'unsupported native preview option'),
                 ('video', FIXTURES / 'nested.bfs.json', '--layout', 'Vulkan requires an explicit project --clay video mode'),
                 ('video', SAVED, '--lit-color', 'Vulkan requires an explicit .blend --clay video mode'),
+                ('video', SAVED, '--color', 'Vulkan requires an explicit .blend --clay video mode'),
             ):
                 with self.subTest(command=command, source=source, mode=mode):
                     result = subprocess.run([BIN, 'stage', command, source, mode, '--backend', 'vulkan',

@@ -2,9 +2,11 @@ namespace bloodforge
 
 extern service BeautyCpu {
     fn vulkan_clay(backend: u32, w: u32, h: u32, vertices: [f32], mut rgb: [u8], mut info: [u8]) -> u32 = "bf_vulkan_clay";
+    fn vulkan_color(backend: u32, w: u32, h: u32, handle: u64, vertices: [f32], mut rgb: [u8], mut info: [u8]) -> u32 = "bf_vulkan_color";
     fn vulkan_open(backend: u32, w: u32, h: u32, mut handle: [u64], mut info: [u8]) -> u32 = "bf_vulkan_open";
     fn vulkan_frame(handle: u64, vertices: [f32], mut rgb: [u8], mut info: [u8]) -> u32 = "bf_vulkan_frame";
     fn vulkan_close(handle: u64) = "bf_vulkan_close";
+    fn vulkan_exit_if_quarantined() = "bf_vulkan_exit_if_quarantined";
     fn cuda_open(uuid: [u8], mut revision: [u8], lamps: u32) -> u32 = "bf_cuda_open";
     fn cuda_close() = "bf_cuda_close";
     fn cuda_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rows: [u8]) -> u32 = "bf_cuda_render";

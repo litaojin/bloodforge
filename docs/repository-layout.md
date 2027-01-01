@@ -132,6 +132,8 @@ Supported scene and rendering workflows do not require `bpy`.
 |---|---|
 | [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | Vulkan Clay fragment shader for flat grayscale output. |
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | Vulkan Clay vertex shader for host-projected positions and reverse depth. |
+| [`core/native/shaders/color.frag`](../core/native/shaders/color.frag) | Vulkan unlit Color fragment shader for wrapped, linear-light packed texture filtering and RGB output. |
+| [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan unlit Color vertex shader carrying reverse depth and perspective UV terms. |
 | [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan compute shader for camera rays, BVH traversal, and two-bounce transport. |
 
 ## `core/native/vendor`
@@ -399,6 +401,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay MP4 motion, trim, timestamps, admission and cleanup. |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
+| [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | Checks saved Vulkan Color PNG materials, packed UVs, occlusion, wait failures, no-clobber and CPU parity. |
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | Checks software Vulkan finals admission, EXR readback, resume, and failure handling. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
@@ -419,7 +422,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | CLI regression checks: verify candidate shot. |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | Check an unpacked Linux candidate in a minimal userland. |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | Exercise the candidate on a complete shot. |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay stills and MP4; explains numeric and render-mode limits. |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay stills and MP4 and unlit Color PNG; explains numeric and mode limits. |
 | [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | Build and test experimental Vulkan project finals; documents the single-frame limits and software-only verification. |
 
 ## `examples/autumn`

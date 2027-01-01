@@ -132,6 +132,8 @@ tools/            可选 Blender 交接工具及其测试
 |---|---|
 | [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | 输出平面灰度着色的 Vulkan 白模片元着色器。 |
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | 接收主机投影坐标及反向深度的 Vulkan 白模顶点着色器。 |
+| [`core/native/shaders/color.frag`](../core/native/shaders/color.frag) | Vulkan 无光照彩色片元着色器，在线性光空间重复采样打包纹理并输出 RGB。 |
+| [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan 无光照彩色顶点着色器，传递反向深度及透视校正所需的 UV 数据。 |
 | [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan 计算着色器：生成摄影机射线、遍历 BVH 并计算两次反弹的光传输。 |
 
 ## `core/native/vendor`
@@ -399,6 +401,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模 MP4 的动画、截取、时间戳、准入及失败清理。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
+| [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | 检查 Vulkan 彩色静帧的材质、打包纹理 UV、遮挡、等待故障、禁止覆盖及 CPU 字节一致性。 |
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | 检查软件 Vulkan 终稿的准入、EXR 读回、续跑和错误处理。 |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
@@ -419,7 +422,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | 命令行回归测试：verify candidate shot。 |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | 在精简环境验证解包后的 Linux 候选程序。 |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | 验证候选程序的完整镜头输出。 |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧及 MP4 的构建、运行、数值范围和模式限制。 |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧、MP4 和无光照彩色 PNG 的构建、运行及限制。 |
 | [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | 实验性 Vulkan 工程终稿的构建和测试说明，注明单帧限制及仅验证软件设备。 |
 
 ## `examples/autumn`

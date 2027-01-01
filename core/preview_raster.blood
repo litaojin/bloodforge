@@ -26,12 +26,14 @@ priv struct PreviewFrame {
 priv const PREVIEW_CANDIDATE_PIXELS: u64 = 150000000
 // Keep in sync with BF_VULKAN_MAX_FLOATS in native/preview_vulkan.h.
 priv const PREVIEW_VULKAN_MAX_FLOATS: u64 = 1000000 * 3 * 4
+priv const PREVIEW_VULKAN_COLOR_STRIDE: u64 = 8
 
 priv struct PreviewRaster {
     frame: PreviewFrame
     depth: Vec<f64>
     vulkan: bool = false
     vulkan_video: bool = false
+    vulkan_color: bool = false
     vulkan_vertices: Vec<f32> = []
     vulkan_scale_depth: bool = false
     vulkan_precise_depths: Vec<f64> = []
@@ -124,7 +126,7 @@ priv struct PreviewPolygon {
 priv struct PreviewPaint {
     rgb: u32
     handle: u64 = 0
-    textured: u32 = 0
+    textured: u32 = 0 // CPU material binding, or decoded image ID for Vulkan Color.
     normal: [f32; 3] = [0.0; 3]
 }
 
@@ -276,7 +278,30 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
             }
         }
     }
-    if vulkan {
+    if raster.vulkan_color {
+        if raster.vulkan_vertices.len() >= 1000000 * 3 * PREVIEW_VULKAN_COLOR_STRIDE {
+            fail StageError { reason: "Vulkan Color snapshot vertex storage limit exceeded; use CPU Color" }
+        }
+        // Preserve UV/depth interpolation through clipping. This weight is
+        // independent of the common D32 scaling used for depth visibility.
+        let max_depth = std.num.max(a[2], std.num.max(b[2], c[2]))
+        let origin_u = std.f64.floor(uv[0][0])
+        let origin_v = std.f64.floor(uv[0][1])
+        let points = [a, b, c]
+        for i in 0..3 {
+            let p = points[i]
+            let weight = p[2] / max_depth
+            raster.vulkan_vertices.push((2.0*p[0]/width.to_f64() - 1.0).to_f32())
+            raster.vulkan_vertices.push((2.0*p[1]/height.to_f64() - 1.0).to_f32())
+            if raster.vulkan_scale_depth { raster.vulkan_precise_depths.push(p[2]) }
+            raster.vulkan_vertices.push(if raster.vulkan_scale_depth { 0.0 } else { p[2].to_f32() })
+            raster.vulkan_vertices.push(paint.rgb.to_f32())
+            raster.vulkan_vertices.push(((uv[i][0] - origin_u) * weight).to_f32())
+            raster.vulkan_vertices.push(((uv[i][1] - origin_v) * weight).to_f32())
+            raster.vulkan_vertices.push(weight.to_f32())
+            raster.vulkan_vertices.push(paint.textured.to_f32())
+        }
+    } else if vulkan {
         // The ABI stages all vertices in one contiguous Vulkan buffer. This
         // allocation cap is independent of the shared raster work budget.
         if raster.vulkan_vertices.len() >= PREVIEW_VULKAN_MAX_FLOATS {

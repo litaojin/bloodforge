@@ -400,14 +400,17 @@ uint32_t bf_preview_base_rgb(uint64_t id,uint32_t material,double u,double y) {
     V base=m->tex?sample_uv(s,&s->tex[m->tex-1],(float)(u-floor(u)),(float)(y-floor(y))):m->base;
     return preview_pack_rgb(base);
 }
-uint32_t bf_preview_texture_view(uint64_t id, uint32_t material, const uint8_t **rgb, int *w, int *h) {
+uint32_t bf_preview_image_view(uint64_t id, uint32_t index, const uint8_t **rgb, int *w, int *h) {
     const Scene *s = (const Scene *)(uintptr_t)id;
-    if (!s || !material || material > s->nm) return 0;
-    uint32_t index = s->mat[material-1].tex;
-    if (!index) return 0;
+    if (!s || !index || index > s->nx) return 0;
     const Tex *tex = &s->tex[index-1];
     *rgb = tex->rgb; *w = tex->w; *h = tex->h;
     return index;
+}
+uint32_t bf_preview_texture_view(uint64_t id, uint32_t material, const uint8_t **rgb, int *w, int *h) {
+    const Scene *s = (const Scene *)(uintptr_t)id;
+    if (!s || !material || material > s->nm) return 0;
+    return bf_preview_image_view(id, s->mat[material-1].tex, rgb, w, h);
 }
 typedef struct {
     const Scene *scene;

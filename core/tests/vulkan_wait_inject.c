@@ -1,5 +1,6 @@
-/* Linux LD_PRELOAD test: forward real Clay draws to the chosen Vulkan ICD.
- * Only completion observations for the second successful submission are faulted. */
+/* Linux LD_PRELOAD test: forward real draws to the chosen Vulkan ICD.
+ * Fault completion observations for the second submission, or the first
+ * for the one-shot Color path. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <link.h>
@@ -42,6 +43,14 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDraw(VkCommandBuffer cmd, uint32_t vertices,
     ((PFN_vkCmdDraw)real("vkCmdDraw"))(cmd, vertices, instances, first, instance);
 }
 
+VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(VkCommandBuffer cmd, VkPipelineBindPoint point,
+    VkPipelineLayout layout, uint32_t first, uint32_t n, const VkDescriptorSet *sets,
+    uint32_t offsets, const uint32_t *values)
+{
+    fprintf(stderr, "wait inject: descriptor sets bound\n");
+    ((PFN_vkCmdBindDescriptorSets)real("vkCmdBindDescriptorSets"))(cmd, point, layout, first, n, sets, offsets, values);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *info, VkFence f)
 {
     VkResult r = ((PFN_vkQueueSubmit)real("vkQueueSubmit"))(q, n, info, f);
@@ -54,9 +63,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubm
     return r;
 }
 
+static int faulting_submission(void)
+{
+    return pending && submits == (getenv("BF_TEST_VULKAN_WAIT_FIRST") ? 1u : 2u);
+}
+
 static int inject(VkResult *out)
 {
-    if (submits != 2 || !pending) return 0;
+    if (!faulting_submission()) return 0;
     const char *mode = getenv("BF_TEST_VULKAN_WAIT_MODE");
     if (!mode) abort();
     ++waits;
@@ -67,6 +81,8 @@ static int inject(VkResult *out)
         *out = VK_ERROR_OUT_OF_HOST_MEMORY;
     } else if (!strcmp(mode, "unknown")) {
         *out = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    } else if (!strcmp(mode, "timeout")) {
+        *out = VK_TIMEOUT;
     } else if (!strcmp(mode, "recover")) {
         return 0;
     } else {
@@ -79,12 +95,26 @@ static int inject(VkResult *out)
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice d, uint32_t n, const VkFence *f,
     VkBool32 all, uint64_t timeout)
 {
-    if (n != 1 || f[0] != submission_fence || !pending) abort();
-    if (submits == 2 && pending && waits != 0)
-        fprintf(stderr, "wait inject: recovery fence timeout %llu ns\n", (unsigned long long)timeout);
+    if (n != 1 || !f || f[0] != submission_fence || all != VK_TRUE || !pending) abort();
+    PFN_vkWaitForFences wait = (PFN_vkWaitForFences)real("vkWaitForFences");
+    int fault = faulting_submission();
+    if (fault) {
+        const char *mode = getenv("BF_TEST_VULKAN_WAIT_MODE");
+        if (!mode) abort();
+        if (waits != 0) {
+            fprintf(stderr, "wait inject: recovery fence timeout %llu ns\n", (unsigned long long)timeout);
+        } else if (!strcmp(mode, "recover")) {
+            /* Complete the real draw before hiding the first wait's result.
+             * Keep pending until the caller observes the same-fence retry.
+             * Cold shader compilation must not race its 100 ms deadline. */
+            if (timeout != UINT64_MAX || wait(d, n, f, all, timeout) != VK_SUCCESS) abort();
+        }
+    }
     VkResult r;
     if (inject(&r)) return r;
-    return complete(((PFN_vkWaitForFences)real("vkWaitForFences"))(d, n, f, all, timeout));
+    r = wait(d, n, f, all, timeout);
+    if (fault) fprintf(stderr, "wait inject: real recovery wait %u => %d\n", waits, (int)r);
+    return complete(r);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue q)
@@ -120,6 +150,8 @@ WATCH_DESTROY(vkDestroyBuffer, VkBuffer)
 WATCH_DESTROY(vkDestroyFence, VkFence)
 WATCH_DESTROY(vkDestroyPipeline, VkPipeline)
 WATCH_DESTROY(vkDestroyPipelineLayout, VkPipelineLayout)
+WATCH_DESTROY(vkDestroyDescriptorPool, VkDescriptorPool)
+WATCH_DESTROY(vkDestroyDescriptorSetLayout, VkDescriptorSetLayout)
 WATCH_DESTROY(vkDestroyFramebuffer, VkFramebuffer)
 WATCH_DESTROY(vkDestroyRenderPass, VkRenderPass)
 WATCH_DESTROY(vkDestroyImageView, VkImageView)
@@ -141,11 +173,26 @@ static int find_module(struct dl_phdr_info *info, size_t size, void *found)
     return 1;
 }
 
-__attribute__((destructor)) static void at_exit(void)
+static void report_pending(void)
 {
     if (!pending) return;
     int resident = 0;
     dl_iterate_phdr(find_module, &resident);
     fprintf(stderr, "wait inject: pending at process exit, module resident=%d\n", resident);
+}
+
+void _Exit(int status)
+{
+    report_pending();
+    fprintf(stderr, "wait inject: immediate exit status=%d\n", status);
+    void (*exit_real)(int) = dlsym(RTLD_NEXT, "_Exit");
+    if (exit_real) exit_real(status);
+    abort();
+}
+
+__attribute__((destructor)) static void at_exit(void)
+{
+    // An older module/CLI might exit normally despite pending commands.
+    report_pending();
     drain();
 }

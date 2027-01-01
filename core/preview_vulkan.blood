@@ -24,10 +24,12 @@ priv fn vulkan_normalize_depth(mut raster: PreviewRaster) fails { StageError } {
         scale *= 2.0
     }
     if low * scale < std.f32.MIN_POSITIVE.to_f64() {
-        fail StageError { reason: "Vulkan Clay depth range cannot be represented with normal D32 depths; use CPU Clay" }
+        let mode = if raster.vulkan_color { "Color" } else { "Clay" }
+        fail StageError { reason: "Vulkan $mode depth range cannot be represented with normal D32 depths; use CPU $mode" }
     }
+    let stride = if raster.vulkan_color { PREVIEW_VULKAN_COLOR_STRIDE } else { 4 }
     for i in 0..raster.vulkan_precise_depths.len() {
-        raster.vulkan_vertices[4*i+2] = (raster.vulkan_precise_depths[i] * scale).to_f32()
+        raster.vulkan_vertices[stride*i+2] = (raster.vulkan_precise_depths[i] * scale).to_f32()
     }
     raster.vulkan_precise_depths = []
 }
@@ -46,7 +48,21 @@ priv fn vulkan_clay_frame(move raster: PreviewRaster, backend: u32) -> (PreviewF
     (PreviewFrame { width, height, rgb: move rgb }, move detail)
 }
 
-priv fn vulkan_result(status: u32, backend: u32, info: [u8]) -> str fails { StageError } {
+priv fn vulkan_color_frame(move raster: PreviewRaster, backend: u32, handle: u64) -> (PreviewFrame, str)
+    needs { BeautyCpu } fails { StageError } {
+    vulkan_normalize_depth(mut raster)?
+    let width = raster.frame.width
+    let height = raster.frame.height
+    let size = width*height*3
+    let rgb = Vec.filled<u8>(size, 0)
+    let info = Vec.filled<u8>(320, 0)
+    let status = BeautyCpu.vulkan_color(backend, width.to_u32(), height.to_u32(), handle, raster.vulkan_vertices.view_of(),
+                                       mut rgb.items.slice_mut(0, size), mut info.items.slice_mut(0, 320))
+    let detail = vulkan_result(status, backend, info.view_of(), "Color")?
+    (PreviewFrame { width, height, rgb: move rgb }, move detail)
+}
+
+priv fn vulkan_result(status: u32, backend: u32, info: [u8], mode: str = "Clay") -> str fails { StageError } {
     let end: u64 = 0
     while end < info.len() && info[end] != 0 { end += 1 }
     let detail = std.text.from_utf8_lossy(info[0..end])
@@ -66,7 +82,8 @@ priv fn vulkan_result(status: u32, backend: u32, info: [u8]) -> str fails { Stag
     if status == 6 {
         fail StageError { reason: "optional Vulkan module lacks the Clay video session ABI; rebuild it with make vulkan" }
     }
-    if status != 0 { fail StageError { reason: "Vulkan Clay render failed: $detail (no fallback)" } }
+    if status == 7 { fail StageError { reason: "optional Vulkan module lacks the Color snapshot ABI (bf_vulkan_color_v1); rebuild it with make vulkan" } }
+    if status != 0 { fail StageError { reason: "Vulkan $mode render failed: $detail (no fallback)" } }
     move detail
 }
 
