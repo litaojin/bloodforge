@@ -24,7 +24,7 @@ priv fn vulkan_normalize_depth(mut raster: PreviewRaster) fails { StageError } {
         scale *= 2.0
     }
     if low * scale < std.f32.MIN_POSITIVE.to_f64() {
-        let mode = if raster.vulkan_data_pass != .Off { vulkan_project_data_mode(raster.vulkan_data_pass) }
+        let mode = if raster.vulkan_data_pass != .Off { vulkan_data_mode(raster.vulkan_data_pass) }
                    else if raster.vulkan_color { "Color" } else { "Clay" }
         fail StageError { reason: "Vulkan $mode depth range cannot be represented with normal D32 depths; use CPU $mode" }
     }

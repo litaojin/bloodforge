@@ -927,7 +927,8 @@ priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i
 priv fn blend_video_raster(camera: PreviewCamera, view: StageMatrix, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
     -> PreviewRaster needs { PreviewTextureRead, std.sys.Stdio } fails { StageError } {
     let raster = if state.vulkan != 0 {
-        vulkan_video_raster(options, camera, state.candidates_left)
+        if options.data_pass != .Off { vulkan_data_raster(options, camera, state.candidates_left) }
+        else { vulkan_video_raster(options, camera, state.candidates_left) }
     } else { video_raster_buffers(options, state.candidates_left) }
     blend_video_draw_frame(i, camera, view, options.color, mut state, mut raster) catch {
         err => {

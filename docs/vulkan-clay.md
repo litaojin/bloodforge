@@ -82,7 +82,7 @@ bin/bloodforge stage video PROJECT.bfs.json --shots --linear-depth \
 
 This route uses the [project data admission, clock, and v1 file format](../stage/README.md#project-numeric-passes-source-build). It never invokes FFmpeg. A single session retains the strict device selection for the clip. The host samples transforms, clips triangles against the camera frustum and charges the existing aggregate candidate limit, without computing pixel coverage or winners. Vulkan tests reversed reciprocal depth with strict D32 `GREATER` (first equal device depth wins), and the fragment shader reconstructs positive camera-axis metres into `R32_SFLOAT`. Readback is synchronized and packed as bottom-first binary32 PFM. The background bit pattern is zero. Handled failures discard staging, including after completed frames.
 
-This experimental path additionally bounds the clipped triangle stream to one million triangles per frame, and requires the submitted axial distances and the scaled reciprocal span to fit normal binary32. Use the unchanged CPU default for inputs outside this range or when CPU edge/near-tie behavior is required. Raster coverage can differ at subpixel edges. `.blend` numeric passes, `auto`, numeric preflight, and resume are not enabled. For local development this uses the existing optional raster module; the generated shader is embedded in that module, never opened as a standalone shader file at runtime. Single-executable integration is separate.
+This experimental path additionally bounds the clipped triangle stream to one million triangles per frame, and requires the submitted axial distances and the scaled reciprocal span to fit normal binary32. Use the unchanged CPU default for inputs outside this range or when CPU edge/near-tie behavior is required. Raster coverage can differ at subpixel edges. `auto`, numeric preflight, and resume are not enabled. For local development this uses the existing optional raster module; the generated shader is embedded in that module, never opened as a standalone shader file at runtime. Single-executable integration is separate.
 
 After `make vulkan`, run the independent moving/cut depth oracle and failure checks with:
 
@@ -93,6 +93,21 @@ python3 -m unittest discover -s core/tests -p test_vulkan_project_depth.py -v
 ```
 
 Set `VULKAN_CPPFLAGS` if the wait-failure test needs non-system headers. Set `BLOODFORGE_TEST_DEPTH_BASELINE` to a frozen pre-change executable to include the byte-for-byte CPU control.
+
+## Native Blender linear depth
+
+```sh
+bin/bloodforge stage video core/tests/fixtures/camera-cuts-three-shot.blend \
+  --linear-depth --backend vulkan-software --time .5 --end 2.25 -o clip.bdepth
+```
+
+Omit `--backend` for CPU, or use `--backend vulkan` for an eligible hardware device. This uses the same experimental Linux module and depth pipeline as project linear depth (`D32_SFLOAT` and `R32_SFLOAT` attachments), with no fallback and no FFmpeg. It uses the [saved Blender data clock, geometry and material profile](../stage/README.md#aligned-linear-depth-source-build), not the wider preview profile: 4.5 supports the bounded location and render-visibility subset, and 5.2 supports the bounded location subset. Eligible static Glass faces are skipped before submission. The host clips in Blender units and charges the original CPU work limits, but performs no pixel visibility. The shader writes camera-axis metres using the saved unit scale; the same v1 manifest and bottom-first little-endian PFM layout keep background bits zero. No normals or IDs are enabled for Vulkan `.blend` input. Failed frames, writes or closes do not publish partial data or replace an existing file.
+
+In addition to the unchanged Blender budgets, Vulkan admits at most 1,000,000 clipped triangles per frame (48 MB per vertex copy plus at most 24 MB of temporary binary64 depths). Submitted vertex distances in metres must be in `[2^-126, (2-2^-23) × 2^127]`. For closest/farthest submitted distances `z_min`/`z_max`, the frame uses the largest power of two `N ≤ z_min`; it refuses if `N/z_max < 2^-126`. This keeps the scaled reciprocal depths normal in D32. A nonfinite readback also fails rather than publishing. Use the CPU default if you need its numeric range, edge behavior or very close depth winners. Verified locally on Mesa llvmpipe, not a physical GPU.
+
+**Blender Vulkan 线性深度**：`vulkan` 只选择合适的实体 GPU，`vulkan-software` 只选择软件设备，省略 `--backend` 则沿用 CPU；不自动回退。沿用已有深度管线与 Blender 数据通道的机位、时间线、基础网格、运动与材质规则，不引入更宽的预览几何。符合条件的直连静态 Glass 面在提交前跳过。CPU 保留投影、裁剪和工作量计数，不判定像素可见性；着色器按场景单位换算为米，输出原有 `.bdepth` v1（小端单通道 PFM、从底行开始、全零背景）。不调用 FFmpeg；失败不发布部分文件、不覆盖已有文件。裁剪后每帧最多一百万三角形；顶点轴向距离必须在正的正规 binary32 范围内，缩放后的最小反向设备深度不得低于 `2^-126`，非有限读回值会导致失败。Blender 法线和物体 ID 仍仅支持 CPU。本地仅验证 Mesa llvmpipe，未验证实体显卡。
+
+Run `test_vulkan_blend_depth.py` with the same test environment as the project depth suite above. Set `BLENDER45_LTS` and `BLENDER52_LTS` to the pinned 4.5.18 and 5.2.6 executables for the additional raw/Zstandard movement and admission checks; Blender is only used to author and reopen test inputs.
 
 ## Native project object IDs
 
@@ -152,7 +167,7 @@ The dispatch starts in [`core/main.blood`](../core/main.blood), with preview opt
 | Project Clay MP4 | `draw_project` in [`preview_raster.blood`](../core/preview_raster.blood) evaluates the scene for the selected camera and time. [`preview_video.blood`](../core/preview_video.blood) streams CPU or explicit Vulkan frames through the same FFmpeg pipeline. |
 | `.blend` and project Layout MP4 | CPU only. Project unlit Color is not added. |
 | `.blend` and project Lit Color MP4 | [`preview_egl.blood`](../core/preview_egl.blood) and [`project_preview_egl.blood`](../core/project_preview_egl.blood) submit to [`native/preview_egl.c`](../core/native/preview_egl.c), which owns OpenGL geometry, material/texture, lighting/shadow passes and readback. `egl` and `egl-software` remain unchanged; no Vulkan equivalent yet. |
-| `.blend` and project shot-list depth/normals/IDs | CPU numeric rasterization is the default. All three project shot-list passes can use the explicit Vulkan raster/readback adapter in [`project_data_vulkan.blood`](../core/project_data_vulkan.blood), with the same publisher and frame manifests. `.blend` numeric passes remain CPU-only. |
+| `.blend` and project shot-list depth/normals/IDs | CPU numeric rasterization is the default. Blender linear depth and all three project shot-list passes can use the explicit Vulkan raster/readback adapter in [`project_data_vulkan.blood`](../core/project_data_vulkan.blood), with the same publisher and frame manifests. Blender normals and IDs remain CPU-only. |
 | `.blend` Beauty PNG and `.blend`/project Finals EXR | [`blend_beauty.blood`](../core/blend_beauty.blood), [`blend_finals.blood`](../core/blend_finals.blood), and [`project_finals.blood`](../core/project_finals.blood) own scene/camera preparation, resume and publication. [`native/beauty.c`](../core/native/beauty.c) owns CPU tracing. Project shot-list Finals can opt into [CUDA](../core/native/finals.cu) or the separate [experimental Vulkan finals module](vulkan-finals.md), verified only on llvmpipe. The Clay raster module does not implement a path tracer. |
 
 `.blend` video preflight in [`blend_video_preflight.blood`](../core/blend_video_preflight.blood) is admission only: it does not open a graphics device or render. Inspection and frozen GLB export likewise do not render.
