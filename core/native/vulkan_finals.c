@@ -12,6 +12,7 @@
 #include "finals_directional_texture_comp.h"
 #include "finals_mixed_comp.h"
 #include "finals_mixed_texture_comp.h"
+#include "finals_disk_comp.h"
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error Vulkan finals v1 requires little endian
@@ -38,7 +39,7 @@ typedef struct {
     VkPipeline pipeline;
     Buffer buffers[4];
     size_t texture_bytes;
-    enum Lighting { POINT_OR_UNLIT, DIRECTIONAL, MIXED } lighting;
+    enum Lighting { POINT_OR_UNLIT, DIRECTIONAL, MIXED, DISK } lighting;
 } Context;
 
 static int checked(VkResult r,const char *call) {
@@ -115,7 +116,10 @@ static int pipeline(Context *c) {
     VkShaderModuleCreateInfo sm={.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize=c->texture_bytes?sizeof(bf_finals_texture_comp):sizeof(bf_finals_comp),
         .pCode=c->texture_bytes?bf_finals_texture_comp:bf_finals_comp};
-    if (c->lighting==MIXED) {
+    if (c->lighting==DISK) {
+        sm.codeSize=sizeof(bf_finals_disk_comp);
+        sm.pCode=bf_finals_disk_comp;
+    } else if (c->lighting==MIXED) {
         sm.codeSize=c->texture_bytes?sizeof(bf_finals_mixed_texture_comp):sizeof(bf_finals_mixed_comp);
         sm.pCode=c->texture_bytes?bf_finals_mixed_texture_comp:bf_finals_mixed_comp;
     } else if (c->lighting==DIRECTIONAL) {
@@ -158,6 +162,7 @@ static void to_hex(char out[33],const uint8_t uuid[16]) {
 }
 
 static size_t light_bytes(enum Lighting lighting) {
+    if (lighting==DISK) return sizeof(VkfDisk);
     if (lighting==MIXED) return sizeof(VkfMixed);
     return lighting==DIRECTIONAL?sizeof(VkfDirectional):sizeof(VkfPoint);
 }
@@ -260,6 +265,10 @@ EXPORT void *bf_vk_finals_open_directional_v1(uint32_t software,uint8_t revision
 
 EXPORT void *bf_vk_finals_open_mixed_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION]) {
     return open_context(software,revision,0,MIXED);
+}
+
+EXPORT void *bf_vk_finals_open_disk_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION]) {
+    return open_context(software,revision,0,DISK);
 }
 
 static void *open_textured(uint32_t software,uint8_t revision[BF_VKF_REVISION],
@@ -462,4 +471,14 @@ EXPORT int bf_vk_finals_render_mixed_texture_v1(void *context,const VkfTexTri *t
                                                const VkfNode *nodes,uint32_t nn,const VkfMat *mats,uint32_t nm,
                                                const VkfFrame *input,const VkfMixed *light,VkfPixel *out) {
     return valid_mixed(light) && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,1,MIXED);
+}
+
+EXPORT int bf_vk_finals_render_disk_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
+                                      const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfDisk *light,VkfPixel *out) {
+    if (!light || !(light->center_area[3]>0) || !isfinite(light->center_area[3]) || light->incident[3]!=0 ||
+        light->power[3]!=0 || light->span_u[3]!=0 || light->span_v[3]!=0) return 0;
+    for (unsigned i=0;i<3;i++) if (!isfinite(light->center_area[i]) || !isfinite(light->incident[i]) ||
+        !isfinite(light->span_u[i]) || !isfinite(light->span_v[i]) ||
+        !(light->power[i]>=0) || !isfinite(light->power[i])) return 0;
+    return render(context,tris,nt,nodes,nn,mats,nm,input,light,out,0,DISK);
 }

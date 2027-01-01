@@ -116,6 +116,16 @@ class VulkanFinals(unittest.TestCase):
         self.assert_sequence_real_kill_and_resume()
 
     @unittest.skipUnless(hasattr(signal, 'SIGSTOP') and hasattr(os, 'WUNTRACED'), 'needs POSIX job control')
+    def test_disk_sequence_real_kill_and_resume(self):
+        self.disk_fixture()
+        del self.args[-2:]
+        self.project['tracks'] = [dict(node='Rig', path='translation', frames=[0, 7],
+                                       values=[[3, 0, -2], [-2, 2, -1]]),
+                                  dict(node='Lamp', path='light.intensity', frames=[0, 7], values=[32, 64])]
+        self.scene.write_text(json.dumps(self.project))
+        self.assert_sequence_real_kill_and_resume()
+
+    @unittest.skipUnless(hasattr(signal, 'SIGSTOP') and hasattr(os, 'WUNTRACED'), 'needs POSIX job control')
     def test_textured_mixed_sequence_real_kill_and_resume(self):
         self.sequence_fixture(point=True)
         self.write_texture_tile()
@@ -560,6 +570,116 @@ class VulkanFinals(unittest.TestCase):
                 for a, b in zip(cpu, vk):
                     self.assertAlmostEqual(a, b, delta=2e-5, msg=(name, cpu, vk))
 
+    def disk_fixture(self):
+        self.project['nodes'] = [dict(name='A', camera=dict(yfov_degrees=90)),
+                                 dict(name='Rig', translation=[3, 0, -2]),
+                                 dict(name='Lamp', parent='Rig', light=dict(type='point', intensity=128,
+                                                                            color=[1, .5, .25])),
+                                 dict(name='Wall', material='receiver')]
+        self.project['materials'] = dict(receiver=dict(base_color=[1, 1, 1, 1], roughness=1),
+                                         absorber=dict(base_color=[0, 0, 0, 1], metallic=1, roughness=1))
+        self.project['finals_look'] = dict(environment_strength=0, disk_radius=1.2)
+        self.project['shots'] = [dict(id='one', camera='A', start=0, end=8)]
+        self.project['tracks'] = []
+        del self.project['events']
+        self.scene.write_text(json.dumps(self.project))
+        self.geom.write_text('box Wall 12 12 .5\nmove Wall 0 0 -4.25\n')
+
+    def test_disk_hdr_finite_occlusion_and_sampled_penumbra(self):
+        self.disk_fixture()
+        spp_at = self.args.index('--spp') + 1
+        wall = self.geom.read_text()
+        # Left-to-right: fully lit, transition, umbra. All receiver camera
+        # rays miss the blocker (which lies to the right of these rays).
+        rois = [range(4, 9), range(19, 24), range(29, 34)]
+        points = [(x, y) for roi in rois for y in range(28, 36) for x in roi]
+        color = (1, .5, .25)
+        cases = dict(open=None, blocked=(1.5, -3), beyond=(4.5, -1), tilted=None, reversed=None, off=None)
+        angle = math.pi/9
+        tilt = [0, math.sin(angle/2), 0, math.cos(angle/2)]
+
+        def hash32(n):
+            n = ((n ^ (n >> 16)) * 0x7feb352d) & 0xffffffff
+            n = ((n ^ (n >> 15)) * 0x846ca68b) & 0xffffffff
+            return n ^ (n >> 16)
+
+        def unit(v):
+            length = math.sqrt(sum(a*a for a in v))
+            return [a / length for a in v]
+
+        def expected(x, y, block, tilted):
+            # Independent one-sample camera/plane and finite box intersection.
+            # The environment is off, and the fixed witness rays have no
+            # second-bounce contribution from the thin occluder.
+            rng = hash32(y*64+x)
+            jx, jy, u, v = [(hash32((rng+i*0x9e3779b9) & 0xffffffff) >> 8)/2**24
+                            for i in range(1, 5)]
+            sx, sy = 2*(x+jx)/64-1, 1-2*(y+jy)/64
+            origin = (4*sx, 4*sy, -4+1e-5)
+            r, az = 1.2*math.sqrt(u), 2*math.pi*v
+            rx, ry = r*math.cos(az), r*math.sin(az)
+            sin_t, cos_t = (math.sin(angle), math.cos(angle)) if tilted else (0, 1)
+            source = (3+rx*cos_t, ry, -2-rx*sin_t)
+            delta = [a-b for a, b in zip(source, origin)]
+            if block is not None:
+                lo, hi = 0, 1
+                for o, d, c, extent in zip(origin, delta, (block[0], 0, block[1]), (.8, .8, .0005)):
+                    a, b = sorted(((c-extent-o)/d, (c+extent-o)/d))
+                    lo, hi = max(lo, a), min(hi, b)
+                if lo < hi:
+                    return 0
+            wo, wi = unit((-sx, -sy, 1)), unit(delta)
+            half = unit([a+b for a, b in zip(wo, wi)])
+            f = .04 + .96*(1-sum(a*b for a, b in zip(wo, half)))**5
+            # White dielectric, roughness 1, D=1/pi; area cancels with
+            # normalized emitted power. Distinct emitter/receiver cosines.
+            cos_light = max(0, wi[0]*sin_t + wi[2]*cos_t)
+            return (1-f + f/((1+wo[2])*(1+wi[2]))) * 128*wi[2]*cos_light / (math.pi*sum(d*d for d in delta))
+
+        results = {}
+        for spp in (1, 64):
+            self.args[spp_at] = str(spp)
+            for name, block in cases.items():
+                self.project['nodes'] = self.project['nodes'][:4]
+                lamp = self.project['nodes'][2]
+                lamp['rotation'] = {'tilted': tilt, 'reversed': [0, 1, 0, 0]}.get(name, [0, 0, 0, 1])
+                lamp['light']['intensity'] = 0 if name == 'off' else 128
+                if block:
+                    self.project['nodes'].append(dict(name='Block', material='absorber'))
+                self.scene.write_text(json.dumps(self.project))
+                self.geom.write_text(wall + (f'box Block 1.6 1.6 .001\nmove Block {block[0]} 0 {block[1]}\n'
+                                             if block else ''))
+                for backend in ('cpu', 'vulkan-software'):
+                    out = self.root / f'{name}-{spp}-{backend}'
+                    p = self.run_cli('-o', out, backend=backend)
+                    if backend == 'vulkan-software':
+                        self.assertIn('vulkan-software (CPU device) device=llvmpipe', p.stderr)
+                        self.assertIn('vulkan-software-stage-disk-1', p.stderr)
+                        if name == 'open':
+                            self.assertRegex(p.stderr, r'completed compute/fence/readback .*shadows=[1-9][0-9]*')
+                    w, h, pixels, _ = read_exr(out / 'frame-000000.exr')
+                    self.assertEqual((w, h), (64, 64))
+                    rgb = [pixels[y*w+x] for x, y in points]
+                    results[spp, name, backend] = rgb
+                    if spp == 1:
+                        for (x, y), actual in zip(points, rgb):
+                            red = 0 if name in ('off', 'reversed') else expected(x, y, block, name == 'tilted')
+                            for a, c in zip(actual, color):
+                                self.assertAlmostEqual(a, c*red, delta=4e-5, msg=(name, backend, x, y))
+                cpu, vk = [results[spp, name, b] for b in ('cpu', 'vulkan-software')]
+                error = max(abs(a-b) for c, k in zip(cpu, vk) for a, b in zip(c, k))
+                self.assertLessEqual(error, 4e-5, (spp, name, error))
+        for backend in ('cpu', 'vulkan-software'):
+            open_rgb, blocked_rgb = [results[64, name, backend] for name in ('open', 'blocked')]
+            ratios = []
+            for roi in rois:
+                indices = [i for i, (x, _) in enumerate(points) if x in roi]
+                ratios.append(sum(blocked_rgb[i][0] for i in indices)/sum(open_rgb[i][0] for i in indices))
+            self.assertGreater(max(p[0] for p in open_rgb), 1)
+            self.assertGreater(ratios[0], .99, ratios)
+            self.assertTrue(.15 < ratios[1] < .85, ratios)
+            self.assertLess(ratios[2], .01, ratios)
+
     @staticmethod
     def texture_png(w, h, rows):
         def chunk(tag, data):
@@ -764,6 +884,13 @@ class VulkanFinals(unittest.TestCase):
                                        ('unlit', 'point', 'texture', 'texture-unlit', 'directional',
                                         'directional-texture', 'mixed-cpu'), resume=True)
 
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PREDISK_CORE'), 'requires frozen pre-disk CLI and module')
+    def test_predisk_stage_abi_bytes_and_resume(self):
+        self.assert_legacy_stage_bytes(os.environ['BLOODFORGE_TEST_VULKAN_PREDISK_CORE'],
+                                       ('unlit', 'point', 'texture', 'texture-unlit', 'directional',
+                                        'directional-texture', 'mixed', 'mixed-texture', 'mixed-cpu',
+                                        'disk-cpu'), resume=True)
+
     def assert_legacy_stage_bytes(self, old, kinds, resume=False):
         for kind in kinds:
             with self.subTest(kind=kind):
@@ -777,8 +904,10 @@ class VulkanFinals(unittest.TestCase):
                     self.directional_fixture()
                 elif kind in ('directional-texture', 'combined-cpu'):
                     self.directional_texture_fixture()
-                elif kind == 'mixed-cpu':
-                    self.mixed_fixture(True)
+                elif kind in ('mixed', 'mixed-texture', 'mixed-cpu'):
+                    self.mixed_fixture(kind != 'mixed')
+                elif kind == 'disk-cpu':
+                    self.disk_fixture()
                 backend = 'cpu' if kind.endswith('-cpu') else 'vulkan-software'
                 baseline = self.root / 'baseline'
                 self.run_cli('-o', baseline, binary=old, backend=backend)
@@ -1154,7 +1283,7 @@ class VulkanFinals(unittest.TestCase):
             ([dict(name='Point', light=dict(type='point', range=10))], {}, 'finite light range'),
             ([dict(name='Extra', light=dict(type='directional'))], {}, 'at most one directional light'),
             ([dict(name='Point', light=dict(type='point', intensity=0))],
-             {'finals_look': {'disk_radius': 1}}, 'does not support disk lights'),
+             {'finals_look': {'disk_radius': 1}}, 'does not support disk lights with directional lights'),
         ]:
             with self.subTest(expected=expected):
                 self.scene.write_text(json.dumps(dict(self.project, **extra, nodes=self.project['nodes']+nodes)))
@@ -1192,7 +1321,8 @@ class VulkanFinals(unittest.TestCase):
         for nodes, extra, end, expected in [
             ([dict(name='Lamp', light=dict(type='point', range=10))], {}, '.125', 'finite light range'),
             ([point, dict(point, name='Extra')], {}, '.125', 'at most one point light'),
-            ([point], {'finals_look': {'disk_radius': 1}}, '.125', 'does not support disk lights'),
+            ([], {'finals_look': {'disk_radius': 1}}, '.125', 'disk_radius requires a point light'),
+            ([point], {'finals_look': {'disk_radius': -1}}, '.125', 'disk_radius must be zero'),
         ]:
             with self.subTest(expected=expected):
                 self.project['nodes'] = base_nodes + nodes
@@ -1201,6 +1331,82 @@ class VulkanFinals(unittest.TestCase):
                 p = self.run_cli('-o', self.out, env=dead, code=1)
                 self.assertIn(expected, p.stderr)
                 self.assertFalse(self.out.exists())
+
+    def test_disk_texture_and_invalid_late_light_refuse_before_device_or_job(self):
+        self.disk_fixture()
+        dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
+        # Asset paths are checked by the shared loader before Vulkan admission.
+        (self.root / 'invalid.png').write_bytes(b'not an image')
+        self.project['textures'] = {'ink': 'invalid.png'}
+        self.project['nodes'][2]['light']['intensity'] = 0
+        self.scene.write_text(json.dumps(self.project))
+        p = self.run_cli('-o', self.out, env=dead, code=1)
+        self.assertIn('disk lights with project textures', p.stderr)
+        self.assertNotIn('Vulkan initialization failed', p.stderr)
+        self.assertFalse(self.out.exists())
+
+        del self.project['textures']
+        self.project['tracks'] = [dict(node='Lamp', path='light.intensity', frames=[0, 3, 4],
+                                      values=[0, 1e14, 0], interpolation='STEP')]
+        self.scene.write_text(json.dumps(self.project))
+        self.args[-1] = '.625'
+        p = self.run_cli('--time', '.125', '--probe', env=dead, code=1)
+        self.assertIn('frame 3: project light outside numeric limits', p.stderr)
+        self.assertNotIn('Vulkan initialization failed', p.stderr)
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PREDISK_CORE'), 'requires frozen pre-disk module')
+    def test_old_module_refuses_disk_before_device_or_job(self):
+        self.disk_fixture()
+        old = os.environ['BLOODFORGE_TEST_VULKAN_PREDISK_CORE']
+        exe = self.with_legacy_module(old)
+        dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
+        before = set(self.root.rglob('*'))
+        p = self.run_cli('-o', self.out, binary=old, code=1)
+        self.assertIn('Vulkan finals does not support disk lights', p.stderr)
+        p = self.run_cli('-o', self.out, binary=exe, env=dead, code=1)
+        self.assertIn('adjacent module does not support project disk lights', p.stderr)
+        self.assertNotIn('vkCreateInstance', p.stderr)
+        self.assertEqual(set(self.root.rglob('*')), before)
+
+    def test_disk_checkpoint_binds_core_module_source_and_backend(self):
+        self.disk_fixture()
+        del self.args[-2:]
+        trim = ('--end', '.25')
+        self.run_cli(*trim, '-o', self.out)
+        self.assertIn(b'vulkan-software-stage-disk-1:', (self.out / 'job.txt').read_bytes())
+        missing = self.out / 'frame-000001.exr'
+        exact = missing.read_bytes()
+        missing.unlink()
+        keep = self.retained_files(self.out)
+
+        def refuse(binary=BIN, backend='vulkan-software'):
+            p = self.run_cli(*trim, '--resume', '-o', self.out, binary=binary, backend=backend, code=1)
+            self.assertIn('job mismatch', p.stderr)
+            self.assertNotIn('completed compute/fence/readback', p.stderr)
+            self.assertEqual(self.retained_files(self.out), keep)
+
+        refuse(backend='cpu')
+        scene = self.scene.read_bytes()
+        self.project['finals_look']['disk_radius'] = 1.21
+        self.scene.write_text(json.dumps(self.project))
+        refuse()
+        self.scene.write_bytes(scene)
+        module = 'bloodforge-vulkan-finals-v1.so'
+        for changed in ('bloodforge', module):
+            alt = self.root / ('changed-' + changed)
+            alt.mkdir()
+            exe = alt / 'bloodforge'
+            shutil.copy2(BIN, exe)
+            shutil.copyfile(Path(BIN).resolve().with_name(module), alt / module)
+            with (alt / changed).open('ab') as f:
+                f.write(b'\x00disk identity control\x00')
+            refuse(binary=exe)
+
+        p = self.run_cli(*trim, '--resume', '-o', self.out)
+        self.assertEqual(p.stderr.count('completed compute/fence/readback'), 1)
+        self.assertEqual(missing.read_bytes(), exact)
+        current = self.retained_files(self.out)
+        self.assertEqual({name: current[name] for name in keep}, keep)
 
     def test_sequence_admission_bounds(self):
         del self.args[-2:]

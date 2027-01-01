@@ -245,10 +245,12 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
     let lit = !lamps.is_empty()
     let textured = !project.textures.is_empty()
     let mixed = lamps.len() == 2 // project_lamps admits at most one of each kind
+    let disk = look.radius > 0.0
     let directional = false
     if vulkan {
         if project.textures.len() > 256 { fail job_error(true, "Vulkan finals supports at most 256 project textures") }
-        if look.radius != 0.0 { fail job_error(true, "Vulkan finals does not support disk lights") }
+        if disk && mixed { fail job_error(true, "Vulkan finals does not support disk lights with directional lights") }
+        if disk && textured { fail job_error(true, "Vulkan finals does not support disk lights with project textures") }
         for lamp in lamps {
             if !lamp.point { directional = true }
         }
@@ -310,7 +312,8 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
         let software: u32 = if options.backend is .VulkanSoftware { 1 } else { 0 }
         let driver = Vec.filled<u8>(128, 0)
         let point: u32 = if lit { 1 } else { 0 }
-        let token = if mixed { BeautyCpu.vulkan_finals_open_mixed(software, handle, mut driver.items.slice_mut(0, 128)) }
+        let token = if disk { BeautyCpu.vulkan_finals_open_disk(software, mut driver.items.slice_mut(0, 128)) }
+                    else if mixed { BeautyCpu.vulkan_finals_open_mixed(software, handle, mut driver.items.slice_mut(0, 128)) }
                     else if directional && textured { BeautyCpu.vulkan_finals_open_directional_texture(software, handle, mut driver.items.slice_mut(0, 128)) }
                     else if textured { BeautyCpu.vulkan_finals_open_texture(software, handle, mut driver.items.slice_mut(0, 128)) }
                     else if directional { BeautyCpu.vulkan_finals_open_directional(software, mut driver.items.slice_mut(0, 128)) }
@@ -318,13 +321,14 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
         if token == 0 { fail job_error(true, "Vulkan initialization failed; no CPU fallback") }
         defer BeautyCpu.vulkan_finals_close()
         let prefix = if software == 1 { "vulkan-software" } else { "vulkan" }
-        let policy = if mixed && textured { "$prefix-stage-mixed-texture-1" }
+        let policy = if disk { "$prefix-stage-disk-1" }
+                     else if mixed && textured { "$prefix-stage-mixed-texture-1" }
                      else if mixed { "$prefix-stage-mixed-1" }
                      else if directional && textured { "$prefix-stage-directional-texture-1" }
                      else if directional { "$prefix-stage-directional-1" }
                      else if textured { "$prefix-stage-texture-1" } else { "$prefix-stage-solid-1" }
         let renderer = finals_vulkan_renderer(token, driver.view_of(), policy)?
-        if textured || directional {
+        if textured || directional || disk {
             let core = std.sys.Fs.read_regular_bounded("/proc/self/exe", 33554432)?
             let build = std.enc.hex_str(std.hash.blake3(core.view_of()))
             renderer = "$renderer:$build"
