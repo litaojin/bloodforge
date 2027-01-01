@@ -316,6 +316,129 @@ class VulkanFinals(unittest.TestCase):
         self.assertGreater(a, 4)
         self.assertLess(b, .1*a, (a, b, p.stderr))
 
+    def directional_fixture(self):
+        # Looking down -Z at the front of the white box (z=-4). The light's
+        # incident vectors are (+/-.6, 0, .8), independent of its position.
+        self.geom.write_text('box Wall 12 12 .2\nmove Wall 0 0 -4.1\n')
+        self.project['nodes'] = [dict(name='A', camera=dict(yfov_degrees=90, zfar=20)),
+                                 dict(name='Rig', translation=[-4, 2, -1]),
+                                 dict(name='Sun', parent='Rig', light=dict(type='directional')),
+                                 dict(name='Wall', material='receiver')]
+        self.project['materials'] = dict(receiver=dict(base_color=[1, 1, 1, 1], roughness=1),
+                                         absorber=dict(base_color=[0, 0, 0, 1], metallic=1, roughness=1))
+        self.project['finals_look'] = {'environment_strength': 0}
+        self.project['shots'] = [dict(id='one', camera='A', start=0, end=8)]
+        del self.project['events']
+        s, c = math.sqrt(.1), math.sqrt(.9)
+        self.project['tracks'] = [dict(node=node, path=path, interpolation='STEP', frames=frames, values=values)
+                                  for node, path, frames, values in [
+                                      ('Rig', 'rotation', [0, 1, 2], [[0, 0, 0, 1], [0, s, 0, c], [0, -s, 0, c]]),
+                                      ('Sun', 'light.intensity', [0, 1, 3], [0, 12, 24]),
+                                      ('Sun', 'light.color', [0, 1, 3], [[1, 1, 1], [1, .5, .25], [.25, .5, 1]])]]
+        self.args[-2:] = ['--time', '.125', '--end', '.5']
+        self.scene.write_text(json.dumps(self.project))
+
+    def test_directional_hdr_parent_motion_and_unbounded_shadow(self):
+        self.directional_fixture()
+        names = [f'frame-{i:06}.exr' for i in range(3)]
+        open_job = self.root / 'open'
+        p = self.run_cli('-o', open_job)
+        self.assertIn('device=llvmpipe', p.stderr)
+        self.assertEqual(len(re.findall(r'completed compute/fence/readback .*shadows=[1-9][0-9]*', p.stderr)), 3)
+        self.assertIn('renderer=vulkan-software-stage-directional-1:', (open_job / 'job.txt').read_text())
+
+        def witness(job, i):
+            w, h, pixels, tags = read_exr(job / names[i])
+            self.assertEqual((w, h), (64, 64))
+            self.assertEqual(tags['bfSavedFrame'], ('int', struct.pack('<i', i+1)))
+            self.assertEqual(tags['bfClipIndex'], ('int', struct.pack('<i', i)))
+            return pixels[32*w+32]
+
+        # Independent roughness=1 GGX + Lambert witness. Over the entire
+        # center pixel cone, nv >= 1/sqrt(1+2/32^2), and Schlick F is
+        # within 1e-6 of .04 for these wi. Use on-axis wo and a bound that
+        # covers every possible jitter; no CPU render or shader RNG needed.
+        nl, nv, fresnel = .8, 1, .04
+        brdf_cos = nl*((1-fresnel) + fresnel/((1+nl)*(1+nv)))/math.pi
+        expected = [(12, 6, 3), (12, 6, 3), (6, 12, 24)]
+        cpu = self.root / 'cpu'
+        self.run_cli('-o', cpu, backend='cpu')
+        for i, power in enumerate(expected):
+            rgb = witness(open_job, i)
+            self.assertGreater(max(rgb), 1)
+            for value, reference, channel_power in zip(rgb, witness(cpu, i), power):
+                self.assertAlmostEqual(value, brdf_cos*channel_power, delta=2e-4)
+                self.assertAlmostEqual(value, reference, delta=2e-5)
+
+        # The positive incident ray reaches x=1.5 at z=-2 and x=75 at
+        # z=96, well beyond the authored lamp position and behind camera.
+        # Neither blocker intersects the primary pixel or the negative ray.
+        wall = self.geom.read_text()
+        self.project['nodes'].append(dict(name='Block', material='absorber'))
+        self.scene.write_text(json.dumps(self.project))
+        for x, z, extent in [(1.5, -2, 1), (75, 96, 2)]:
+            self.geom.write_text(wall+f'box Block {extent} {extent} .2\nmove Block {x} 0 {z}\n')
+            job = self.root / f'block-{z}'
+            self.run_cli('-o', job)
+            self.assertEqual(witness(job, 0), (0, 0, 0), z)
+            for i in [1, 2]:
+                # A secondary bounce can contribute a tiny amount when the
+                # nearby blocker is not in the primary point's shadow ray.
+                for actual, ref in zip(witness(job, i), witness(open_job, i)):
+                    self.assertAlmostEqual(actual, ref, delta=1e-5, msg=str((z, i)))
+
+        missing = job / names[1]
+        exact = missing.read_bytes()
+        missing.unlink()
+        keep = self.retained_files(job)
+        self.assertIn('job mismatch', self.run_cli('--resume', '-o', job, backend='cpu', code=1).stderr)
+        self.assertEqual(keep, self.retained_files(job))
+        p = self.run_cli('--resume', '-o', job)
+        self.assertEqual(p.stderr.count('completed compute/fence/readback'), 1)
+        self.assertEqual(missing.read_bytes(), exact)
+        self.assertEqual(keep, {k: v for k, v in self.retained_files(job).items() if k != names[1]})
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PREDIRECTIONAL_CORE'), 'requires a frozen legacy module')
+    def test_old_module_explicitly_refuses_project_directional_extension(self):
+        self.directional_fixture()
+        module = 'bloodforge-vulkan-finals-v1.so'
+        exe = self.root / 'bloodforge'
+        shutil.copy2(BIN, exe)
+        shutil.copyfile(Path(os.environ['BLOODFORGE_TEST_VULKAN_PREDIRECTIONAL_CORE']).with_name(module), self.root / module)
+        # Prove the capability check precedes device enumeration.
+        dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
+        for flags in [('-o', self.out), ('--probe',)]:
+            p = self.run_cli(*flags, binary=exe, env=dead, code=1)
+            self.assertIn('adjacent module does not support project directional lights', p.stderr)
+            self.assertNotIn('vkCreateInstance', p.stderr)
+            self.assertFalse(self.out.exists())
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_FAULT_SO'), 'requires preload fault shim')
+    def test_directional_late_fence_failure_and_resume(self):
+        self.directional_fixture()
+        full = self.root / 'full'
+        p = self.run_cli('-o', full)
+        tiles = int(re.search(r'completed compute/fence/readback tiles=(\d+)', p.stderr)[1])
+        wait = str(tiles+2)
+        for fault in ('timeout', 'lost'):
+            with self.subTest(fault=fault):
+                out = self.root / fault
+                env = dict(self.env, LD_PRELOAD=os.environ['BLOODFORGE_TEST_VULKAN_FAULT_SO'],
+                           BF_TEST_VKF_FAULT=fault, BF_TEST_VKF_WAIT_AT=wait)
+                p = self.run_cli('-o', out, env=env, code=1)
+                self.assertIn(f'injected {fault} after real fence {wait}', p.stderr)
+                self.assertEqual(p.stderr.count('completed compute/fence/readback'), 1)
+                keep = self.retained_files(out)
+                self.assertEqual(set(keep), {'job.txt', 'frame-000000.exr'})
+                self.assertEqual({p.name for p in out.iterdir()}, set(keep)|{'.job.txt.lock'})
+                p = self.run_cli('--resume', '-o', out)
+                self.assertEqual(p.stderr.count('completed compute/fence/readback'), 2)
+                after = self.retained_files(out)
+                self.assertEqual(keep, {name: after[name] for name in keep})
+                self.assertEqual(set(after), set(self.retained_files(full)))
+                for name in after:
+                    self.assertEqual((out / name).read_bytes(), (full / name).read_bytes())
+
     def test_point_light_radiance_and_segment_visibility(self):
         # Receiver front at z=-4, camera at the origin looking down -Z.
         # At the center witness the shadow crosses (1.5,0,-3), out of
@@ -647,16 +770,37 @@ class VulkanFinals(unittest.TestCase):
             out.writelines(f'box Excess{i} 1 1 1\n' for i in range(342))
         self.assertIn('4096 triangle', self.run_cli('-o', self.out, env=dead, code=1).stderr)
         self.geom.write_text(original)
-        self.project['nodes'].append(dict(name='Sun', light=dict(type='directional', intensity=1)))
-        self.scene.write_text(json.dumps(self.project))
-        self.assertIn('lights', self.run_cli('-o', self.out, env=dead, code=1).stderr)
-        self.project['nodes'].pop()
         self.project['textures'] = {'ink': 'missing.png'}
         self.scene.write_text(json.dumps(self.project))
         p = self.run_cli('-o', self.out, env=dead, code=1)
         self.assertIn('missing.png', p.stderr)
         self.assertNotIn('Vulkan initialization failed', p.stderr)
         self.assertFalse(self.out.exists())
+
+    def test_unsupported_directional_scenes_fail_before_device_or_job(self):
+        self.directional_fixture()
+        (self.root / 'unused.png').write_bytes(self.texture_png(1, 1, [bytes([90, 130, 240])]))
+        dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
+        for nodes, extra, expected in [
+            ([dict(name='Point', light=dict(type='point', intensity=0))], {}, 'no textures or other lights'),
+            ([], {'textures': {'ink': 'unused.png'}}, 'no textures or other lights'),
+            ([dict(name='Extra', light=dict(type='directional'))], {}, 'at most one directional light'),
+            ([], {'finals_look': {'disk_radius': 1}}, 'does not support disk lights'),
+        ]:
+            with self.subTest(expected=expected):
+                self.scene.write_text(json.dumps(dict(self.project, **extra, nodes=self.project['nodes']+nodes)))
+                p = self.run_cli('-o', self.out, env=dead, code=1)
+                self.assertIn(expected, p.stderr)
+                self.assertNotIn('Vulkan initialization failed', p.stderr)
+                self.assertFalse(self.out.exists())
+
+        # Source frame 3 is not among probe frames 1, 2, 4, but is admitted.
+        self.project['tracks'][1]['values'][-1] = 1e14
+        self.scene.write_text(json.dumps(self.project))
+        self.args[-1] = '.625'
+        p = self.run_cli('--probe', env=dead, code=1)
+        self.assertIn('frame 3: project light outside numeric limits', p.stderr)
+        self.assertNotIn('Vulkan initialization failed', p.stderr)
 
     def test_unsupported_point_scene_refused_before_device_open(self):
         dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))

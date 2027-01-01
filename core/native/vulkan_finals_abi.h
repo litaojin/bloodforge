@@ -20,6 +20,9 @@ typedef struct { float p[3]; uint32_t m; float ab[4], ac[4]; } VkfTri;
 typedef struct { float lo[3]; uint32_t first; float hi[3]; uint32_t count, child[4]; } VkfNode;
 typedef struct { float base_rough[4], emission_metal[4]; } VkfMat;
 typedef struct { float position_active[4], power[4]; } VkfPoint;
+/* Separate solid directional pipeline; incident.xyz is the unit +Z axis
+ * of the evaluated lamp transform (toward the light). Both w lanes reserved. */
+typedef struct { float incident[4], power[4]; } VkfDirectional;
 typedef struct {
     float eye[4], right[4], up[4], forward[4], film[4], env_exposure[4], bg[4];
     uint32_t dims[4]; /* width, height, spp, tile start|end<<16 */
@@ -42,6 +45,7 @@ _Static_assert(sizeof(VkfNode)==48 && offsetof(VkfNode,first)==12 && offsetof(Vk
                offsetof(VkfNode,count)==28 && offsetof(VkfNode,child)==32, "node layout");
 _Static_assert(sizeof(VkfMat)==32 && offsetof(VkfMat,emission_metal)==16, "material layout");
 _Static_assert(sizeof(VkfPoint)==32 && offsetof(VkfPoint,power)==16, "point layout");
+_Static_assert(sizeof(VkfDirectional)==32 && offsetof(VkfDirectional,power)==16, "directional layout");
 _Static_assert(sizeof(VkfFrame)==128 && offsetof(VkfFrame,film)==64 && offsetof(VkfFrame,dims)==112, "push layout");
 _Static_assert(sizeof(VkfPixel)==16 && offsetof(VkfPixel,stats)==12, "output layout");
 _Static_assert(sizeof(VkfTexTri)==64 && offsetof(VkfTexTri,uv_tail)==48, "texture triangle layout");
@@ -63,4 +67,8 @@ typedef void *VkfOpenTextureV1(uint32_t software, uint8_t revision[BF_VKF_REVISI
                                const VkfImage *, uint32_t, const float srgb[256]);
 typedef int VkfRenderTextureV1(void *context, const VkfTexTri *, uint32_t, const VkfNode *, uint32_t,
                                const VkfMat *, uint32_t, const VkfFrame *, const VkfPoint *, VkfPixel *);
+/* Both directional symbols are required before opening the device. Existing
+ * v1 entry points, contexts, and point/texture packets keep their semantics. */
+typedef int VkfRenderDirectionalV1(void *context, const VkfTri *, uint32_t, const VkfNode *, uint32_t,
+                                   const VkfMat *, uint32_t, const VkfFrame *, const VkfDirectional *, VkfPixel *);
 #endif

@@ -244,11 +244,15 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
     let lamps = project_lamps(doc, project)?
     let lit = !lamps.is_empty()
     let textured = !project.textures.is_empty()
+    let directional = false
     if vulkan {
         if project.textures.len() > 256 { fail job_error(true, "Vulkan finals supports at most 256 project textures") }
         if look.radius != 0.0 { fail job_error(true, "Vulkan finals does not support disk lights") }
         for lamp in lamps {
-            if !lamp.point { fail job_error(true, "Vulkan finals does not support directional lights") }
+            if !lamp.point { directional = true }
+        }
+        if directional && (lamps.len() != 1 || textured) {
+            fail job_error(true, "Vulkan finals directional light requires a solid project with no textures or other lights")
         }
         if frames > 64 { fail job_error(true, "Vulkan finals supports at most 64 selected frames") }
         if options.preview.width > 256 || options.preview.height > 256 || options.tuning.spp > 64 || options.tuning.depth != 2 {
@@ -309,13 +313,15 @@ priv fn render_project_finals(path: str, options: BeautyOptions)
         let driver = Vec.filled<u8>(128, 0)
         let point: u32 = if lit { 1 } else { 0 }
         let token = if textured { BeautyCpu.vulkan_finals_open_texture(software, handle, mut driver.items.slice_mut(0, 128)) }
+                    else if directional { BeautyCpu.vulkan_finals_open_directional(software, mut driver.items.slice_mut(0, 128)) }
                     else { BeautyCpu.vulkan_finals_open(software, point, mut driver.items.slice_mut(0, 128)) }
         if token == 0 { fail job_error(true, "Vulkan initialization failed; no CPU fallback") }
         defer BeautyCpu.vulkan_finals_close()
         let prefix = if software == 1 { "vulkan-software" } else { "vulkan" }
-        let policy = if textured { "$prefix-stage-texture-1" } else { "$prefix-stage-solid-1" }
+        let policy = if directional { "$prefix-stage-directional-1" }
+                     else if textured { "$prefix-stage-texture-1" } else { "$prefix-stage-solid-1" }
         let renderer = finals_vulkan_renderer(token, driver.view_of(), policy)?
-        if textured {
+        if textured || directional {
             let core = std.sys.Fs.read_regular_bounded("/proc/self/exe", 33554432)?
             let build = std.enc.hex_str(std.hash.blake3(core.view_of()))
             renderer = "$renderer:$build"
