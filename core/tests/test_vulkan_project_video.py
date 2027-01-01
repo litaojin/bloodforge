@@ -223,10 +223,10 @@ class VulkanProjectVideoTests(unittest.TestCase):
 
     def test_other_modes_cannot_select_vulkan(self):
         initial = set(self.root.iterdir())
-        for flags in ((), ('--layout',), ('--lit-color',), ('--object-ids',)):
+        for flags in ((), ('--layout', '--clay'), ('--lit-color',), ('--object-ids',)):
             result = self.invoke('--shots', *flags)
             self.assertEqual((result.returncode, result.stdout), (2, ''), result.stderr)
-            self.assertIn('requires an explicit project --clay video mode', result.stderr)
+            self.assertIn('requires an explicit project --clay or --layout video mode', result.stderr)
             self.assertEqual(set(self.root.iterdir()), initial)
 
     def test_software_device_cannot_satisfy_hardware_or_missing_encoder(self):
