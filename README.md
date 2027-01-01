@@ -10,7 +10,7 @@ The [v0.10.0 release page](https://github.com/litaojin/bloodforge/releases/tag/v
 
 CPU finals need no GPU. For experimental **single-GPU project finals** only, verify `bloodforge-v0.10.0-linux-x86_64-cuda-sm89.tar.gz` separately against its exact `SHA256SUMS` entry. Install its sole file, `bloodforge-cuda-v1.so`, beside the real CLI without replacing an existing file. Requires NVIDIA SM 8.9, a compatible driver, NVML and the CUDA 13 shared runtime.
 
-Copy this prompt into a terminal-capable agent, or follow the [CLI and Hermes setup guide](pages/cli.en.md#install-the-release). Once installed, try the [Night Shift single-shot retake](pages/night-shift-retake.md).
+Copy this prompt into a terminal-capable agent, or follow the [CLI and Hermes setup guide](pages/cli.en.md#install-the-release). Once installed, try the [Night Shift single-shot retake](pages/night-shift-retake.md). For v0.11.0 or a matching source build, see [static GLB and Blender handoff](tools/README.md).
 
 ```text
 Install BloodForge from https://github.com/litaojin/bloodforge/releases/tag/v0.10.0. Carry out the installation, not just a list of commands.

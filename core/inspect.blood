@@ -279,6 +279,19 @@ priv fn scene_frame(time: f64, fps: u64) -> u64 fails { StageError } {
     frame.to_u64()
 }
 
+priv fn stage_frame_seconds(frame: u64, duration: f64, fps: u64) -> f64 fails { StageError } {
+    let total = scene_frame(duration, fps)?
+    if frame >= total { fail StageError { reason: "frame must be in [0, $total)" } }
+    frame.to_f64()/fps.to_f64()
+}
+
+priv fn stage_shot_at(shots: Vec<StageShot>, frame: u64) -> Option<u64> {
+    for i in 0..shots.len() {
+        if frame >= shots[i].start && frame < shots[i].end { return .Some(i) }
+    }
+    .None
+}
+
 priv fn project_shots(doc: std.json.DocNode, nodes: Vec<StageNode>, indices: Map<str, u64>,
                       duration: f64, fps: u64) -> Vec<StageShot> fails { StageError } {
     let shots: Vec<StageShot> = []
@@ -365,18 +378,14 @@ priv fn load_stage_body(doc: std.json.DocNode, path: str, bounded: bool) -> Stag
 priv fn write_frame_pose(mut w: std.json.Writer, frame: u64, shots: Vec<StageShot>, nodes: Vec<StageNode>,
                          world: StageWorld, events: Map<str, u64>) fails { StageError } {
     w.field_u64("frame", frame)
-    if shots.is_empty() {
+    if stage_shot_at(shots, frame) is .Some(i) {
+        w.field_str("active_shot", shots[i].id)
+        w.field_str("active_camera", nodes[shots[i].camera].name)
+    } else {
         w.key("active_shot")
         w.null()
         w.key("active_camera")
         w.null()
-    }
-    for shot in shots {
-        if frame >= shot.start && frame < shot.end {
-            w.field_str("active_shot", shot.id)
-            w.field_str("active_camera", nodes[shot.camera].name)
-            break
-        }
     }
     w.key("events")
     w.begin_object()
@@ -409,11 +418,7 @@ priv fn inspect_project(path: str, seconds: f64, frame: Option<u64>) -> str need
     let fps = project.fps
     let duration = project.duration
     let time = seconds
-    if frame is .Some(index) {
-        let total = scene_frame(duration, fps)?
-        if index >= total { fail StageError { reason: "frame must be in [0, $total)" } }
-        time = index.to_f64()/fps.to_f64()
-    }
+    if frame is .Some(index) { time = stage_frame_seconds(index, duration, fps)? }
     if !std.f64.is_finite(time) || time < 0.0 || time > duration {
         fail StageError { reason: "time must be finite and within the scene duration" }
     }

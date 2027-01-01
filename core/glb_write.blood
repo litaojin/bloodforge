@@ -190,7 +190,8 @@ priv fn glb_basis(path: str, value: [f64; 4], root: bool) -> [f64; 4] {
     value
 }
 
-priv fn glb_nodes(mut w: std.json.Writer, project: StageProject, mesh_indices: Map<str, u64>) fails { StageError } {
+priv fn glb_nodes(mut w: std.json.Writer, project: StageProject, mesh_indices: Map<str, u64>,
+    active_camera: Option<str>) fails { StageError } {
     if project.nodes.is_empty() { return }
     let children: Vec<Vec<u64>> = []
     for _ in 0..project.nodes.len() { children.push([]) }
@@ -219,7 +220,7 @@ priv fn glb_nodes(mut w: std.json.Writer, project: StageProject, mesh_indices: M
             for child in children[i] { w.u64(child) }
             w.end_array()
         }
-        if node.camera {
+        if node.camera && (active_camera ?? node.name) == node.name {
             w.field_u64("camera", cameras)
             cameras += 1
         }
@@ -238,13 +239,14 @@ priv fn glb_nodes(mut w: std.json.Writer, project: StageProject, mesh_indices: M
     w.end_array()
 }
 
-priv fn glb_cameras(mut w: std.json.Writer, doc: std.json.DocNode) fails { StageError } {
+priv fn glb_cameras(mut w: std.json.Writer, doc: std.json.DocNode, active_camera: Option<str>) fails { StageError } {
     let .Some(rows) = doc.get("nodes") else { return }
     let elems = rows.elems()
     let started = false
     while elems.next(rows) is .Some(row) {
         let .Some(camera) = row.get("camera") else { continue }
         let name = required_string(row, "name", "node")?
+        if (active_camera ?? name) != name { continue }
         if !started {
             w.key("cameras")
             w.begin_array()
@@ -264,7 +266,7 @@ priv fn glb_cameras(mut w: std.json.Writer, doc: std.json.DocNode) fails { Stage
     if started { w.end_array() }
 }
 
-priv fn glb_lights(mut w: std.json.Writer, doc: std.json.DocNode) fails { StageError } {
+priv fn glb_lights(mut w: std.json.Writer, doc: std.json.DocNode, project: StageProject) fails { StageError } {
     let .Some(rows) = doc.get("nodes") else { return }
     let elems = rows.elems()
     let started = false
@@ -288,13 +290,13 @@ priv fn glb_lights(mut w: std.json.Writer, doc: std.json.DocNode) fails { StageE
             w.begin_array()
             started = true
         }
-        let color: [f64; 4] = [1.0, 1.0, 1.0, 0.0]
-        if light.get("color") is .Some(value) { color = vector(value, 3, "$name.color")? }
+        let .Some(index) = project.indices.lookup(name) else { fail StageError { reason: "unknown light: $name" } }
+        let emission = project.nodes[index].emission
         w.begin_object()
         w.field_str("name", name)
         w.field_str("type", kind)
-        glb_field_numbers(mut w, "color", color, 3)
-        w.field_f64("intensity", number_or(light, "intensity", 1.0, name)?)
+        glb_field_numbers(mut w, "color", emission.color, 3)
+        w.field_f64("intensity", emission.intensity)
         if light.get("range") is .Some(value) { w.field_f64("range", finite_number(value, "$name.range")?) }
         if kind == "spot" {
             w.key("spot")
@@ -464,12 +466,29 @@ priv fn glb_pack(json: std.bytes.Bytes, binary: std.bytes.Bytes) -> std.bytes.By
     file
 }
 
-priv fn glb_export_project(path: str, output: str) needs { std.sys.Fs }
+priv fn glb_export_project(path: str, output: str, frame: Option<u64>) needs { std.sys.Fs }
     fails { StageError, std.sys.IoError, std.Malformed, std.json.Bad } {
     let source = std.sys.Fs.read_text(path)?
     let parsed = std.json.Doc.parse(source)?
     let doc = parsed.root()
     let project = load_stage_project(doc, path)?
+    let active_camera: Option<str> = .None
+    if frame is .Some(index) {
+        let time = stage_frame_seconds(index, project.duration, project.fps)?
+        let _ = animate(doc, project.indices, mut project.nodes, project.timeline, time)?
+        for node in project.nodes {
+            for axis in 0..3 {
+                let _ = glb_f32(node.transform.translation[axis])?
+                if glb_f32(node.transform.scale[axis])? <= 0.0 {
+                    fail StageError { reason: "${node.name}: GLB scale must remain positive in float32" }
+                }
+            }
+        }
+        if stage_shot_at(project.shots, index) is .Some(shot) {
+            // Drop inactive camera payloads, not the nodes: they may parent geometry.
+            active_camera = .Some(project.nodes[project.shots[shot].camera].name.clone())
+        }
+    }
     let _ = world_matrices(project.nodes, project.indices)?
     let w = std.json.Writer.new()
     let buffer = GlbBuffer { data: std.bytes.Bytes.new(), views: [], accessors: [] }
@@ -486,10 +505,10 @@ priv fn glb_export_project(path: str, output: str) needs { std.sys.Fs }
     glb_texture_tables(mut w, mut buffer, doc, project)?
     let materials = glb_materials(mut w, doc, project, bindings)?
     glb_meshes(mut w, mut buffer, project.meshes, bindings, materials)?
-    glb_nodes(mut w, project, mesh_indices)?
-    glb_cameras(mut w, doc)?
-    glb_lights(mut w, doc)?
-    glb_animation(mut w, mut buffer, doc, mut project)?
+    glb_nodes(mut w, project, mesh_indices, active_camera)?
+    glb_cameras(mut w, doc, active_camera)?
+    glb_lights(mut w, doc, project)?
+    if frame.is_none() { glb_animation(mut w, mut buffer, doc, mut project)? }
     glb_tables(mut w, buffer)
     w.end_object()
     let json = std.json.Writer.finish_bytes(move w)
@@ -498,12 +517,40 @@ priv fn glb_export_project(path: str, output: str) needs { std.sys.Fs }
 }
 
 priv fn stage_export(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    if argv.len() != 5 || (argv[3] != "-o" && argv[3] != "--output") || argv[4].is_empty() {
-        std.sys.Stdio.eprintln("usage: bloodforge stage export SCENE.bfs.json -o OUTPUT.glb")
+    let usage = "usage: bloodforge stage export SCENE.bfs.json [--frame N] -o OUTPUT.glb"
+    if argv.len() != 5 && argv.len() != 7 {
+        std.sys.Stdio.eprintln(usage)
         return 2
     }
     let path = argv[2]
-    let output = argv[4]
+    let output = ""
+    let frame_arg: Option<str> = .None
+    for i in 0..(argv.len()-3)/2 {
+        let flag = argv[3+2*i]
+        let value = argv[4+2*i]
+        if (flag == "-o" || flag == "--output") && output.is_empty() && !value.is_empty() {
+            output = value.clone()
+        } else if flag == "--frame" && frame_arg.is_none() {
+            frame_arg = .Some(value.clone())
+        } else {
+            std.sys.Stdio.eprintln(usage)
+            return 2
+        }
+    }
+    if output.is_empty() {
+        std.sys.Stdio.eprintln(usage)
+        return 2
+    }
+    let frame: Option<u64> = .None
+    if frame_arg is .Some(value) {
+        let index = std.num.parse_u64(value) catch {
+            err => {
+                std.sys.Stdio.eprintln("bloodforge stage: --frame requires a nonnegative integer frame")
+                return 2
+            }
+        }
+        frame = .Some(index)
+    }
     if !std.text.lower(path).ends_with(".bfs.json") {
         std.sys.Stdio.eprintln("bloodforge stage: input must be a .bfs.json scene project")
         return 1
@@ -518,7 +565,7 @@ priv fn stage_export(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("bloodforge stage: output must end in .glb")
         return 1
     }
-    glb_export_project(path, output) catch {
+    glb_export_project(path, output, frame) catch {
         StageError { reason } => {
             std.sys.Stdio.eprintln("bloodforge stage: $reason")
             return 1

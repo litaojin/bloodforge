@@ -124,7 +124,7 @@ bloodforge stage inspect out/room.glb --time 1.5
 
 `bloodforge stage video PROJECT.bfs.json --shots --linear-depth --width 320 --height 180 -o edit.bdepth` 输出轴向米制深度。改用 `--camera-normals` 和 `.bnormals` 得到按绕序的相机空间法线，或 `--object-ids` 和 `.bids` 得到跨切镜和裁剪稳定的网格 ID。三次须用相同的整帧起止秒数和尺寸。`frames` 给出片内 `index`、工程帧 `source_frame`、`shot`、`camera`。[仅 CPU、刚性机位、单文件上限 512 MiB](../stage/README.md#project-numeric-passes-source-build)，不混用预览选项，无需编码器。
 
-用 `bloodforge stage inspect PROJECT.bfs.json --frame 108` 替代 `--time`，在 `positions` 之外查看镜头 ID、机位名（无镜头表时两者均为 null）、事件帧和 3×4 世界变换矩阵。按[事件关键帧示例](../stage/README.md#event-keys-source-build)声明顶层 `"events":[{"id":"cup_lands","frame":108}]`，在需要的轨道上用 `frames` 替代 `times`，每项为整数帧或单层引用（如 `{"event":"cup_lands","offset":-1}`，即第 107 帧）。事件 ID 唯一，偏移为有符号整数，解算后的键须严格递增。时长须对应整帧，事件、键和检查帧均在 `[0, duration × fps)` 内。切点仍须写整数；含帧轨道的工程不能导出 GLB。
+用 `bloodforge stage inspect PROJECT.bfs.json --frame 108` 替代 `--time`，在 `positions` 之外查看镜头 ID、机位名（无镜头表时两者均为 null）、事件帧和 3×4 世界变换矩阵。按[事件关键帧示例](../stage/README.md#event-keys-source-build)声明顶层 `"events":[{"id":"cup_lands","frame":108}]`，在需要的轨道上用 `frames` 替代 `times`，每项为整数帧或单层引用（如 `{"event":"cup_lands","offset":-1}`，即第 107 帧）。事件 ID 唯一，偏移为有符号整数，解算后的键须严格递增。时长须对应整帧，事件、键和检查帧均在 `[0, duration × fps)` 内。切点仍须写整数。GLB 动画导出不支持帧轨道；源码构建可用 `bloodforge stage export PROJECT.bfs.json --frame 108 -o OUT.glb` 定格，保留该镜头的机位，不写动画。
 
 ### 动作、灯光与预览复用
 
