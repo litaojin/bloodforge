@@ -6,43 +6,15 @@
 
 ## 手动安装发布版
 
-[v0.10.0](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0) 预发布版面向 **Linux x86_64**。`bloodforge-v0.10.0-linux-x86_64.tar.gz` 仅含 `bloodforge`。不承诺提供 ARM 构建；旧包见 [v0.9.0](https://github.com/litaojin/bloodforge/releases/tag/v0.9.0)。不捆绑 FFmpeg。
+[v0.10.0 发布页](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0)提供 **Linux x86_64、Linux ARM64 和 macOS ARM64** 原生 CLI 包。按发布页的平台表和安装代码操作，下载对应的校验文件。每个 CLI 包只含 `bloodforge`，不捆绑 FFmpeg。
 
 CPU 终稿无需 GPU。仅在试用**单卡工程终稿**时，才需按 `SHA256SUMS` 中对应文件名另行校验 `bloodforge-v0.10.0-linux-x86_64-cuda-sm89.tar.gz`，将唯一文件 `bloodforge-cuda-v1.so` 放在实际可执行文件旁，不覆盖已有文件。需要 NVIDIA SM 8.9、兼容驱动、NVML 和 CUDA 13 共享运行库。 运行 `stage finals PROJECT.bfs.json --shots` 前，将 `CUDA_VISIBLE_DEVICES` 设为一张获准使用的空闲卡的完整 UUID 并导出，再加 `--backend cuda --device "$CUDA_VISIBLE_DEVICES"`，去掉 `--threads`。`--probe` 也会用卡。不自动回退，不支持 `.blend` CUDA 渲染或跨后端续跑。
 
-发布资产可用后，从发布页将 CLI 压缩包和 `SHA256SUMS` 下载到空目录。在该目录中用 `sh` 执行下列代码；无需登录或 `sudo`，安装目录已存在时停止。
+在空目录下载匹配的归档和校验文件，然后运行[发布页的安装代码](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0)。无需登录或 `sudo`；它不会覆盖现有安装。安装后直接使用 `~/.local/opt/bloodforge/v0.10.0/bloodforge` 或将其目录加入 `PATH`。此版本没有独立的 `--version`；用已校验的归档确定版本，再执行下方检查。
 
-```sh
-(
-  set -eu
-  platform=$(uname -sm)
-  case "$platform" in
-    'Linux x86_64') target=linux-x86_64 ;;
-    *) printf 'No v0.10.0 archive for %s\n' "$platform" >&2; exit 1 ;;
-  esac
-  archive="bloodforge-v0.10.0-$target.tar.gz"
-  dest="$HOME/.local/opt/bloodforge/v0.10.0"
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodforge.XXXXXXXX")
-  trap 'rm -rf "$tmp"' EXIT
-  cp "$archive" SHA256SUMS "$tmp/"
-  cd "$tmp"
-  awk -v file="$archive" '$2 == file { print; n++ } END { if (n != 1) exit 1 }' \
-    SHA256SUMS > selected.sha256
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum -c selected.sha256
-  else
-    shasum -a 256 -c selected.sha256
-  fi
-  test "$(tar -tzf "$archive")" = bloodforge
-  tar -xzf "$archive"
-  test -f bloodforge && test ! -L bloodforge && test -x bloodforge || exit 1
-  mkdir -p "$(dirname "$dest")"
-  mkdir "$dest"
-  install -m 0755 bloodforge "$dest/bloodforge"
-)
-```
+**Hermes 持久安装示例：**运行 `hermes skills install https://raw.githubusercontent.com/litaojin/bloodforge/main/skills/bloodforge/SKILL.md`，再在新进程运行 `hermes skills list`，确认 `bloodforge` 已启用。随后在会话中加载它。CLI 压缩包不含 Skill。
 
-安装成功后，在当前 shell 执行 `export PATH="$HOME/.local/opt/bloodforge/v0.10.0:$PATH"`，或直接用该目录下 `bloodforge` 的绝对路径。此版本没有独立的 `--version` 命令；按已校验压缩包的发布标签确认版本，再用下面的检查命令验证可运行。
+可用发布版完成[《夜班》单镜重拍](night-shift-retake.md)，从制作预览到修订一镜。
 
 ## Blender 检查和静帧
 

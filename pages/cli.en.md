@@ -6,43 +6,15 @@ This manual covers the **v0.10.0 prerelease** executable. Here `bloodforge` mean
 
 ## Install the release
 
-The [v0.10.0](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0) prerelease targets **Linux x86_64**. `bloodforge-v0.10.0-linux-x86_64.tar.gz` contains only `bloodforge`. No ARM build is promised; for older packages see [v0.9.0](https://github.com/litaojin/bloodforge/releases/tag/v0.9.0). FFmpeg is not bundled.
+The [v0.10.0 release page](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0) lists native CLI packages for **Linux x86_64, Linux ARM64, and macOS ARM64**. Use its platform table and installer, including the checksum file named for your archive. Each CLI package contains only `bloodforge`; FFmpeg is not bundled.
 
 CPU finals need no GPU. For experimental **single-GPU project finals** only, verify `bloodforge-v0.10.0-linux-x86_64-cuda-sm89.tar.gz` separately against its exact `SHA256SUMS` entry. Install its sole file, `bloodforge-cuda-v1.so`, beside the real CLI without replacing an existing file. Requires NVIDIA SM 8.9, a compatible driver, NVML and the CUDA 13 shared runtime. For `stage finals PROJECT.bfs.json --shots`, set `CUDA_VISIBLE_DEVICES` to the full UUID of one authorized idle GPU and pass that same UUID with `--backend cuda --device "$CUDA_VISIBLE_DEVICES"` after exporting it. Omit `--threads`. Even `--probe` uses the device. No automatic fallback, `.blend` CUDA rendering or cross-backend resume.
 
-Once the assets are available, download the CLI archive and `SHA256SUMS` from the release page to a fresh directory. Run this in `sh` there. No login or `sudo` is needed; an existing install directory stops the install.
+Download the matching archive and checksum file into an empty directory, then run the [release-page installer](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0). It needs no login or `sudo` and refuses to overwrite an existing installation. Use `~/.local/opt/bloodforge/v0.10.0/bloodforge` directly or add its directory to `PATH`. There is no standalone `--version`; identify the build by the verified archive and run the inspection below.
 
-```sh
-(
-  set -eu
-  platform=$(uname -sm)
-  case "$platform" in
-    'Linux x86_64') target=linux-x86_64 ;;
-    *) printf 'No v0.10.0 archive for %s\n' "$platform" >&2; exit 1 ;;
-  esac
-  archive="bloodforge-v0.10.0-$target.tar.gz"
-  dest="$HOME/.local/opt/bloodforge/v0.10.0"
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/bloodforge.XXXXXXXX")
-  trap 'rm -rf "$tmp"' EXIT
-  cp "$archive" SHA256SUMS "$tmp/"
-  cd "$tmp"
-  awk -v file="$archive" '$2 == file { print; n++ } END { if (n != 1) exit 1 }' \
-    SHA256SUMS > selected.sha256
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum -c selected.sha256
-  else
-    shasum -a 256 -c selected.sha256
-  fi
-  test "$(tar -tzf "$archive")" = bloodforge
-  tar -xzf "$archive"
-  test -f bloodforge && test ! -L bloodforge && test -x bloodforge || exit 1
-  mkdir -p "$(dirname "$dest")"
-  mkdir "$dest"
-  install -m 0755 bloodforge "$dest/bloodforge"
-)
-```
+**Persistent Hermes setup:** Run `hermes skills install https://raw.githubusercontent.com/litaojin/bloodforge/main/skills/bloodforge/SKILL.md` and check `hermes skills list` in a fresh process for an enabled `bloodforge`. Then load it in the session. The CLI archive does not contain the skill.
 
-After a successful install, run `export PATH="$HOME/.local/opt/bloodforge/v0.10.0:$PATH"` in the current shell or call `bloodforge` by its absolute path in that directory. This release has no standalone `--version` command: identify the version by the verified archive's release tag, then check execution with the inspection below.
+Try the [Night Shift single-shot retake](night-shift-retake.md) to make a preview and revise one shot with the released CLI.
 
 ## Blender inspection and stills
 

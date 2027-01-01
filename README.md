@@ -6,19 +6,18 @@ BloodForge is a scriptable 3D scene-building and previsualization tool for video
 
 ## Install with an agent
 
-The [v0.10.0](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0) prerelease targets **Linux x86_64**. `bloodforge-v0.10.0-linux-x86_64.tar.gz` contains only `bloodforge`. No ARM build is promised; for older packages see [v0.9.0](https://github.com/litaojin/bloodforge/releases/tag/v0.9.0). FFmpeg is not bundled.
+The [v0.10.0 release page](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0) lists native CLI packages for **Linux x86_64, Linux ARM64, and macOS ARM64**. Use its platform table and installer, including the checksum file named for your archive. Each CLI package contains only `bloodforge`; FFmpeg is not bundled.
 
 CPU finals need no GPU. For experimental **single-GPU project finals** only, verify `bloodforge-v0.10.0-linux-x86_64-cuda-sm89.tar.gz` separately against its exact `SHA256SUMS` entry. Install its sole file, `bloodforge-cuda-v1.so`, beside the real CLI without replacing an existing file. Requires NVIDIA SM 8.9, a compatible driver, NVML and the CUDA 13 shared runtime.
 
-Copy this prompt into a terminal-capable agent or use the [manual install](pages/cli.en.md#install-the-release).
+Copy this prompt into a terminal-capable agent, or follow the [CLI and Hermes setup guide](pages/cli.en.md#install-the-release). Once installed, try the [Night Shift single-shot retake](pages/night-shift-retake.md).
 
 ```text
-Set up BloodForge from https://github.com/litaojin/bloodforge and load its product skill at skills/bloodforge/SKILL.md. Carry out the installation, not just a list of commands.
-
-1. Detect my OS, OS version and CPU architecture. Download the matching binary archive and shared SHA256SUMS from the official v0.10.0 release without signing in. If the release or a compatible build is unavailable, or a download fails, stop and report the blocker. Do not request credentials or silently substitute another version.
-2. Verify the archive against the exact filename's entry in SHA256SUMS before extraction. It should contain only bloodforge. Install it in a user-owned location without sudo and without replacing an existing binary unless I approve. Use the released executable, not the source-tree launcher. Python, Blender, and the Blood compiler are not needed for native commands; only MP4 needs FFmpeg with libx264 on PATH. Linux lit Color also needs the selected EGL/OpenGL driver.
-3. Read the product skill from the repository revision that contains this README. Register and load it using your agent's supported skill mechanism and active profile. If persistent skills are unavailable, read and apply it in this session and tell me it was not installed persistently.
-4. From outside the checkout, run the installed binary with `stage inspect` on the public v0.10.0 fixture `core/tests/fixtures/color.blend` and check that it returns scene JSON. Report the installed release tag, binary path, skill status, and actual test result. Then use the skill for my requested scene task, or show me one next command if I haven't supplied a scene.
+Install BloodForge from https://github.com/litaojin/bloodforge/releases/tag/v0.10.0. Carry out the installation, not just a list of commands.
+1. Detect my OS, OS version and CPU architecture. Use the official release page’s platform table to download the matching CLI archive and its checksum file anonymously. Report incompatible or unavailable downloads; do not request credentials or change versions.
+2. Verify the archive against the exact filename's entry in the selected checksum file before extraction. It should contain only bloodforge. Install it in a user-owned location without sudo and without replacing an existing binary unless I approve. Use the released executable, not the source-tree launcher. Python, Blender, and the Blood compiler are not needed for native commands; only MP4 needs FFmpeg with libx264 on PATH. Linux lit Color also needs the selected EGL/OpenGL driver.
+3. Read the product skill at https://raw.githubusercontent.com/litaojin/bloodforge/main/skills/bloodforge/SKILL.md and confirm it covers v0.10.0. Register and load it using your agent's supported skill mechanism and active profile. If persistent skills are unavailable, read and apply it in this session and tell me it was not installed persistently.
+4. From outside the checkout, run the installed binary with `stage inspect` on https://raw.githubusercontent.com/litaojin/bloodforge/v0.10.0/core/tests/fixtures/color.blend after downloading it. Check `blender_version`, `scene`, and `objects` in the JSON. Report the release tag, binary path, skill status and actual result. Then use the skill for my requested scene task, or show one next command if I haven't supplied a scene.
 ```
 
 ## v0.10.0 features
