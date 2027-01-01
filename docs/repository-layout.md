@@ -137,7 +137,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | Vulkan Clay vertex shader for host-projected positions and reverse depth. |
 | [`core/native/shaders/color.frag`](../core/native/shaders/color.frag) | Vulkan unlit Color fragment shader for wrapped, linear-light packed texture filtering and RGB output. |
 | [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan unlit Color vertex shader carrying reverse depth and perspective UV terms. |
-| [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan compute shader for camera rays, BVH traversal, two-bounce transport, point/directional shadows, and project linear-light base-color filtering. |
+| [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan compute shader for camera rays, BVH traversal, and two-bounce transport; point and directional variants support project linear-light base-color filtering. |
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | Writes Vulkan camera-axis linear depth in metres. |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | Writes the winning mesh ID into an unsigned integer attachment. |
 | [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | Passes the exact mesh definition ID alongside the clipped position and reversed depth. |
@@ -154,7 +154,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | File | Purpose |
 |---|---|
 | [`core/native/vulkan_finals.c`](../core/native/vulkan_finals.c) | Optional Linux Vulkan finals device selection, compute dispatch, and float readback. |
-| [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | Versioned Vulkan finals interface and host/shader data layout. |
+| [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | Versioned Vulkan finals interface and host/shader data layout, including combined directional-texture entry points. |
 
 ## `core` (continued)
 
@@ -420,7 +420,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay MP4 motion, trim, timestamps, admission and cleanup. |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | Checks saved Vulkan Color PNG materials, packed UVs, occlusion, wait failures, no-clobber and CPU parity. |
-| [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | Checks software Vulkan project finals: analytic texture UV/HDR and directional shadows, EXR readback, admission, resume, and failure handling. |
+| [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | Checks software Vulkan project finals: analytic textured HDR with point or moving directional light, directional shadows, EXR readback, admission, resume, and failure handling. |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | Checks Vulkan Stage depth values, coverage, frame clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | Checks Vulkan camera-space winding normals, trim/cut parity, ABI and late-fault cleanup. |

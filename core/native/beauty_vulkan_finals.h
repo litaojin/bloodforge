@@ -9,6 +9,7 @@ static VkfRenderV1 *vkf_render;
 static VkfRenderPointV1 *vkf_render_point;
 static VkfRenderTextureV1 *vkf_render_texture;
 static VkfRenderDirectionalV1 *vkf_render_directional;
+static VkfRenderDirectionalTextureV1 *vkf_render_directional_texture;
 #endif
 
 void bf_vk_finals_close(void) {
@@ -18,7 +19,7 @@ void bf_vk_finals_close(void) {
     if (vkf_fd>=0) close(vkf_fd);
     vkf_fd=-1;
     vkf_context=NULL; vkf_module=NULL; vkf_close=NULL; vkf_render=NULL; vkf_render_point=NULL; vkf_render_texture=NULL;
-    vkf_render_directional=NULL;
+    vkf_render_directional=NULL; vkf_render_directional_texture=NULL;
 #endif
 }
 
@@ -66,11 +67,21 @@ static uint32_t vkf_open(uint32_t software,uint32_t point,int directional,const 
         goto failed;
     }
     if (textured) {
-        VkfOpenTextureV1 *open_texture=(VkfOpenTextureV1 *)dlsym(vkf_module,"bf_vk_finals_open_texture_v1");
-        vkf_render_texture=(VkfRenderTextureV1 *)dlsym(vkf_module,"bf_vk_finals_render_texture_v1");
-        if (!open_texture || !vkf_render_texture) {
-            fprintf(stderr,"Vulkan finals: adjacent module does not support project textures; rebuild vulkan-finals-module\n");
-            goto failed;
+        VkfOpenTextureV1 *open_texture;
+        if (directional) {
+            open_texture=(VkfOpenTextureV1 *)dlsym(vkf_module,"bf_vk_finals_open_directional_texture_v1");
+            vkf_render_directional_texture=(VkfRenderDirectionalTextureV1 *)dlsym(vkf_module,"bf_vk_finals_render_directional_texture_v1");
+            if (!open_texture || !vkf_render_directional_texture) {
+                fprintf(stderr,"Vulkan finals: adjacent module does not support project directional lights with textures; rebuild vulkan-finals-module\n");
+                goto failed;
+            }
+        } else {
+            open_texture=(VkfOpenTextureV1 *)dlsym(vkf_module,"bf_vk_finals_open_texture_v1");
+            vkf_render_texture=(VkfRenderTextureV1 *)dlsym(vkf_module,"bf_vk_finals_render_texture_v1");
+            if (!open_texture || !vkf_render_texture) {
+                fprintf(stderr,"Vulkan finals: adjacent module does not support project textures; rebuild vulkan-finals-module\n");
+                goto failed;
+            }
         }
         vkf_context=open_texture(software,revision,images,textured->nx,textured->srgb);
     } else if (directional) {
@@ -112,12 +123,17 @@ uint32_t bf_vk_finals_open_texture(uint32_t software,uint64_t id,uint8_t *revisi
     return vkf_open(software,0,0,(const Scene *)(uintptr_t)id,revision,size);
 }
 
+uint32_t bf_vk_finals_open_directional_texture(uint32_t software,uint64_t id,uint8_t *revision,size_t size) {
+    if (!id) return 0;
+    return vkf_open(software,0,1,(const Scene *)(uintptr_t)id,revision,size);
+}
+
 static uint32_t vkf_admit(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
                           uint32_t spp,uint32_t depth,int project) {
     const Scene *s=(const Scene *)(uintptr_t)id;
     if (!s || !s->nt || s->nt>BF_VKF_TRIS || !s->nn || s->nn>BF_VKF_NODES ||
         !s->nm || s->nm>BF_VKF_MATS || s->nl>1 ||
-        (s->nl && s->lights[0].kind!=0 && !(project && !s->nx && s->lights[0].kind==1)) ||
+        (s->nl && s->lights[0].kind!=0 && !(project && s->lights[0].kind==1)) ||
         (s->nx && (!project || !s->tint_textures)) || s->any_hidden || s->motion ||
         !w || w>BF_VKF_SIDE || !h || h>BF_VKF_SIDE || !spp || spp>BF_VKF_SPP || depth!=BF_VKF_DEPTH ||
         !bf_beauty_validate_camera(a,n) || a[32]!=0 || a[46]!=0) return 0;
@@ -147,12 +163,12 @@ static void vkf_xyz(float *out,V x) { out[0]=x.x; out[1]=x.y; out[2]=x.z; }
 static uint32_t vkf_render_output(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
                                   uint32_t spp,uint32_t depth,uint8_t *buffer,size_t size,int display) {
 #ifdef __linux__
-    const int textured=vkf_render_texture!=NULL && !display;
-    const int directional=vkf_render_directional!=NULL && !display;
+    const int textured=(vkf_render_texture || vkf_render_directional_texture) && !display;
+    const int directional=(vkf_render_directional || vkf_render_directional_texture) && !display;
     if (!vkf_context || !vkf_admit(id,a,n,w,h,spp,depth,textured || directional) ||
         size!=(display?3ULL*w:(8+12ULL*w))*h) return 0;
     const Scene *s=(const Scene *)(uintptr_t)id;
-    if ((display && s->nl) || directional!=(s->nl && s->lights[0].kind==1)) return 0;
+    if ((display && s->nl) || textured!=!!s->nx || directional!=(s->nl && s->lights[0].kind==1)) return 0;
     VkfTri *tris=textured?NULL:calloc(s->nt,sizeof *tris);
     VkfTexTri *uv=textured?calloc(s->nt,sizeof *uv):NULL;
     VkfNode *nodes=calloc(s->nn,sizeof *nodes);
@@ -190,7 +206,9 @@ static uint32_t vkf_render_output(uint64_t id,const double *a,size_t n,uint32_t 
         VkfDirectional light={0};
         vkf_xyz(light.incident,s->lights[0].n);
         vkf_xyz(light.power,s->lights[0].power);
-        ok=vkf_render_directional(vkf_context,tris,s->nt,nodes,s->nn,mats,s->nm,&frame,&light,out);
+        if (textured) {
+            ok=vkf_render_directional_texture(vkf_context,uv,s->nt,nodes,s->nn,mats,s->nm,&frame,&light,out);
+        } else ok=vkf_render_directional(vkf_context,tris,s->nt,nodes,s->nn,mats,s->nm,&frame,&light,out);
     } else {
         VkfPoint point={.position_active={0,0,0,1}};
         if (s->nl) {

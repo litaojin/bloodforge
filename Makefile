@@ -49,6 +49,7 @@ vulkan-finals-module:
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.1 --vn bf_finals_comp -o "$(VULKAN_OUT)/vulkan-finals-shaders/finals_comp.h" core/native/shaders/finals.comp
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.1 -DBF_VKF_TEXTURE=1 --vn bf_finals_texture_comp -o "$(VULKAN_OUT)/vulkan-finals-shaders/finals_texture_comp.h" core/native/shaders/finals.comp
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.1 -DBF_VKF_DIRECTIONAL=1 --vn bf_finals_directional_comp -o "$(VULKAN_OUT)/vulkan-finals-shaders/finals_directional_comp.h" core/native/shaders/finals.comp
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.1 -DBF_VKF_DIRECTIONAL=1 -DBF_VKF_TEXTURE=1 --vn bf_finals_directional_texture_comp -o "$(VULKAN_OUT)/vulkan-finals-shaders/finals_directional_texture_comp.h" core/native/shaders/finals.comp
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -shared $(VULKAN_CPPFLAGS) \
 		-I"$(VULKAN_OUT)/vulkan-finals-shaders" core/native/vulkan_finals.c -Wl,-z,defs $(VULKAN_LIBS) -o "$(VULKAN_OUT)/bloodforge-vulkan-finals-v1.so.new"
 	mv "$(VULKAN_OUT)/bloodforge-vulkan-finals-v1.so.new" "$(VULKAN_OUT)/bloodforge-vulkan-finals-v1.so"

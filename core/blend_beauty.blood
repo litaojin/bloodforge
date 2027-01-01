@@ -16,6 +16,7 @@ extern service BeautyCpu {
     fn cuda_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rows: [u8]) -> u32 = "bf_cuda_render";
     fn vulkan_finals_open(software: u32, point: u32, mut revision: [u8]) -> u32 = "bf_vk_finals_open";
     fn vulkan_finals_open_directional(software: u32, mut revision: [u8]) -> u32 = "bf_vk_finals_open_directional";
+    fn vulkan_finals_open_directional_texture(software: u32, handle: u64, mut revision: [u8]) -> u32 = "bf_vk_finals_open_directional_texture";
     fn vulkan_finals_open_texture(software: u32, handle: u64, mut revision: [u8]) -> u32 = "bf_vk_finals_open_texture";
     fn vulkan_finals_texture(handle: u64, bytes: [u8]) -> u32 = "bf_vk_finals_texture";
     fn vulkan_project_finals_admit(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32) -> u32 = "bf_vk_project_finals_admit";
