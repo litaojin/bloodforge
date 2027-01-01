@@ -5,6 +5,8 @@
 #include "preview_vulkan.h"
 #include "clay_vert.h"
 #include "clay_frag.h"
+#include "color_vert.h"
+#include "color_frag.h"
 
 #define CLAY_COLOR VK_FORMAT_R8G8B8A8_UNORM
 #define CLAY_DEPTH VK_FORMAT_D32_SFLOAT
@@ -144,12 +146,15 @@ typedef struct {
     VkFramebuffer fb;
     VkPipelineLayout layout;
     VkPipeline pipeline;
+    VkDescriptorSetLayout images_layout;
+    VkDescriptorPool images_pool;
+    VkDescriptorSet images_set;
     VkCommandPool pool;
     VkCommandBuffer cmd;
     VkFence fence;
-    VkBool32 pending;
+    VkBool32 pending, is_color;
     Attachment color, depth;
-    HostBuffer vb, readback;
+    HostBuffer vb, readback, images;
     uint64_t capacity;
     VkExtent3D extent;
 } ClaySession;
@@ -182,10 +187,13 @@ void bf_vulkan_session_close_v1(void *session)
         vkDestroyFence(d, s->fence, NULL);
         vkDestroyPipeline(d, s->pipeline, NULL);
         vkDestroyPipelineLayout(d, s->layout, NULL);
+        vkDestroyDescriptorPool(d, s->images_pool, NULL);
+        vkDestroyDescriptorSetLayout(d, s->images_layout, NULL);
         vkDestroyFramebuffer(d, s->fb, NULL);
         vkDestroyRenderPass(d, s->pass, NULL);
         free_host_buffer(d, &s->vb);
         free_host_buffer(d, &s->readback);
+        free_host_buffer(d, &s->images);
         free_attachment(d, &s->color);
         free_attachment(d, &s->depth);
         vkDestroyDevice(d, NULL);
@@ -194,22 +202,22 @@ void bf_vulkan_session_close_v1(void *session)
     free(s);
 }
 
-__attribute__((visibility("default")))
-uint32_t bf_vulkan_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, VkBool32 is_color,
     void **session, char *info)
 {
     const uint64_t pixels = (uint64_t)w * h;
     *session = NULL;
     if ((backend != 1 && backend != 2) || !w || !h || w > 8192 || h > 8192 ||
         pixels > 16777216) {
-        snprintf(info, BF_VULKAN_INFO, "invalid Clay buffer layout or dimensions");
+        snprintf(info, BF_VULKAN_INFO, "invalid %s buffer layout or dimensions", is_color ? "Color" : "Clay");
         return BF_VK_FAILED;
     }
     ClaySession *s = calloc(1, sizeof(*s));
     if (!s) {
-        snprintf(info, BF_VULKAN_INFO, "unable to allocate a Clay session");
+        snprintf(info, BF_VULKAN_INFO, "unable to allocate a %s session", is_color ? "Color" : "Clay");
         return BF_VK_FAILED;
     }
+    s->is_color = is_color;
     VkPhysicalDevice p = VK_NULL_HANDLE;
     VkDevice d = VK_NULL_HANDLE;
     uint32_t family = 0;
@@ -220,7 +228,7 @@ uint32_t bf_vulkan_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
     const char *step;
 
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "BloodForge Clay", .apiVersion = VK_API_VERSION_1_0 };
+        .pApplicationName = is_color ? "BloodForge Color" : "BloodForge Clay", .apiVersion = VK_API_VERSION_1_0 };
     VkInstanceCreateInfo instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app };
     VK(vkCreateInstance(&instance_info, NULL, &s->instance));
@@ -273,10 +281,11 @@ uint32_t bf_vulkan_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
     VK(vkCreateFramebuffer(d, &fb_info, NULL, &s->fb));
 
     VkShaderModuleCreateInfo shader = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = sizeof(bf_clay_vert), .pCode = bf_clay_vert };
+        .codeSize = is_color ? sizeof(bf_color_vert) : sizeof(bf_clay_vert),
+        .pCode = is_color ? bf_color_vert : bf_clay_vert };
     VK(vkCreateShaderModule(d, &shader, NULL, &vert));
-    shader.codeSize = sizeof(bf_clay_frag);
-    shader.pCode = bf_clay_frag;
+    shader.codeSize = is_color ? sizeof(bf_color_frag) : sizeof(bf_clay_frag);
+    shader.pCode = is_color ? bf_color_frag : bf_clay_frag;
     VK(vkCreateShaderModule(d, &shader, NULL, &frag));
     VkPipelineShaderStageCreateInfo stages[] = {
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -284,11 +293,14 @@ uint32_t bf_vulkan_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
           .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = frag, .pName = "main" }
     };
-    VkVertexInputBindingDescription binding = {0, 4 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription attr = {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+    VkVertexInputBindingDescription binding = {0, (is_color ? BF_VULKAN_COLOR_STRIDE : 4) * sizeof(float),
+        VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription attrs[] = {
+        {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 4 * sizeof(float)}
+    };
     VkPipelineVertexInputStateCreateInfo input = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = 1, .pVertexAttributeDescriptions = &attr };
+        .vertexAttributeDescriptionCount = is_color ? 2 : 1, .pVertexAttributeDescriptions = attrs };
     VkPipelineInputAssemblyStateCreateInfo assembly = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
     VkViewport viewport = {0, 0, (float)w, (float)h, 0, 1};
@@ -306,6 +318,14 @@ uint32_t bf_vulkan_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
     VkPipelineColorBlendStateCreateInfo blend = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .attachmentCount = 1, .pAttachments = &blend_att };
     VkPipelineLayoutCreateInfo layout_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    if (is_color) {
+        VkDescriptorSetLayoutBinding images = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+        VkDescriptorSetLayoutCreateInfo descriptor = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .bindingCount = 1, .pBindings = &images };
+        VK(vkCreateDescriptorSetLayout(d, &descriptor, NULL, &s->images_layout));
+        layout_info.setLayoutCount = 1;
+        layout_info.pSetLayouts = &s->images_layout;
+    }
     VK(vkCreatePipelineLayout(d, &layout_info, NULL, &s->layout));
     VkGraphicsPipelineCreateInfo pipe_info = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .stageCount = 2, .pStages = stages, .pVertexInputState = &input, .pInputAssemblyState = &assembly,
@@ -343,17 +363,97 @@ done:
 }
 
 __attribute__((visibility("default")))
-uint32_t bf_vulkan_session_draw_v1(void *session, const float *vertices, uint64_t count,
+uint32_t bf_vulkan_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
+{
+    return session_open(backend, w, h, VK_FALSE, session, info);
+}
+
+/* One compact, shader-readable store for the referenced decoded images.
+ * Metadata and each padded RGB byte span start at a uint32 word boundary. The
+ * bounded worst-case size (~96 MiB) fits the Vulkan 1.0 minimum SSBO range. */
+static uint32_t stage_color_images(ClaySession *s, const BfVulkanColorImage *images, uint32_t count, char *info)
+{
+    uint32_t header[3 * BF_PREVIEW_TEXTURE_LIMIT] = {0};
+    const uint32_t header_size = count ? 3 * count * sizeof(uint32_t) : sizeof(uint32_t);
+    uint32_t size = header_size;
+    uint64_t texels = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const BfVulkanColorImage *im = &images[i];
+        if (!im->rgb) continue;
+        const uint64_t pixels = (uint64_t)im->w * im->h;
+        if (!pixels || pixels > BF_PREVIEW_TEXELS_LIMIT - texels) {
+            snprintf(info, BF_VULKAN_INFO, "invalid or over-budget Color texture extent");
+            return BF_VK_FAILED;
+        }
+        texels += pixels;
+        header[3*i] = size;
+        header[3*i+1] = im->w;
+        header[3*i+2] = im->h;
+        size += (3 * (uint32_t)pixels + 3) & ~3u;
+    }
+    const VkDevice d = s->d;
+    VkResult result;
+    const char *step;
+    void *mapped = NULL;
+    VK(host_buffer(d, &s->memory, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &s->images));
+    VK(vkMapMemory(d, s->images.memory, 0, VK_WHOLE_SIZE, 0, &mapped));
+    memcpy(mapped, header, header_size);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!images[i].rgb) continue;
+        const uint32_t bytes = 3 * images[i].w * images[i].h;
+        uint8_t *dst = (uint8_t *)mapped + header[3*i];
+        memcpy(dst, images[i].rgb, bytes);
+        memset(dst + bytes, 0, (4 - (bytes & 3u)) & 3u);
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        // Shader extracts low bytes first from each native uint32 word.
+        for (uint32_t j = 0; j < bytes; j += 4) {
+            uint32_t word;
+            memcpy(&word, dst + j, 4);
+            word = __builtin_bswap32(word);
+            memcpy(dst + j, &word, 4);
+        }
+#endif
+    }
+    if (!s->images.coherent) {
+        VkMappedMemoryRange range = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = s->images.memory, .size = VK_WHOLE_SIZE };
+        VK(vkFlushMappedMemoryRanges(d, 1, &range));
+    }
+    vkUnmapMemory(d, s->images.memory);
+    mapped = NULL;
+    VkDescriptorPoolSize storage = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+    VkDescriptorPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &storage };
+    VK(vkCreateDescriptorPool(d, &pool, NULL, &s->images_pool));
+    VkDescriptorSetAllocateInfo allocate = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = s->images_pool, .descriptorSetCount = 1, .pSetLayouts = &s->images_layout };
+    VK(vkAllocateDescriptorSets(d, &allocate, &s->images_set));
+    VkDescriptorBufferInfo buffer = {s->images.buffer, 0, size};
+    VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = s->images_set, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &buffer };
+    vkUpdateDescriptorSets(d, 1, &write, 0, NULL);
+    return BF_VK_OK;
+done:
+    if (mapped) vkUnmapMemory(d, s->images.memory);
+    snprintf(info, BF_VULKAN_INFO, "Color image staging: %s returned VkResult %d", step, (int)result);
+    return BF_VK_FAILED;
+}
+
+static uint32_t session_draw(void *session, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, char *info)
 {
     ClaySession *s = session;
+    const char *mode = s->is_color ? "Color" : "Clay";
+    const uint32_t stride = s->is_color ? BF_VULKAN_COLOR_STRIDE : 4;
+    const uint64_t max_floats = s->is_color ? BF_VULKAN_COLOR_MAX_FLOATS : BF_VULKAN_MAX_FLOATS;
     if (s->pending) {
-        snprintf(info, BF_VULKAN_INFO, "Clay session quarantined: previous submission completion unknown");
+        snprintf(info, BF_VULKAN_INFO, "%s session quarantined: previous submission completion unknown", mode);
         return BF_VK_FAILED;
     }
     const uint64_t pixels = (uint64_t)s->extent.width * s->extent.height;
-    if (!rgb || rgb_size != 3 * pixels || (count && !vertices) || count > BF_VULKAN_MAX_FLOATS || count % 12) {
-        snprintf(info, BF_VULKAN_INFO, "invalid Clay buffer layout or dimensions");
+    if (!rgb || rgb_size != 3 * pixels || (count && !vertices) || count > max_floats || count % (3 * stride)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid %s buffer layout or dimensions", mode);
         return BF_VK_FAILED;
     }
     VkDevice d = s->d;
@@ -368,7 +468,7 @@ uint32_t bf_vulkan_session_draw_v1(void *session, const float *vertices, uint64_
     if (count > s->capacity) {
         uint64_t capacity = 2 * s->capacity;
         if (capacity < count) capacity = count;
-        if (capacity > BF_VULKAN_MAX_FLOATS) capacity = BF_VULKAN_MAX_FLOATS;
+        if (capacity > max_floats) capacity = max_floats;
         free_host_buffer(d, &s->vb);
         s->capacity = 0;
         VK(host_buffer(d, &s->memory, capacity * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &s->vb));
@@ -396,8 +496,10 @@ uint32_t bf_vulkan_session_draw_v1(void *session, const float *vertices, uint64_
     if (count) {
         const VkDeviceSize offset = 0;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->pipeline);
+        if (s->is_color)
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->layout, 0, 1, &s->images_set, 0, NULL);
         vkCmdBindVertexBuffers(cmd, 0, 1, &s->vb.buffer, &offset);
-        vkCmdDraw(cmd, (uint32_t)(count / 4), 1, 0, 0);
+        vkCmdDraw(cmd, (uint32_t)(count / stride), 1, 0, 0);
     }
     vkCmdEndRenderPass(cmd);
     VkBufferImageCopy copy = { .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = s->extent };
@@ -424,9 +526,9 @@ uint32_t bf_vulkan_session_draw_v1(void *session, const float *vertices, uint64_
             s->pending = VK_FALSE;
         } else {
             snprintf(info, BF_VULKAN_INFO,
-                "%s returned VkResult %d; recovery returned VkResult %d, Clay session quarantined until process exit",
-                step, (int)result, (int)recovery);
-            return BF_VK_FAILED;
+                "%s returned VkResult %d; recovery returned VkResult %d, %s session quarantined until process exit",
+                step, (int)result, (int)recovery, mode);
+            return BF_VK_QUARANTINED;
         }
         goto done;
     }
@@ -449,6 +551,13 @@ done:
 }
 
 __attribute__((visibility("default")))
+uint32_t bf_vulkan_session_draw_v1(void *session, const float *vertices, uint64_t count,
+    uint8_t *rgb, uint64_t rgb_size, char *info)
+{
+    return session_draw(session, vertices, count, rgb, rgb_size, info);
+}
+
+__attribute__((visibility("default")))
 uint32_t bf_vulkan_draw_v1(uint32_t backend, uint32_t w, uint32_t h,
     const float *vertices, uint64_t count, uint8_t *rgb, uint64_t rgb_size, char *info)
 {
@@ -456,6 +565,33 @@ uint32_t bf_vulkan_draw_v1(uint32_t backend, uint32_t w, uint32_t h,
     uint32_t status = bf_vulkan_session_open_v1(backend, w, h, &session, info);
     if (status != BF_VK_OK) return status;
     status = bf_vulkan_session_draw_v1(session, vertices, count, rgb, rgb_size, info);
+    bf_vulkan_session_close_v1(session);
+    return status;
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_color_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const BfVulkanColorImage *images, uint32_t image_count,
+    uint8_t *rgb, uint64_t rgb_size, char *info)
+{
+    if (image_count > BF_PREVIEW_TEXTURE_LIMIT || (image_count && !images) ||
+        (count && !vertices) || count > BF_VULKAN_COLOR_MAX_FLOATS || count % (3 * BF_VULKAN_COLOR_STRIDE)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid Color buffer layout");
+        return BF_VK_FAILED;
+    }
+    for (uint64_t i = 7; i < count; i += BF_VULKAN_COLOR_STRIDE) {
+        const float value = vertices[i];
+        if (value != 0 && (!(value >= 1 && value <= image_count) || value != (uint32_t)value ||
+                           !images[(uint32_t)value-1].rgb)) {
+            snprintf(info, BF_VULKAN_INFO, "invalid Color image ID");
+            return BF_VK_FAILED;
+        }
+    }
+    void *session = NULL;
+    uint32_t status = session_open(backend, w, h, VK_TRUE, &session, info);
+    if (status != BF_VK_OK) return status;
+    status = stage_color_images(session, images, image_count, info);
+    if (status == BF_VK_OK) status = session_draw(session, vertices, count, rgb, rgb_size, info);
     bf_vulkan_session_close_v1(session);
     return status;
 }

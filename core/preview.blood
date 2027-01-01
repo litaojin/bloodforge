@@ -206,9 +206,14 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
         if options.egl_backend == 0 { fail StageError { reason: "--lit-color requires explicit --backend egl or egl-software" } }
     } else if options.egl_backend != 0 { fail StageError { reason: "--backend requires --lit-color" } }
     if options.egl_backend != 0 && seen.contains("--cpu-frame-workers") { fail StageError { reason: "CPU frame workers do not apply to EGL" } }
-    if options.vulkan_backend != 0 && (!seen.contains("--clay") || options.color) {
-        let input = if blend { ".blend " } else { "" }
-        fail StageError { reason: "Vulkan requires an explicit ${input}--clay snapshot" }
+    if !video && options.vulkan_backend != 0 {
+        if blend {
+            if seen.contains("--clay") == options.color {
+                fail StageError { reason: "Vulkan requires exactly one of --clay or --color for a .blend snapshot" }
+            }
+        } else if !seen.contains("--clay") {
+            fail StageError { reason: "Vulkan requires an explicit --clay snapshot" }
+        }
     }
     if options.fixed_camera.is_some() {
         if !seen.contains("--clay") || options.color {
@@ -422,7 +427,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
         } else {
             std.sys.Stdio.eprintln("         project --clay snapshot also accepts --backend (vulkan | vulkan-software) with the optional Linux module")
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend (--clay | --color) [--camera NAME] [--width W] [--height H] -o OUTPUT.png")
-            std.sys.Stdio.eprintln("         .blend --clay snapshot also accepts --backend (vulkan | vulkan-software) with the optional Linux module")
+            std.sys.Stdio.eprintln("         .blend --clay or --color snapshots also accept --backend (vulkan | vulkan-software) with the optional Linux module")
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend --clay --fixed-camera EYE_X,EYE_Y,EYE_Z,TARGET_X,TARGET_Y,TARGET_Z,VFOV_DEGREES [--width W] [--height H] -o OUTPUT.png")
         }
         return 2
@@ -445,9 +450,11 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
         return 2
     }
     let output = requested.output.clone()
+    let vulkan = requested.vulkan_backend != 0
     render_preview(path, move requested, video, blend) catch {
         StageError { reason } => {
             std.sys.Stdio.eprintln("bloodforge stage: $reason")
+            if vulkan { BeautyCpu.vulkan_exit_if_quarantined() }
             return 1
         }
         std.sys.IoError { path: failed_path, .. } => {

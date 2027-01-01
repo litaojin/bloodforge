@@ -115,7 +115,8 @@ priv fn draw_static_color_mesh(data: [u8], mesh: StaticColorMesh, view: StageMat
                     }
                 }
             }
-            let paint = PreviewPaint { rgb, handle: draw.handle, textured: if valid { mat.texture } else { 0 } }
+            let binding = if !valid { 0 } else if raster.vulkan_color { mat.image } else { mat.texture }
+            let paint = PreviewPaint { rgb, handle: draw.handle, textured: binding }
             preview_face_paint(mut raster, camera, projected[refs[tri[0]]], projected[refs[tri[1]]],
                                projected[refs[tri[2]]], .Some(paint), uv)?
             if valid { let _ = draw.bound_images.insert(mat.image) }

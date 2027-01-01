@@ -10,7 +10,7 @@ typedef struct { size_t attempts_left, bytes_left, pixel_work_left; } DecodeWork
 #define MATERIAL_LIMIT 32768u
 #define LIGHT_LIMIT 256u
 #define TEXTURE_LIMIT BF_PREVIEW_TEXTURE_LIMIT
-#define TEXELS_LIMIT (32u * 1024 * 1024)
+#define TEXELS_LIMIT BF_PREVIEW_TEXELS_LIMIT
 #define LEAF 6u
 #define BUILD_DEPTH 40u
 #define THREAD_LIMIT 64
