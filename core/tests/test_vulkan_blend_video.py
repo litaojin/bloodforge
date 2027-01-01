@@ -159,7 +159,7 @@ class VulkanBlendVideoTests(unittest.TestCase):
 
     def test_color_video_does_not_expand_other_vulkan_modes(self):
         for backend, flags in [('vulkan-software', flags) for flags in (
-                (), ('--layout',), ('--lit-color',), ('--clay', '--color'), ('--linear-depth',),
+                (), ('--layout', '--color'), ('--lit-color',), ('--clay', '--color'), ('--linear-depth',),
                 ('--color', '--cpu-frame-workers', '1'))] + [('auto', ('--color',))]:
             with self.subTest(backend=backend, flags=flags):
                 result = self.invoke('video', 'camera-cuts-three-shot', '--backend', backend,
@@ -331,6 +331,9 @@ class VulkanBlendVideoTests(unittest.TestCase):
     def test_color_software_clip_cleans_up_on_broken_encoder_and_never_clobbers(self):
         self.check_encoder_rollback('--color')
 
+    def test_layout_software_clip_cleans_up_on_broken_encoder_and_never_clobbers(self):
+        self.check_encoder_rollback('--layout')
+
     def check_encoder_rollback(self, mode):
         self.use_software_icd()
         args = (mode, '--backend', 'vulkan-software', '--end', '.25')
@@ -371,6 +374,10 @@ class VulkanBlendVideoTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'linux' and CC, 'requires Linux and a C compiler')
     def test_color_second_submission_quarantines_real_pending_draw_and_atlas(self):
         self.check_second_submission_wait_failure('--color', 'camera-video-packed', 'pending')
+
+    @unittest.skipUnless(sys.platform == 'linux' and CC, 'requires Linux and a C compiler')
+    def test_layout_second_submission_quarantines_real_pending_clay_draw(self):
+        self.check_second_submission_wait_failure('--layout', 'camera-cuts-three-shot', 'pending')
 
     def check_second_submission_wait_failure(self, color_flag, scene, unknown_mode):
         self.use_software_icd()
@@ -419,7 +426,8 @@ class VulkanBlendVideoTests(unittest.TestCase):
                     status = 2 if mode == 'pending-timeout' else -2
                     receipt = 'real recovery wait' if status == 2 else 'wait'
                     self.assertIn(f'wait inject: {receipt} 2 => {status}\n', result.stderr)
-                    self.assertIn(f'recovery returned VkResult {status}, {color_flag[2:].title()} session quarantined',
+                    pipeline = 'Color' if color_flag == '--color' else 'Clay'
+                    self.assertIn(f'recovery returned VkResult {status}, {pipeline} session quarantined',
                                   result.stderr)
                     self.assertIn('pending at process exit, module resident=1', result.stderr)
                     self.assertIn('immediate exit status=1', result.stderr)
@@ -463,13 +471,17 @@ class VulkanBlendVideoTests(unittest.TestCase):
     def test_color_software_clip_aborts_after_completed_encoder_writes_on_cumulative_work_limit(self):
         self.check_cumulative_work_rollback('--color')
 
+    def test_layout_software_clip_aborts_after_completed_encoder_writes_on_cumulative_work_limit(self):
+        self.check_cumulative_work_rollback('--layout')
+
     def check_cumulative_work_rollback(self, mode):
         self.use_software_icd()
         result = self.invoke('video', 'camera-video-backdrop', mode, '--backend', 'vulkan-software',
                              '--width', '4096', '--height', '3072', '--timings', '-o', 'never.mp4')
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, '')
-        self.assertIn(f'Vulkan {mode[2:].title()} video raster work limit exceeded', result.stderr)
+        pipeline = 'Color' if mode == '--color' else 'Clay'
+        self.assertIn(f'Vulkan {pipeline} video raster work limit exceeded', result.stderr)
         rows = [json.loads(line.split(': ', 1)[1]) for line in result.stderr.splitlines()
                 if line.startswith('bloodforge timing: ')]
         self.assertEqual([r['frame'] for r in rows if r['stage'] == 'encoder_write' and r['ok']], [0, 1, 2])

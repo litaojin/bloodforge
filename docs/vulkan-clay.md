@@ -1,4 +1,4 @@
-# Experimental Vulkan Clay and unlit Color previews (Linux source builds)
+# Experimental Vulkan Clay, Layout and unlit Color previews (Linux source builds)
 
 `bloodforge stage snapshot ... --clay` uses the CPU by default. Add `--backend vulkan` to request a discrete or integrated Vulkan GPU, or `--backend vulkan-software` to request a Vulkan CPU device explicitly. Neither mode falls back. For `.blend`, the existing saved-frame camera options, including the camera-less `--fixed-camera` route, still apply. For `.bfs.json`, `--camera NAME` is required and `--time` samples the project's hierarchy and tracks in seconds, not its shot list. The public CPU package does not need the module, Vulkan headers, a shader compiler, a Vulkan loader or a driver.
 
@@ -73,6 +73,23 @@ Use either `--camera NAME` or `--shots` with `--clay --backend vulkan|vulkan-sof
 
 The clip uses one Vulkan session. Project Clay retains its per-frame scanline work limit without borrowing the `.blend` cumulative raster quota. With `--timings`, `vulkan_render` includes scene sampling through completed readback, while `bloodforge raster:` describes host geometry and work charges only, with CPU coverage and depth writes both zero. An admitted trim can still fail during a later frame or encoding; no partial MP4 is published.
 
+## Layout MP4 / 构图参考线 MP4
+
+```sh
+./bloodforge stage video core/tests/fixtures/camera-cuts-three-shot.blend \
+  --layout --backend vulkan-software --time .5 --end 2.25 --width 160 --height 96 -o layout-cuts.mp4
+./bloodforge stage video examples/room/room.bfs.json \
+  --layout --camera Follow --backend vulkan-software --end .5 -o layout-room.mp4
+# For a project with an authored shot list, replace --camera NAME with --shots
+# and use frame-aligned trim endpoints.
+```
+
+Layout defaults to CPU. On Linux source builds, `--backend vulkan` requests hardware and `--backend vulkan-software` requests software explicitly; neither falls back. Vulkan draws the neutral geometry with the existing Clay pipeline. The host adds only the existing one-pixel white guide, 10% in from each edge (rounded down), to the finished RGB before FFmpeg. The guide does not change dimensions or timestamps, and there is no CPU geometry rasterization on the Vulkan route. Layout keeps its own scene admission: Blender 4.5, saved mesh location keys, and preview-only curve, folded-quad and Bevel support are not enabled. `.blend` uses saved cameras and cuts; projects accept a named camera or `--shots`. Work limits and atomic no-clobber publication are unchanged. Layout is video-only; no Layout preflight, CPU frame-worker option on Vulkan, shot cache, or `auto` selection is added.
+
+Layout 默认使用 CPU。Linux 源码构建可显式用 `--backend vulkan` 请求硬件，或用 `--backend vulkan-software` 请求软件设备，均不回退。Vulkan 沿用白模管线光栅化几何；回读完成后，主机只在交给 FFmpeg 的 RGB 上叠加原有的一像素白框（距各边 10%，向下取整），不在 CPU 上光栅化几何，也不改变尺寸或时间戳。Layout 的准入不变：不开放 Blender 4.5、已保存的网格位移关键帧，以及预览专用的曲线、折叠四边形和 Bevel 扩展。`.blend` 使用保存的摄影机与切镜；原生工程可指定 `--camera NAME` 或使用 `--shots`，后者要求截取边界对齐帧。工作量上限及原子发布、不覆盖既有文件的规则不变。不新增 Layout 静帧、预检、Vulkan 下的 CPU 帧工作线程选项、镜头缓存或 `auto` 选择。
+
+Run `test_vulkan_layout_video.py` with the software test command above. It captures real FFmpeg input, verifies the exact guide against clean Vulkan Clay, and decodes the MP4 independently. Set `BLOODFORGE_TEST_VULKAN_LAYOUT_PRIOR` to an absolute frozen pre-change executable for CPU MP4 byte comparisons. 此测试逐帧比较真实编码输入中的白框及干净白模，并独立解码检查 MP4；可指定改动前的可执行文件，逐字节比对 CPU MP4。软件验证不代表硬件验证。
+
 ## Vulkan submission failure cleanup
 
 A failed submission wait aborts the frame with the original Vulkan error. Unless the device is already known lost, the module makes one 100 ms fence wait to verify completion for cleanup only. If neither completion nor device loss can be established, the session and its Vulkan resources (including Color's descriptor and texture buffer) are left intact until process exit. The CLI prints the error and exits with status 1 after application-level cleanup, bypassing native exit destructors that could race the still-running driver. The still is not published, and normal encoder and staging cleanup still runs for both `.blend` and project clips.
@@ -87,7 +104,7 @@ The dispatch starts in [`core/main.blood`](../core/main.blood), with preview opt
 | `.blend` Color PNG | [`static_color.blood`](../core/static_color.blood) resolves materials and corner UVs. CPU by default; explicit Vulkan rasterizes and samples packed texels in [`color.frag`](../core/native/shaders/color.frag). |
 | `.blend` Clay and unlit Color MP4 | `render_blend_video` in [`blend_video.blood`](../core/blend_video.blood) prepares saved-scene geometry and camera timelines; `publish_preview_video` in [`preview_video.blood`](../core/preview_video.blood) draws and streams RGB to FFmpeg. CPU by default, or explicit Vulkan. |
 | Project Clay MP4 | `draw_project` in [`preview_raster.blood`](../core/preview_raster.blood) evaluates the scene for the selected camera and time. [`preview_video.blood`](../core/preview_video.blood) streams CPU or explicit Vulkan frames through the same FFmpeg pipeline. |
-| `.blend` and project Layout MP4 | CPU only. Project unlit Color is not added. |
+| `.blend` and project Layout MP4 | CPU by default, or explicit Vulkan Clay with the same host-side safe-frame overlay. Layout admission stays narrower than `.blend` Clay. Project unlit Color is not added. |
 | `.blend` and project Lit Color MP4 | [`preview_egl.blood`](../core/preview_egl.blood) and [`project_preview_egl.blood`](../core/project_preview_egl.blood) submit to [`native/preview_egl.c`](../core/native/preview_egl.c), which owns OpenGL geometry, material/texture, lighting/shadow passes and readback. `egl` and `egl-software` remain unchanged; no Vulkan equivalent yet. |
 | `.blend` and project shot-list depth/normals/IDs | `publish_blend_data_pass` in [`blend_depth.blood`](../core/blend_depth.blood) and `publish_project_data` in [`project_data.blood`](../core/project_data.blood) use CPU numeric rasterization and distinct output formats (`.bdepth`, `.bnormals`, `.bids`). No Vulkan support. |
 | `.blend` Beauty PNG and `.blend`/project Finals EXR | [`blend_beauty.blood`](../core/blend_beauty.blood), [`blend_finals.blood`](../core/blend_finals.blood), and [`project_finals.blood`](../core/project_finals.blood) own scene/camera preparation, resume and publication. [`native/beauty.c`](../core/native/beauty.c) owns CPU tracing. Project shot-list Finals can opt into [CUDA](../core/native/finals.cu) or the separate [experimental Vulkan finals module](vulkan-finals.md), verified only on llvmpipe. The Clay raster module does not implement a path tracer. |

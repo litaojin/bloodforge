@@ -309,6 +309,8 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         if !buffered {
             preview_timing(if paired { "raster_pair" } else { stage }, start_raster, true, .Some(i))
         }
+        // Layout keeps its own scene admission but uses Clay pixels on either
+        // backend. Draw the guide only on finished, ordered RGB before encoding.
         if options.layout { preview_safe_frame(mut frame) }
         if !plan.is_empty() {
             plan[shot].rendered += 1
