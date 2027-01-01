@@ -42,6 +42,30 @@ priv fn vulkan_beauty_object(data: [u8], ctx: BlendContext, object: BlendRecord)
     }
 }
 
+priv fn vulkan_beauty_camera(data: [u8], ctx: BlendContext, camera: BlendRecord) fails { StageError } {
+    let dof = blend_embedded(ctx.dna, camera, "dof", "CameraDOFSettings")?
+    if blend_pointer(data, ctx.dna, camera, "adt")? != 0 || (blend_integer(data, ctx.dna, dof, "flag")? & 1) != 0 {
+        fail vulkan_beauty_error("camera optics animation/drivers and depth of field are not supported")
+    }
+}
+
+priv fn vulkan_beauty_mesh_visibility(restrict: i64) fails { StageError } {
+    if (restrict & 2040) != 0 {
+        fail vulkan_beauty_error("nondefault per-ray visibility, holdout and shadow catchers are not supported")
+    }
+}
+
+priv fn vulkan_beauty_shading(beauty: BlendBeauty, stats: BlendPreviewStats, sky: BeautyWorld) fails { StageError } {
+    if beauty.unsupported_lights != 0 { fail vulkan_beauty_error("visible Blender light objects are not supported") }
+    if beauty.unsupported_world || sky.lighting.gradient || sky.camera.gradient {
+        fail vulkan_beauty_error("requires a supported constant World or no World")
+    }
+    if stats.omitted_faces != 0 || beauty.volumes != 0 || beauty.fallback_shaders != 0 || beauty.partial_shaders != 0 ||
+       beauty.fallback_colors != 0 || stats.bad_polys != 0 || beauty.degenerate_triangles != 0 {
+        fail vulkan_beauty_error("requires opaque, untextured surfaces without shader/geometry fallbacks or omitted faces")
+    }
+}
+
 priv fn vulkan_beauty_image(handle: u64, optics: PreviewCamera, matrix: StageMatrix, w: u64, h: u64,
                             tuning: BeautyTuning, sky: BeautyWorld, backend: FinalsBackend)
     -> PreviewFrame needs { BeautyCpu } fails { StageError } {

@@ -125,7 +125,7 @@ priv struct BlendPreparedMesh {
 }
 
 priv fn blend_video_camera(data: [u8], ctx: BlendContext, block: BlendBlock, aspect: f64, first: i64, last: i64,
-                           finals: bool, mut admission: BlendVideoAdmission, move sample_offsets: Vec<u64> = [])
+                           finals: bool, mut admission: BlendVideoAdmission, move sample_offsets: Vec<u64> = [], compute_finals: bool = false)
     -> BlendVideoCamera fails { StageError } {
     let obj = blend_object(data, ctx, block)?
     let name = obj.name
@@ -133,6 +133,10 @@ priv fn blend_video_camera(data: [u8], ctx: BlendContext, block: BlendBlock, asp
     let .Some(ci) = obj.data_block else { fail blend_video_error("$name: requires local Camera data") }
     let camera = ctx.blocks.rows[ci]
     let camera_data = blend_record(ctx.dna, camera, "Camera")?
+    if compute_finals {
+        vulkan_beauty_object(data, ctx, blend_record(ctx.dna, block, "Object")?)?
+        vulkan_beauty_camera(data, ctx, camera_data)?
+    }
     if ctx.blocks.version is .V45 {
         let optics = blend_snapshot_camera(data, ctx, obj, aspect)?
         return blend_camera45(data, ctx, block, camera, optics, name, first, last, finals, mut admission.action_owner,
@@ -165,7 +169,8 @@ priv fn blend_video_camera_view(data: [u8], ctx: BlendContext, block: BlendBlock
 }
 
 priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: BlendRecord,
-                            aspect: f64, switch_cameras: bool, first: i64, last: i64, finals: bool, mut admission: BlendVideoAdmission)
+                            aspect: f64, switch_cameras: bool, first: i64, last: i64, finals: bool, mut admission: BlendVideoAdmission,
+                            compute_finals: bool)
     -> (Vec<BlendVideoCamera>, Vec<BlendCameraCut>) fails { StageError } {
     let cameras: Vec<BlendVideoCamera> = []
     let cuts: Vec<BlendCameraCut> = []
@@ -218,7 +223,7 @@ priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: Bl
         if address == 0 { fail blend_video_error("scene has no saved active camera") }
         let block = blend_id(data, ctx, address, BLEND_OB, "active camera object")?
         blend_video_admission_object(mut admission, block)
-        cameras.push(blend_video_camera(data, ctx, block, aspect, first, last, finals, mut admission)?)
+        cameras.push(blend_video_camera(data, ctx, block, aspect, first, last, finals, mut admission, [], compute_finals)?)
     } else {
         let indices: Map<u64, u64> = Map.new()
         let legacy_finals = finals && ctx.blocks.version is .V45
@@ -235,7 +240,7 @@ priv fn blend_video_cameras(data: [u8], ctx: BlendContext, owner: u64, scene: Bl
                 let index = indices.len()
                 if ctx.blocks.version is .V45 && index >= 128 { fail blend_video_error("camera sampling budget exceeded") }
                 if legacy_finals { deferred.push(block) } else {
-                    let camera = blend_video_camera(data, ctx, block, aspect, first, last, finals, mut admission)?
+                    let camera = blend_video_camera(data, ctx, block, aspect, first, last, finals, mut admission, [], compute_finals)?
                     if camera.view is .Animated(motion) {
                         for curve in motion.curves { keys += curve.keys.len() }
                     }
@@ -295,7 +300,7 @@ priv fn blend_video_material_static(data: [u8], ctx: BlendContext, addr: u64, sa
     }
 }
 
-priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions, allow_preview_geometry: bool, first: i64, frames: u64, mut fonts: u64, diffuse: bool, mut admission: BlendVideoAdmission, finals: bool = false)
+priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, options: PreviewOptions, allow_preview_geometry: bool, first: i64, frames: u64, mut fonts: u64, diffuse: bool, mut admission: BlendVideoAdmission, finals: bool = false, compute_finals: bool = false)
     -> Vec<BlendVideoObject> needs { std.sys.Stdio } fails { StageError } {
     let objects: Vec<BlendVideoObject> = []
     let pose_budget: u64 = 65536
@@ -330,7 +335,19 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
             if kind == 2 && allow_preview_geometry { fail blend_video_curve_error("object animation or drivers") }
             fail blend_video_error("static mesh scenes cannot have object animation outside the cameras")
         }
-        let hidden = (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0
+        let restrict = blend_integer(data, ctx.dna, row, "restrictflag")?
+        let hidden = (restrict & BLEND_OBJECT_HIDE_RENDER) != 0
+        if compute_finals {
+            if hidden {
+                if blend_pointer(data, ctx.dna, row, "adt")? != 0 {
+                    fail finals_error("Vulkan does not support object animation/drivers, even on a render-hidden object")
+                }
+            } else if kind != 11 {
+                // The timeline checks the camera that wins the selected frame.
+                vulkan_beauty_object(data, ctx, row)?
+                if kind == 1 { vulkan_beauty_mesh_visibility(restrict)? }
+            }
+        }
         if hidden && location_track && !legacy_finals {
             admission.action_owner = .Some(ob)
             fail blend_video_error("Blender 5.2 animated meshes must be render-visible")
@@ -942,13 +959,14 @@ priv fn blend_video_raster(camera: PreviewCamera, view: StageMatrix, options: Pr
 }
 
 priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut admission: BlendVideoAdmission,
-                            finals: bool = false)
+                            finals: bool = false, compute_finals: bool = false)
     -> (BlendVideoInput, BlendVideoTimeline, u64, u64) needs { std.sys.Stdio } fails { StageError } {
     if !options.camera.is_empty() { fail blend_video_error("uses the saved active camera or timeline cameras; omit --camera") }
     let ctx = blend_context(data, finals || !options.layout)?
     if !ctx.index.linked.is_empty() { fail blend_video_error("linked Blender IDs are not supported") }
     let dna = ctx.dna
-    let (scene_block, scene, links) = blend_preview_scene(data, ctx)?
+    let (scene_block, scene, layer) = blend_saved_scene(data, ctx)?
+    let links = blend_preview_links(data, ctx, scene_block, scene, layer, compute_finals)?
     if blend_pointer(data, dna, scene, "adt")? != 0 || blend_pointer(data, dna, scene, "set")? != 0 {
         fail blend_video_error("scene animation/drivers and background scenes are not supported")
     }
@@ -960,6 +978,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
         }
     }
     let r = blend_embedded(dna, scene, "r", "RenderData")?
+    if compute_finals { vulkan_beauty_scene(data, ctx, scene_block, scene, r, layer)? }
     let render_mode = blend_integer(data, dna, r, "mode")?
     let fps = blend_integer(data, dna, r, "frs_sec")?
     let first = blend_integer(data, dna, r, "sfra")?
@@ -1001,6 +1020,9 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
     let stop = std.f64.min(available, if candidate/fps.to_f64() < end { candidate + 1.0 } else { candidate })
     if stop <= rounded { fail blend_video_error("video end must follow the aligned start frame") }
     let frames = stop.to_u64() - rounded.to_u64()
+    if compute_finals && frames != 1 {
+        fail finals_error("Vulkan requires exactly one selected frame; trim with --time and --end")
+    }
     if frames > 1800 || width*height > 400000000/frames {
         fail blend_video_error("work limit exceeded (1800 frames, 400 million frame pixels); reduce the time span or resolution")
     }
@@ -1011,7 +1033,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
     let last_frame = first + stop.to_i64() - 1
     // R_NO_CAMERA_SWITCH leaves Scene.camera in effect even if markers exist.
     let (cameras, cuts) = blend_video_cameras(data, ctx, scene_block.owner, scene,
-        width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame, finals, mut admission) catch {
+        width.to_f64()*xasp/(height.to_f64()*yasp), (render_mode & 4096) == 0, first_frame, last_frame, finals, mut admission, compute_finals) catch {
         err => {
             blend_video_failure_context(data, ctx, mut admission)
             fail err
@@ -1039,7 +1061,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
             }
         }
     }
-    let objects = blend_video_objects(data, ctx, links, options, extended_geometry, first_frame, frames, mut fonts, diffuse, mut admission, finals) catch {
+    let objects = blend_video_objects(data, ctx, links, options, extended_geometry, first_frame, frames, mut fonts, diffuse, mut admission, finals, compute_finals) catch {
         err => {
             blend_video_failure_context(data, ctx, mut admission)
             fail err

@@ -165,10 +165,10 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
         }
         if (project || flag != "--camera") && flag != "--width" && flag != "--height" && flag != "--time" &&
            flag != "--spp" && flag != "--depth" && flag != "--threads" && flag != "--output" &&
-           !(project && finals && (flag == "--backend" || flag == "--device")) &&
-           !(!finals && flag == "--backend") &&
+           flag != "--backend" && !(project && finals && flag == "--device") &&
            !(flag == "--exposure" && !finals) && !(flag == "--end" && finals) {
             if project { fail StageError { reason: "unsupported project finals option: $flag" } }
+            if finals { fail StageError { reason: "unsupported native .blend finals option: $flag" } }
             fail StageError { reason: "unsupported native .blend beauty option: $flag" }
         }
         i += 1
@@ -182,6 +182,9 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
         if flag == "--backend" {
             if !finals && value != "cpu" && value != "vulkan" && value != "vulkan-software" {
                 fail StageError { reason: "Beauty --backend expects cpu, vulkan or vulkan-software" }
+            }
+            if finals && !project && value != "cpu" && value != "vulkan" && value != "vulkan-software" {
+                fail StageError { reason: ".blend finals --backend expects cpu, vulkan or vulkan-software" }
             }
             result.backend = match value {
                 "cpu" => .Cpu,
@@ -222,15 +225,16 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
     if !finals && finals_vulkan(result.backend) && seen.contains("--threads") {
         fail StageError { reason: "Vulkan Beauty does not accept --threads" }
     }
+    if finals && finals_vulkan(result.backend) {
+        if seen.contains("--threads") { fail StageError { reason: "Vulkan finals does not accept --threads" } }
+        if seen.contains("--camera") { fail StageError { reason: "Vulkan .blend finals uses the saved timeline; omit --camera" } }
+    }
     if project {
         let cuda = result.backend is .Cuda
         if cuda && (!cuda_uuid(result.device) || seen.contains("--threads")) {
             fail StageError { reason: "CUDA requires --device GPU-<full lowercase UUID> and no --threads" }
         }
         if !cuda && seen.contains("--device") { fail StageError { reason: "--device requires --backend cuda" } }
-        if finals_vulkan(result.backend) && seen.contains("--threads") {
-            fail StageError { reason: "Vulkan finals does not accept --threads" }
-        }
         if !result.preview.shots { fail StageError { reason: "project finals requires --shots" } }
         project_dimensions(mut result.preview, false)?
     }

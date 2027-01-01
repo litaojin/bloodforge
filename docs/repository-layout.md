@@ -64,7 +64,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/blend_beauty.blood`](../core/blend_beauty.blood) | Native beauty CLI and Blender scene assembly. |
 | [`core/blend_beauty_lights.blood`](../core/blend_beauty_lights.blood) | Read saved lights for Beauty. |
 | [`core/blend_beauty_materials.blood`](../core/blend_beauty_materials.blood) | Reads supported materials, packed textures, lights and World settings. |
-| [`core/blend_beauty_vulkan.blood`](../core/blend_beauty_vulkan.blood) | Adapts eligible saved Blender stills to the Vulkan Beauty renderer. |
+| [`core/blend_beauty_vulkan.blood`](../core/blend_beauty_vulkan.blood) | Shares strict saved Blender compute admission and adapts eligible stills to Vulkan Beauty PNG. |
 | [`core/blend_beauty_world.blood`](../core/blend_beauty_world.blood) | Reads supported World backgrounds, directional gradients, and camera-ray branches. |
 | [`core/blend_bevel.blood`](../core/blend_bevel.blood) | Validate static bevel settings. |
 | [`core/blend_bevel_tests.blood`](../core/blend_bevel_tests.blood) | Tests: Validate static bevel settings. |
@@ -234,7 +234,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/fixtures/author_video_bevel_texture.py`](../core/tests/fixtures/author_video_bevel_texture.py) | Generate fixtures for video bevel texture. |
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | Generate fixtures for video poly. |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | Generate fixtures for video quad. |
-| [`core/tests/fixtures/author_vulkan_blend_beauty.py`](../core/tests/fixtures/author_vulkan_blend_beauty.py) | Authors saved Blender fixtures for Vulkan Beauty. |
+| [`core/tests/fixtures/author_vulkan_blend_beauty.py`](../core/tests/fixtures/author_vulkan_blend_beauty.py) | Authors saved Blender fixtures for Vulkan Beauty and the one-frame finals cut. |
 | [`core/tests/fixtures/author_vulkan_blend_normals.py`](../core/tests/fixtures/author_vulkan_blend_normals.py) | Author and reopen a moving, mirrored gear across a Blender camera cut. |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | Scene with no contributing authored light. |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | Saved input for beauty decode exhausted. |
@@ -414,6 +414,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
 | [`core/tests/test_vulkan_blend_beauty.py`](../core/tests/test_vulkan_blend_beauty.py) | Checks Vulkan Beauty radiance, PNG output, and failure handling. |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | Verifies Vulkan `.blend` depth, scene units, cuts, first-opaque visibility, and failure cleanup. |
+| [`core/tests/test_vulkan_blend_finals.py`](../core/tests/test_vulkan_blend_finals.py) | Checks Vulkan Blender linear HDR EXR, saved cut selection, admission and resume. |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | Verifies Vulkan `.blend` object IDs, saved labels, shared meshes, first-opaque winners, trims, and failure cleanup. |
 | [`core/tests/test_vulkan_blend_normals.py`](../core/tests/test_vulkan_blend_normals.py) | Verifies Vulkan `.blend` signed winding normals, depth winners, saved motion and cuts, and atomic failure cleanup. |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay MP4 motion, trim, timestamps, admission and cleanup. |
@@ -443,9 +444,9 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | CLI regression checks: verify candidate shot. |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | Check an unpacked Linux candidate in a minimal userland. |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | Exercise the candidate on a complete shot. |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay and saved Blender unlit Color stills and MP4; explains numeric and mode limits. |
 | [`docs/vulkan-beauty.md`](../docs/vulkan-beauty.md) | Documents the experimental saved Blender Vulkan Beauty route and its limits. |
-| [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | Build and test experimental Vulkan project finals; documents sequence limits, resume and software-only verification. |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay and saved Blender unlit Color stills and MP4; explains numeric and mode limits. |
+| [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | Build and test experimental Vulkan project and saved Blender finals; documents limits, resume and software-only verification. |
 
 ## `examples/autumn`
 

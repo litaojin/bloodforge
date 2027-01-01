@@ -1,10 +1,10 @@
-# Experimental Vulkan project finals
+# Experimental Vulkan finals / 实验性 Vulkan 终稿
 
 This optional Linux source-build feature has been verified only with Mesa llvmpipe software Vulkan. Hardware and release packages have not been qualified.
 
 The default finals renderer is unchanged. The optional Linux module runs the bounded native project integrator as headless Vulkan 1.1 compute. It uses four storage buffers, coherent mapped host/device memory, and manual traversal of the existing host-built BVH; it does not need a window, a graphics queue, or ray-query extensions. The device generates jittered camera rays, two-bounce solid-material transport, and the final sampled escape. At each surface hit it evaluates the point light and traces an any-hit shadow ray from the normal-offset surface to the light. Only opaque geometry closer than the light blocks the contribution. The host prepares the scene and writes the readback as the existing linear float32 EXR.
 
-This slice accepts **1–64 selected frames** of a native project shot list (`.bfs.json --shots`), up to 256 pixels per side, 64 spp, 4,096 triangles, 512 meshes/materials, and exactly `--depth 2`. The complete interval must also fit `frames × width × height × spp × depth ≤ 67,108,864`, even for a sparse probe or resume. It supports opaque untextured solids with zero or one authored `point` light. It samples mesh transforms, the selected camera and its optics at cuts, and the light's world position and linear color × intensity on the project frame clock. Finite `range`, disk emitters, directional/spot lights, and extra lights are refused, even at zero intensity. Exposure and constant indirect environment are supported, distinct from the fixed visible background. The same compute module can also render a [bounded saved Blender Beauty PNG](vulkan-beauty.md); `.blend` EXR finals and automatic backend selection remain unsupported. `--threads` is CPU-only, and `--device` is CUDA-only. There is no fallback.
+The project route accepts **1–64 selected frames** of a native project shot list (`.bfs.json --shots`), up to 256 pixels per side, 64 spp, 4,096 triangles, 512 meshes/materials, and exactly `--depth 2`. The complete interval must also fit `frames × width × height × spp × depth ≤ 67,108,864`, even for a sparse probe or resume. It supports opaque untextured solids with zero or one authored `point` light. It samples mesh transforms, the selected camera and its optics at cuts, and the light's world position and linear color × intensity on the project frame clock. Finite `range`, disk emitters, directional/spot lights, and extra lights are refused, even at zero intensity. Exposure and constant indirect environment are supported, distinct from the fixed visible background. Automatic backend selection remains unsupported. `--threads` is CPU-only, and `--device` is CUDA-only. There is no fallback.
 
 ## Build and run
 
@@ -29,9 +29,25 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
 
 To resume, rerun with the same input, trim, settings and output directory plus `--resume`. `job.txt` binds the backend and renderer to the actual Vulkan device/driver revision and loaded module bytes. An older unlit module refuses point-lit jobs before device initialization; rebuild the module for lighting. A module with different bytes changes the checkpoint identity even for unlit jobs. Resume validates all expected retained EXRs before rendering any missing frames, and never replaces completed files. A failed dispatch publishes no EXR for that frame; previously published frames and the matching checkpoint remain usable. This is process-interruption recovery, not a guarantee of power-loss durability or cross-device checkpoint compatibility.
 
+## Saved Blender single-frame finals / Blender 保存文件单帧终稿
+
+Select **exactly one frame** using the existing `.blend` finals clock (`--time` relative to the saved range start, `--end` exclusive). A saved camera cut can select a different static perspective camera on that frame. The route accepts local Blender 5.2 raw or Zstandard saves, static unparented base meshes and the [Vulkan Beauty shading subset](vulkan-beauty.md): opaque, untextured, isotropic materials; no visible lamp; no World or supported constant World branches with default ray visibility. It does not admit camera or mesh animation, modifiers (including Bevel), shape keys, curves, holdouts or other evaluated geometry. Limits are 1–4,096 triangles, at most 512 materials, 256 pixels per side, 1–64 spp and **`--depth 2`**. Do not pass `--camera`, `--exposure`, `--threads`, `--device` or `--shots`.
+
+沿用 `.blend` 终稿时间轴选择**恰好一帧**（`--time` 相对于保存帧范围的起点，`--end` 不包含终点）。该帧的摄影机切换标记可选中另一台静态透视摄影机。支持本地 Blender 5.2 原始或 Zstandard 保存文件、无父级的静态基础网格，以及 [Vulkan Beauty 着色子集](vulkan-beauty.md)：不透明、无纹理、各向同性材质；无可渲染灯光；无 World，或使用默认射线可见性的受支持常量 World 分支。不支持摄影机或网格动画、修改器（包括 Bevel）、形态键、曲线、遮罩或其他需求值的几何。限制为 1–4,096 个三角形、最多 512 个材质、每边最多 256 像素、每像素 1–64 个样本，且必须指定 **`--depth 2`**。不要传入 `--camera`、`--exposure`、`--threads`、`--device` 或 `--shots`。
+
+```sh
+VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+  bin/bloodforge stage finals core/tests/fixtures/beauty-indirect.blend \
+  --end .01 --width 97 --height 65 --spp 32 --depth 2 --backend vulkan-software -o output
+```
+
+This writes `frame-000000.exr` as linear float32 RGB (Rec.709 primaries, D65), with no Beauty tone mapping, display transfer or exposure adjustment. `--probe` traces the selected frame without writing a job. Unsupported state is rejected before device or job access. Resume requires identical source file bytes—even when raw and Zstandard saves decode identically—and identical effective settings, renderer, loaded module and device/driver. A readback failure leaves no partial EXR and does not fall back to CPU. This single-frame lane has been verified on Mesa llvmpipe only.
+
+输出 `frame-000000.exr` 为线性 float32 RGB（Rec.709 原色、D65），不应用 Beauty 的色调映射、显示传递函数或曝光调整。`--probe` 实际追踪所选帧，但不会写入任务。场景状态不受支持时，在访问设备或任务目录前拒绝。续渲要求源文件字节完全一致（原始与压缩文件即使解码相同也不能互换），并要求有效设置、渲染器、已加载模块和设备／驱动均一致。回读失败不发布部分 EXR，也不回退至 CPU。此单帧路径仅在 Mesa llvmpipe 上验证。
+
 ## Developer checks
 
-`BLOODFORGE_TEST_VULKAN_ICD` opts `test_vulkan_finals` into software Vulkan. Set `BLOODFORGE_CORE` to the absolute test binary. The tests run the CLI with an empty tool path and decode EXR independently. Set `BLOODFORGE_TEST_B3SUM` to the absolute `b3sum` executable if it is not on the test runner's PATH. Use `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` if available. Optional controls:
+`BLOODFORGE_TEST_VULKAN_ICD` opts `test_vulkan_finals` and `test_vulkan_blend_finals` into software Vulkan. Set `BLOODFORGE_CORE` to the absolute test binary. The tests run the CLI with an empty tool path and decode EXR independently. For the saved cut/optics control, set `BLENDER52_LTS` to Blender 5.2.6. The raw/Zstandard parity control also uses `zstd` if available on the test runner's PATH. Set `BLOODFORGE_TEST_B3SUM` to the absolute `b3sum` executable if it is not on the test runner's PATH. Use `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` if available. Optional controls:
 
 - Compile a second module with `-DBF_VKF_TILE_ROWS=9` in `VULKAN_CPPFLAGS` and a different `VULKAN_OUT`; point `BLOODFORGE_TEST_VULKAN_RETILE_SO` at it. The 65×67 test requires identical rows, but refuses a cross-module resume.
 - Compile `core/tests/vulkan_finals_faults.c` as an independent shared object (`-shared -fPIC`, the Vulkan header include path, and `-ldl`). Point `BLOODFORGE_TEST_VULKAN_FAULT_SO` at it to exercise admission limits and early and late timeout/device-loss responses. These inject the return status after a real fence completes; they do not assert that the software driver actually hung or lost a device.
@@ -41,5 +57,5 @@ To resume, rerun with the same input, trim, settings and output directory plus `
 - The sequence tests compare offset-trim scanlines across two cuts with independently checked moving landmarks, verify a real stopped job excludes a competing resume, then force `SIGKILL`. They validate the retained prefix, require unchanged inode/mtime/ctime and file digests on resume, and compare every EXR and checkpoint with an uninterrupted run.
 
 ```sh
-PYTHONPATH=core/tests python3 -m unittest -v test_vulkan_finals
+PYTHONPATH=core/tests python3 -m unittest -v test_vulkan_finals test_vulkan_blend_finals
 ```
