@@ -7,6 +7,7 @@
 #include "clay_frag.h"
 #include "color_vert.h"
 #include "color_frag.h"
+#include "linear_depth_frag.h"
 
 #define CLAY_COLOR VK_FORMAT_R8G8B8A8_UNORM
 #define CLAY_DEPTH VK_FORMAT_D32_SFLOAT
@@ -94,7 +95,7 @@ static VkBool32 supports_image(VkPhysicalDevice p, VkFormat format, VkImageUsage
 }
 
 static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w, uint32_t h,
-    VkPhysicalDevice *selected, VkPhysicalDeviceProperties *properties, uint32_t *family)
+    VkFormat color_format, VkPhysicalDevice *selected, VkPhysicalDeviceProperties *properties, uint32_t *family)
 {
     uint32_t count = 0;
     VkResult r = vkEnumeratePhysicalDevices(instance, &count, NULL);
@@ -113,7 +114,7 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
             continue;
         if (w > l->maxFramebufferWidth || h > l->maxFramebufferHeight ||
             w > l->maxViewportDimensions[0] || h > l->maxViewportDimensions[1] ||
-            !supports_image(p, CLAY_COLOR, COLOR_USAGE, w, h) ||
+            !supports_image(p, color_format, COLOR_USAGE, w, h) ||
             !supports_image(p, CLAY_DEPTH, DEPTH_USAGE, w, h)) continue;
         uint32_t queues = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(p, &queues, NULL);
@@ -137,6 +138,13 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
 
 #define VK(call) do { step = #call; result = (call); if (result != VK_SUCCESS) goto done; } while (0)
 
+typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH } RasterMode;
+
+static const char *raster_name(RasterMode mode)
+{
+    return mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" : "Clay";
+}
+
 typedef struct {
     VkInstance instance;
     VkDevice d;
@@ -152,7 +160,8 @@ typedef struct {
     VkCommandPool pool;
     VkCommandBuffer cmd;
     VkFence fence;
-    VkBool32 pending, is_color;
+    VkBool32 pending;
+    RasterMode mode;
     uint8_t image_present[BF_PREVIEW_TEXTURE_LIMIT];
     Attachment color, depth;
     HostBuffer vb, readback, images;
@@ -203,22 +212,25 @@ void bf_vulkan_session_close_v1(void *session)
     free(s);
 }
 
-static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, VkBool32 is_color,
+static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMode mode,
     void **session, char *info)
 {
+    const VkBool32 is_color = mode == RASTER_COLOR;
+    const VkBool32 is_depth = mode == RASTER_LINEAR_DEPTH;
+    const VkFormat color_format = is_depth ? VK_FORMAT_R32_SFLOAT : CLAY_COLOR;
     const uint64_t pixels = (uint64_t)w * h;
     *session = NULL;
     if ((backend != 1 && backend != 2) || !w || !h || w > 8192 || h > 8192 ||
         pixels > 16777216) {
-        snprintf(info, BF_VULKAN_INFO, "invalid %s buffer layout or dimensions", is_color ? "Color" : "Clay");
+        snprintf(info, BF_VULKAN_INFO, "invalid %s buffer layout or dimensions", raster_name(mode));
         return BF_VK_FAILED;
     }
     ClaySession *s = calloc(1, sizeof(*s));
     if (!s) {
-        snprintf(info, BF_VULKAN_INFO, "unable to allocate a %s session", is_color ? "Color" : "Clay");
+        snprintf(info, BF_VULKAN_INFO, "unable to allocate a %s session", raster_name(mode));
         return BF_VK_FAILED;
     }
-    s->is_color = is_color;
+    s->mode = mode;
     VkPhysicalDevice p = VK_NULL_HANDLE;
     VkDevice d = VK_NULL_HANDLE;
     uint32_t family = 0;
@@ -229,14 +241,16 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, VkBool32 
     const char *step;
 
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = is_color ? "BloodForge Color" : "BloodForge Clay", .apiVersion = VK_API_VERSION_1_0 };
+        .pApplicationName = is_depth ? "BloodForge Linear Depth" : is_color ? "BloodForge Color" : "BloodForge Clay",
+        .apiVersion = VK_API_VERSION_1_0 };
     VkInstanceCreateInfo instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app };
     VK(vkCreateInstance(&instance_info, NULL, &s->instance));
-    VK(select_device(s->instance, backend, w, h, &p, &properties, &family));
+    VK(select_device(s->instance, backend, w, h, color_format, &p, &properties, &family));
     if (!p) {
         status = BF_VK_NO_DEVICE;
-        snprintf(info, BF_VULKAN_INFO, "graphics queue and offscreen color/depth formats required");
+        snprintf(info, BF_VULKAN_INFO, "%s", is_depth ? "graphics queue and R32_SFLOAT/D32_SFLOAT attachments required"
+                                                       : "graphics queue and offscreen color/depth formats required");
         goto done;
     }
     float priority = 1.0f;
@@ -250,12 +264,12 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, VkBool32 
     vkGetPhysicalDeviceMemoryProperties(p, &s->memory);
 
     s->extent = (VkExtent3D){w, h, 1};
-    VK(attachment(d, &s->memory, s->extent, CLAY_COLOR, COLOR_USAGE, VK_IMAGE_ASPECT_COLOR_BIT, &s->color));
+    VK(attachment(d, &s->memory, s->extent, color_format, COLOR_USAGE, VK_IMAGE_ASPECT_COLOR_BIT, &s->color));
     VK(attachment(d, &s->memory, s->extent, CLAY_DEPTH, DEPTH_USAGE, VK_IMAGE_ASPECT_DEPTH_BIT, &s->depth));
     VK(host_buffer(d, &s->memory, pixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &s->readback));
 
     VkAttachmentDescription attachments[] = {
-        { .format = CLAY_COLOR, .samples = VK_SAMPLE_COUNT_1_BIT, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        { .format = color_format, .samples = VK_SAMPLE_COUNT_1_BIT, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
           .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
           .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
           .finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL },
@@ -285,8 +299,8 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, VkBool32 
         .codeSize = is_color ? sizeof(bf_color_vert) : sizeof(bf_clay_vert),
         .pCode = is_color ? bf_color_vert : bf_clay_vert };
     VK(vkCreateShaderModule(d, &shader, NULL, &vert));
-    shader.codeSize = is_color ? sizeof(bf_color_frag) : sizeof(bf_clay_frag);
-    shader.pCode = is_color ? bf_color_frag : bf_clay_frag;
+    shader.codeSize = is_depth ? sizeof(bf_linear_depth_frag) : is_color ? sizeof(bf_color_frag) : sizeof(bf_clay_frag);
+    shader.pCode = is_depth ? bf_linear_depth_frag : is_color ? bf_color_frag : bf_clay_frag;
     VK(vkCreateShaderModule(d, &shader, NULL, &frag));
     VkPipelineShaderStageCreateInfo stages[] = {
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -314,8 +328,8 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, VkBool32 
         .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT };
     VkPipelineDepthStencilStateCreateInfo ds = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .depthTestEnable = VK_TRUE, .depthWriteEnable = VK_TRUE, .depthCompareOp = VK_COMPARE_OP_GREATER };
-    VkPipelineColorBlendAttachmentState blend_att = { .colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
-        VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT };
+    VkPipelineColorBlendAttachmentState blend_att = { .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | (is_depth ? 0 :
+        VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT) };
     VkPipelineColorBlendStateCreateInfo blend = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .attachmentCount = 1, .pAttachments = &blend_att };
     VkPipelineLayoutCreateInfo layout_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
@@ -366,7 +380,13 @@ done:
 __attribute__((visibility("default")))
 uint32_t bf_vulkan_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
-    return session_open(backend, w, h, VK_FALSE, session, info);
+    return session_open(backend, w, h, RASTER_CLAY, session, info);
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_depth_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
+{
+    return session_open(backend, w, h, RASTER_LINEAR_DEPTH, session, info);
 }
 
 /* One compact, shader-readable store for the referenced decoded images.
@@ -451,7 +471,7 @@ uint32_t bf_vulkan_color_session_open_v1(uint32_t backend, uint32_t w, uint32_t 
         snprintf(info, BF_VULKAN_INFO, "invalid Color image table");
         return BF_VK_FAILED;
     }
-    uint32_t status = session_open(backend, w, h, VK_TRUE, session, info);
+    uint32_t status = session_open(backend, w, h, RASTER_COLOR, session, info);
     if (status != BF_VK_OK) return status;
     status = stage_color_images(*session, images, image_count, info);
     if (status != BF_VK_OK) {
@@ -462,22 +482,25 @@ uint32_t bf_vulkan_color_session_open_v1(uint32_t backend, uint32_t w, uint32_t 
 }
 
 static uint32_t session_draw(void *session, const float *vertices, uint64_t count,
-    uint8_t *rgb, uint64_t rgb_size, char *info)
+    uint8_t *output, uint64_t output_size, char *info)
 {
     ClaySession *s = session;
-    const char *mode = s->is_color ? "Color" : "Clay";
-    const uint32_t stride = s->is_color ? BF_VULKAN_COLOR_STRIDE : 4;
-    const uint64_t max_floats = s->is_color ? BF_VULKAN_COLOR_MAX_FLOATS : BF_VULKAN_MAX_FLOATS;
+    const char *mode = raster_name(s->mode);
+    const VkBool32 is_color = s->mode == RASTER_COLOR;
+    const VkBool32 is_depth = s->mode == RASTER_LINEAR_DEPTH;
+    const uint32_t stride = is_color ? BF_VULKAN_COLOR_STRIDE : 4;
+    const uint64_t max_floats = is_color ? BF_VULKAN_COLOR_MAX_FLOATS : BF_VULKAN_MAX_FLOATS;
     if (s->pending) {
         snprintf(info, BF_VULKAN_INFO, "%s session quarantined: previous submission completion unknown", mode);
         return BF_VK_FAILED;
     }
     const uint64_t pixels = (uint64_t)s->extent.width * s->extent.height;
-    if (!rgb || rgb_size != 3 * pixels || (count && !vertices) || count > max_floats || count % (3 * stride)) {
+    if (!output || output_size != (is_depth ? 4 : 3) * pixels ||
+        (count && !vertices) || count > max_floats || count % (3 * stride)) {
         snprintf(info, BF_VULKAN_INFO, "invalid %s buffer layout or dimensions", mode);
         return BF_VK_FAILED;
     }
-    if (s->is_color) {
+    if (is_color) {
         for (uint64_t i = 7; i < count; i += BF_VULKAN_COLOR_STRIDE) {
             const float value = vertices[i];
             if (value != 0 && (!(value >= 1 && value <= BF_PREVIEW_TEXTURE_LIMIT) ||
@@ -520,6 +543,7 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VK(vkBeginCommandBuffer(cmd, &begin));
     VkClearValue clear[] = {{.color.float32 = {28/255.0f, 31/255.0f, 38/255.0f, 1}}, {.depthStencil = {0, 0}}};
+    if (is_depth) clear[0] = (VkClearValue){0};
     VkRenderPassBeginInfo drawing = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = s->pass, .framebuffer = s->fb,
         .renderArea = {{0, 0}, {s->extent.width, s->extent.height}}, .clearValueCount = 2, .pClearValues = clear };
@@ -527,7 +551,7 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
     if (count) {
         const VkDeviceSize offset = 0;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->pipeline);
-        if (s->is_color)
+        if (is_color)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->layout, 0, 1, &s->images_set, 0, NULL);
         vkCmdBindVertexBuffers(cmd, 0, 1, &s->vb.buffer, &offset);
         vkCmdDraw(cmd, (uint32_t)(count / stride), 1, 0, 0);
@@ -570,8 +594,21 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
         range.memory = s->readback.memory;
         VK(vkInvalidateMappedMemoryRanges(d, 1, &range));
     }
-    const uint8_t *rgba = mapped;
-    for (uint64_t i = 0; i < pixels; ++i) memcpy(rgb + 3*i, rgba + 4*i, 3);
+    const uint8_t *source = mapped;
+    if (is_depth) {
+        for (uint64_t i = 0; i < pixels; ++i) {
+            uint32_t bits;
+            memcpy(&bits, source + 4*i, sizeof(bits));
+            if (bits >= UINT32_C(0x7f800000)) {
+                vkUnmapMemory(d, mapped_memory);
+                snprintf(info, BF_VULKAN_INFO, "linear depth readback is outside positive finite binary32 range");
+                return BF_VK_FAILED;
+            }
+            for (unsigned b = 0; b < 4; ++b) output[4*i+b] = (uint8_t)(bits >> (8*b));
+        }
+    } else {
+        for (uint64_t i = 0; i < pixels; ++i) memcpy(output + 3*i, source + 4*i, 3);
+    }
     vkUnmapMemory(d, mapped_memory);
     return BF_VK_OK;
 

@@ -86,26 +86,31 @@ priv fn project_data_manifest(project: StageProject, cameras: Vec<PreviewCamera>
 }
 
 priv fn write_project_data(staging: std.sys.AtomicFile, manifest: std.bytes.Bytes, layout: DataLayout,
-                           doc: std.json.DocNode, project: StageProject, cameras: Vec<PreviewCamera>, first: u64, options: PreviewOptions)
-    needs { std.sys.Fs, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+                           doc: std.json.DocNode, project: StageProject, cameras: Vec<PreviewCamera>, first: u64,
+                           options: PreviewOptions, session: u64)
+    needs { std.sys.Fs, PreviewTextureRead, BeautyCpu } fails { StageError, std.sys.IoError } {
     write_data_header(staging, manifest, layout.magic)?
     let remaining = PREVIEW_CANDIDATE_PIXELS
     for i in 0..cameras.len() {
-        let raster = video_raster_buffers(options, remaining)
+        let raster = if session == 0 { video_raster_buffers(options, remaining) }
+                     else { vulkan_project_depth_raster(options, remaining) }
         draw_project(mut raster, doc, project, cameras[i], project_frame_time(first, i, project.fps), true)?
         remaining -= raster.samples
-        write_data_frame(staging, layout, options, raster, cameras[i].near)?
+        if session == 0 { write_data_frame(staging, layout, options, raster, cameras[i].near)? }
+        else { write_vulkan_project_depth(staging, layout, options, move raster, cameras[i], session)? }
     }
 }
 
 priv fn publish_project_data(doc: std.json.DocNode, project: StageProject, cameras: Vec<PreviewCamera>, first: u64, options: PreviewOptions)
-    needs { std.sys.Fs, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, PreviewTextureRead, BeautyCpu } fails { StageError, std.sys.IoError } {
     check_project_data_work(project, cameras.len(), options)?
     let layout = data_layout(options)
     let manifest = project_data_manifest(project, cameras, first, options, layout.frame_bytes)?
     check_data_size(layout, manifest, cameras.len(), options)?
+    let session = if options.vulkan_backend == 0 { 0 } else { vulkan_project_depth_open(options)? }
+    defer { if session != 0 { BeautyCpu.vulkan_close(session) } }
     let staging = std.sys.AtomicFile.create(options.output, 384)?
-    write_project_data(staging, manifest, layout, doc, project, cameras, first, options) catch {
+    write_project_data(staging, manifest, layout, doc, project, cameras, first, options, session) catch {
         err => {
             std.sys.AtomicFile.abort(move staging)
             fail err

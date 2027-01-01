@@ -84,6 +84,7 @@ priv fn vulkan_result(status: u32, backend: u32, info: [u8], mode: str = "Clay")
     }
     if status == 7 { fail StageError { reason: "optional Vulkan module lacks the Color snapshot ABI (bf_vulkan_color_v1); rebuild it with make vulkan" } }
     if status == 9 { fail StageError { reason: "optional Vulkan module lacks the Color video session ABI; rebuild it with make vulkan" } }
+    if status == 10 { fail StageError { reason: "optional Vulkan module lacks the linear depth session ABI; rebuild it with make vulkan" } }
     if status != 0 { fail StageError { reason: "Vulkan $mode render failed: $detail (no fallback)" } }
     move detail
 }
