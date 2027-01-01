@@ -427,7 +427,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | CLI regression checks: verify candidate shot. |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | Check an unpacked Linux candidate in a minimal userland. |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | Exercise the candidate on a complete shot. |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay stills and MP4 and unlit Color PNG; explains numeric and mode limits. |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay and saved Blender unlit Color stills and MP4; explains numeric and mode limits. |
 | [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | Build and test experimental Vulkan project finals; documents sequence limits, resume and software-only verification. |
 
 ## `examples/autumn`

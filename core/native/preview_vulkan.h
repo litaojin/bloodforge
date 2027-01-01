@@ -12,6 +12,7 @@
 #define BF_VULKAN_RENDER "bf_vulkan_draw_v1"
 #define BF_VULKAN_COLOR "bf_vulkan_color_v1"
 #define BF_VULKAN_SESSION_OPEN "bf_vulkan_session_open_v1"
+#define BF_VULKAN_COLOR_SESSION_OPEN "bf_vulkan_color_session_open_v1"
 #define BF_VULKAN_SESSION_DRAW "bf_vulkan_session_draw_v1"
 #define BF_VULKAN_SESSION_CLOSE "bf_vulkan_session_close_v1"
 #define BF_VULKAN_INFO 320
@@ -21,7 +22,7 @@
 enum { BF_VK_OK = 0, BF_VK_MODULE_MISSING, BF_VK_NO_DEVICE, BF_VK_FAILED,
        BF_VK_MODULE_LOAD_FAILED, BF_VK_MODULE_BAD_ABI, BF_VK_MODULE_NO_SESSION, BF_VK_MODULE_NO_COLOR,
        /* Outstanding driver work may race ordinary process-exit destructors. */
-       BF_VK_QUARANTINED, BF_VK_NO_DRIVER };
+       BF_VK_QUARANTINED, BF_VK_MODULE_NO_COLOR_SESSION, BF_VK_NO_DRIVER };
 typedef uint32_t (*BfVulkanDraw)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, uint8_t *rgb, uint64_t rgb_size, char *info);
 /* A session is serial, fixed-size and bound to one device. Discard it after any failed draw. */
@@ -36,6 +37,10 @@ typedef void (*BfVulkanSessionClose)(void *session);
  * Sparse, 0-based image array; texels are top-first sRGB bytes. The module
  * copies all borrowed data before submitting any commands. */
 typedef struct { const uint8_t *rgb; uint32_t w, h; } BfVulkanColorImage;
+/* The Color session copies immutable images on open, and uses the same draw
+ * and close ABI as Clay. Future frames must only reference staged image IDs. */
+typedef uint32_t (*BfVulkanColorSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
+    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info);
 typedef uint32_t (*BfVulkanColor)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, const BfVulkanColorImage *images, uint32_t image_count,
     uint8_t *rgb, uint64_t rgb_size, char *info);

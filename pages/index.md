@@ -55,7 +55,9 @@ bin/bloodforge capabilities --json
 
 如果 `SIGINT` 或 `SIGTERM` 中断 FFmpeg 探测，BloodForge 会先清理自身启动的 FFmpeg 进程组，再由该信号终止，不输出报告。收到 `SIGKILL` 时无法执行清理；主动离开该进程组的辅助进程也不在清理范围内。
 
-JSON v1 包含 `schema_version`、`backends`、`encoder` 和 `modes`。用后端 `id` 和模式的 `(id, backend)` 作为键。每种模式列出命令 `route`、输入 `inputs`（`blend`、`project` 或 `project-shots`）、输出 `output`、状态 `status`、原因 `reason`、说明 `detail` 和输入准入 `input_admission`。后端或编码器都可能阻止该模式，两项检查结果可单独查看。Vulkan 光栅化后端摘要取自白模静帧；彩色静帧和白模视频会分别检查各自的绘制和会话路径。`ready` 表示内置或通过小规模探测，`unsupported` 表示环境条件不满足，`unverified` 表示未检查或未能确认。自动化应匹配 `reason`，而非说明文字 `detail` 或设备名称。生成报告即退出 0，即使部分模式不可用；用法错误退出 2 且不输出报告。
+JSON v1 包含 `schema_version`、`backends`、`encoder` 和 `modes`。用后端 `id` 和模式的 `(id, backend)` 作为键。每种模式列出命令 `route`、输入 `inputs`（`blend`、`project` 或 `project-shots`）、输出 `output`、状态 `status`、原因 `reason`、说明 `detail` 和输入准入 `input_admission`。后端或编码器都可能阻止该模式，两项检查结果可单独查看。Vulkan 光栅化后端摘要取自白模静帧；彩色静帧、白模视频和彩色视频分别检查各自的绘制或会话路径。`ready` 表示内置或通过小规模探测，`unsupported` 表示环境条件不满足，`unverified` 表示未检查或未能确认。自动化应匹配 `reason`，而非说明文字 `detail` 或设备名称。生成报告即退出 0，即使部分模式不可用；用法错误退出 2 且不输出报告。
+
+`.blend` 彩色 MP4 的两个条目（`color-video`，后端为 `vulkan-raster` 或 `vulkan-raster-software`）要求在同一个彩色视频会话中用合成的打包纹理绘制并回读两帧 8×8 图像，确认两帧均符合预期（每个后端限时四秒），并通过独立的 FFmpeg 编解码检查。旧模块可能通过白模视频和彩色静帧探测，却缺少彩色视频会话 ABI；可用 `make vulkan` 重新构建。这只验证当前环境，不保证任何指定场景能通过准入，也不表示默认选择 Vulkan。
 
 对于 Vulkan 终稿，`finals-frame` 报告单帧微型计算探测结果。`finals-sequence` 列出[有明确限额的原生工程渲染路径](../docs/vulkan-finals.md)，但即使单帧就绪，序列仍为 `unverified`（`not_probed`）：本命令不验证序列准入、发布或续跑。前置条件的诊断见对应的计算后端条目。软件 Vulkan 的结果不能证明硬件可用。
 

@@ -153,6 +153,7 @@ typedef struct {
     VkCommandBuffer cmd;
     VkFence fence;
     VkBool32 pending, is_color;
+    uint8_t image_present[BF_PREVIEW_TEXTURE_LIMIT];
     Attachment color, depth;
     HostBuffer vb, readback, images;
     uint64_t capacity;
@@ -392,6 +393,7 @@ static uint32_t stage_color_images(ClaySession *s, const BfVulkanColorImage *ima
             return BF_VK_FAILED;
         }
         texels += pixels;
+        s->image_present[i] = 1;
         header[3*i] = size;
         header[3*i+1] = im->w;
         header[3*i+2] = im->h;
@@ -446,6 +448,25 @@ done:
     return BF_VK_FAILED;
 }
 
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_color_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
+{
+    *session = NULL;
+    if (image_count > BF_PREVIEW_TEXTURE_LIMIT || (image_count && !images)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid Color image table");
+        return BF_VK_FAILED;
+    }
+    uint32_t status = session_open(backend, w, h, VK_TRUE, session, info);
+    if (status != BF_VK_OK) return status;
+    status = stage_color_images(*session, images, image_count, info);
+    if (status != BF_VK_OK) {
+        bf_vulkan_session_close_v1(*session);
+        *session = NULL;
+    }
+    return status;
+}
+
 static uint32_t session_draw(void *session, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, char *info)
 {
@@ -461,6 +482,16 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
     if (!rgb || rgb_size != 3 * pixels || (count && !vertices) || count > max_floats || count % (3 * stride)) {
         snprintf(info, BF_VULKAN_INFO, "invalid %s buffer layout or dimensions", mode);
         return BF_VK_FAILED;
+    }
+    if (s->is_color) {
+        for (uint64_t i = 7; i < count; i += BF_VULKAN_COLOR_STRIDE) {
+            const float value = vertices[i];
+            if (value != 0 && (!(value >= 1 && value <= BF_PREVIEW_TEXTURE_LIMIT) ||
+                               value != (uint32_t)value || !s->image_present[(uint32_t)value-1])) {
+                snprintf(info, BF_VULKAN_INFO, "invalid Color image ID");
+                return BF_VK_FAILED;
+            }
+        }
     }
     VkDevice d = s->d;
     VkCommandBuffer cmd = s->cmd;
@@ -580,24 +611,10 @@ uint32_t bf_vulkan_color_v1(uint32_t backend, uint32_t w, uint32_t h,
     const float *vertices, uint64_t count, const BfVulkanColorImage *images, uint32_t image_count,
     uint8_t *rgb, uint64_t rgb_size, char *info)
 {
-    if (image_count > BF_PREVIEW_TEXTURE_LIMIT || (image_count && !images) ||
-        (count && !vertices) || count > BF_VULKAN_COLOR_MAX_FLOATS || count % (3 * BF_VULKAN_COLOR_STRIDE)) {
-        snprintf(info, BF_VULKAN_INFO, "invalid Color buffer layout");
-        return BF_VK_FAILED;
-    }
-    for (uint64_t i = 7; i < count; i += BF_VULKAN_COLOR_STRIDE) {
-        const float value = vertices[i];
-        if (value != 0 && (!(value >= 1 && value <= image_count) || value != (uint32_t)value ||
-                           !images[(uint32_t)value-1].rgb)) {
-            snprintf(info, BF_VULKAN_INFO, "invalid Color image ID");
-            return BF_VK_FAILED;
-        }
-    }
     void *session = NULL;
-    uint32_t status = session_open(backend, w, h, VK_TRUE, &session, info);
+    uint32_t status = bf_vulkan_color_session_open_v1(backend, w, h, images, image_count, &session, info);
     if (status != BF_VK_OK) return status;
-    status = stage_color_images(session, images, image_count, info);
-    if (status == BF_VK_OK) status = session_draw(session, vertices, count, rgb, rgb_size, info);
+    status = session_draw(session, vertices, count, rgb, rgb_size, info);
     bf_vulkan_session_close_v1(session);
     return status;
 }

@@ -75,9 +75,12 @@ priv fn capabilities_encoder() -> CapabilityCheck needs { CapabilitiesNative } {
 priv fn capability_mode(id: str, route: str, move inputs: Vec<str>, output: str,
                         backend: CapabilityCheck, encoder: CapabilityCheck) -> CapabilityMode {
     let gate = if output == "mp4" && backend.status == "ready" { encoder } else { backend }
+    let detail = if id == "color-video" && backend.reason == "probe_verified" && gate.status == "ready" {
+        "${backend.detail}; ${gate.detail}"
+    } else { gate.detail.clone() }
     CapabilityMode { id: id.clone(), route: route.clone(), inputs: move inputs, output: output.clone(),
                      backend: backend.id.clone(), status: gate.status.clone(),
-                     reason: gate.reason.clone(), detail: gate.detail.clone(), input_admission: "input-dependent" }
+                     reason: gate.reason.clone(), detail, input_admission: "input-dependent" }
 }
 
 priv fn capabilities_report() -> CapabilityReport needs { CapabilitiesNative } {
@@ -108,6 +111,7 @@ priv fn capabilities_report() -> CapabilityReport needs { CapabilitiesNative } {
         let color = capability_graphics(raster_id, 2, software.to_u32())
         let video = capability_graphics(raster_id, 3, software.to_u32())
         let compute = capability_graphics("vulkan-compute$suffix", 4, software.to_u32())
+        let color_video = capability_graphics(raster_id, 5, software.to_u32())
         modes.push(capability_mode("lit-color-video", "stage video --lit-color --backend egl$suffix",
                                    ["blend", "project"], "mp4", egl, encoder))
         modes.push(capability_mode("clay-still", "stage snapshot --clay --backend vulkan$suffix",
@@ -116,6 +120,8 @@ priv fn capabilities_report() -> CapabilityReport needs { CapabilitiesNative } {
                                    ["blend"], "png", color, encoder))
         modes.push(capability_mode("clay-video", "stage video --clay --backend vulkan$suffix",
                                    ["blend", "project"], "mp4", video, encoder))
+        modes.push(capability_mode("color-video", "stage video --color --backend vulkan$suffix",
+                                   ["blend"], "mp4", color_video, encoder))
         modes.push(capability_mode("finals-frame", "stage finals --backend vulkan$suffix",
                                    ["project-shots"], "exr-single-frame", compute, encoder))
         // The synthetic compute probe does not run a Stage sequence or publish EXRs.

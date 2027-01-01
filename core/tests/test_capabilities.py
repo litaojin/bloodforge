@@ -57,7 +57,13 @@ class CapabilitiesTests(unittest.TestCase):
                              ('stage finals --backend vulkan' + suffix, ['project-shots'], 'exr-sequence'))
             self.assertEqual((mode['status'], mode['reason']), ('unverified', 'not_probed'))
             self.assertIn('Single-frame', mode['detail'])
-        self.assertEqual(len(modes), 23)
+        for suffix in ('', '-software'):
+            key = ('color-video', 'vulkan-raster' + suffix)
+            self.assertIn(key, modes)
+            mode = modes[key]
+            self.assertEqual((mode['route'], mode['inputs'], mode['output']),
+                             ('stage video --color --backend vulkan' + suffix, ['blend'], 'mp4'))
+        self.assertEqual(len(modes), 25)
         for check in list(backends.values()) + [report['encoder']]:
             self.assertEqual(set(check), {'id', 'kind', 'status', 'reason', 'detail'})
             self.assertIn(check['status'], {'ready', 'unsupported', 'unverified'})
@@ -80,6 +86,9 @@ class CapabilitiesTests(unittest.TestCase):
         for key in ('vulkan-raster', 'vulkan-raster-software', 'vulkan-compute', 'vulkan-compute-software'):
             self.assertEqual((backends[key]['status'], backends[key]['reason']),
                              ('unsupported', absent_reason), key)
+        for key in ('vulkan-raster', 'vulkan-raster-software'):
+            self.assertEqual((modes['color-video', key]['status'], modes['color-video', key]['reason']),
+                             ('unsupported', absent_reason))
         for key in ('clay-still', 'color-still', 'beauty-still', 'linear-depth', 'camera-normals',
                     'object-ids', 'finals-sequence'):
             self.assertEqual((modes[key, 'cpu']['status'], modes[key, 'cpu']['reason']),
@@ -92,6 +101,7 @@ class CapabilitiesTests(unittest.TestCase):
         self.assertIn('stage preflight', report.stdout)
         self.assertIn('ffmpeg_not_found', report.stdout)
         self.assertIn('linear-depth', report.stdout)
+        self.assertIn('stage video --color --backend vulkan-software', report.stdout)
 
     def test_usage_does_not_emit_report(self):
         p = self.run_cli('--json', '--json', code=2)
@@ -340,6 +350,8 @@ class CapabilitiesTests(unittest.TestCase):
             self.assertEqual((backends[lane]['status'], backends[lane]['reason']),
                              ('unsupported', 'device_unavailable'), backends[lane])
         self.assertEqual(modes['clay-video', 'vulkan-raster']['reason'], 'device_unavailable')
+        for key in ('vulkan-raster', 'vulkan-raster-software'):
+            self.assertEqual(modes['color-video', key]['reason'], 'device_unavailable')
         self.assertEqual(modes['clay-still', 'cpu']['reason'], 'built_in')
 
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD'), 'requires built modules and a named Mesa ICD')
@@ -357,7 +369,51 @@ class CapabilitiesTests(unittest.TestCase):
         self.assertEqual(modes['clay-still', 'vulkan-raster-software']['status'], 'ready')
         self.assertEqual(modes['color-still', 'vulkan-raster-software']['status'], 'ready')
         self.assertEqual(modes['clay-video', 'vulkan-raster-software']['reason'], 'ffmpeg_not_found')
+        self.assertEqual(modes['color-video', 'vulkan-raster-software']['reason'], 'ffmpeg_not_found')
+        self.assertEqual(modes['color-video', 'vulkan-raster']['reason'], 'device_unavailable')
         self.assertEqual(modes['finals-frame', 'vulkan-compute-software']['status'], 'ready')
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD') and shutil.which('ffmpeg'),
+                         'requires a named Mesa ICD and FFmpeg/libx264')
+    def test_software_color_video_requires_both_session_readback_and_ffmpeg(self):
+        icd = os.environ['BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD']
+        self.env.update(VK_DRIVER_FILES=icd, VK_ICD_FILENAMES=icd, PATH=str(self.root))
+        encoder_path = self.root / 'ffmpeg'
+        encoder_path.symlink_to(shutil.which('ffmpeg'))
+        _, modes, encoder = self.report()
+        self.assertEqual(encoder['reason'], 'encode_verified')
+        mode = modes['color-video', 'vulkan-raster-software']
+        self.assertEqual((mode['status'], mode['reason']), ('ready', 'encode_verified'), mode)
+        self.assertIn('llvmpipe', mode['detail'].lower())
+        self.assertEqual(modes['color-video', 'vulkan-raster']['reason'], 'device_unavailable')
+
+        encoder_path.unlink()
+        encoder_path.write_text('#!/bin/sh\nexit 0\n')
+        encoder_path.chmod(0o700)
+        _, modes, encoder = self.report()
+        self.assertEqual(encoder['reason'], 'ffmpeg_encode_failed')
+        self.assertEqual(modes['color-video', 'vulkan-raster-software']['reason'], 'ffmpeg_encode_failed')
+        self.assertEqual(modes['color-still', 'vulkan-raster-software']['status'], 'ready')
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD') and
+                         os.getenv('BLOODFORGE_TEST_VULKAN_COLOR_PRIOR') and shutil.which('ffmpeg'),
+                         'requires a named Mesa ICD, a pre-Color-video module and FFmpeg/libx264')
+    def test_older_module_can_draw_clay_video_and_color_still_but_not_color_video(self):
+        icd = os.environ['BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD']
+        self.env.update(VK_DRIVER_FILES=icd, VK_ICD_FILENAMES=icd, PATH=str(self.root))
+        prior = Path(os.environ['BLOODFORGE_TEST_VULKAN_COLOR_PRIOR']).resolve(strict=True)
+        isolated = self.root / 'bloodforge'
+        shutil.copy2(BIN, isolated)
+        old_module = prior.with_name('bloodforge-vulkan-v1.so')
+        shutil.copy2(old_module, self.root / old_module.name)
+        (self.root / 'ffmpeg').symlink_to(shutil.which('ffmpeg'))
+        _, modes, encoder = self.report(isolated)
+        self.assertEqual(encoder['reason'], 'encode_verified')
+        for route in ('clay-video', 'color-still'):
+            self.assertEqual(modes[route, 'vulkan-raster-software']['status'], 'ready')
+        mode = modes['color-video', 'vulkan-raster-software']
+        self.assertEqual((mode['status'], mode['reason']), ('unsupported', 'backend_unavailable'), mode)
+        self.assertIn('Color video session ABI', mode['detail'])
 
     @unittest.skipUnless(sys.platform.startswith('linux') and os.getenv('BLOODFORGE_TEST_CAPABILITIES_EGL'),
                          'opt in on a Mesa software-only EGL host')

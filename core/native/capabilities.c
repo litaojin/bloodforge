@@ -285,9 +285,15 @@ uint32_t bf_vulkan_color(uint32_t backend, uint32_t w, uint32_t h, uint64_t scen
     uint64_t count, uint8_t *rgb, uint64_t rgb_size, uint8_t *info, uint64_t info_size);
 uint32_t bf_vulkan_open(uint32_t backend, uint32_t w, uint32_t h, uint64_t *handle,
     uint64_t handles, uint8_t *info, uint64_t info_size);
+uint32_t bf_vulkan_color_open(uint32_t backend, uint32_t w, uint32_t h, uint64_t scene,
+    const uint32_t *ids, uint64_t count, uint64_t *handle, uint64_t handles,
+    uint8_t *info, uint64_t info_size);
 uint32_t bf_vulkan_frame(uint64_t handle, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, uint8_t *info, uint64_t info_size);
 void bf_vulkan_close(uint64_t handle);
+uint64_t bf_beauty_new_video(void);
+uint32_t bf_beauty_texture(uint64_t scene, const uint8_t *src, size_t size);
+void bf_beauty_free(uint64_t scene);
 
 #define SIDE 8u
 #define CENTER (3*(SIDE*(SIDE/2)+SIDE/2))
@@ -314,13 +320,58 @@ static uint32_t probe_egl(uint32_t backend) {
         rgb[CENTER]>rgb[CENTER+1] && rgb[CENTER+1]>rgb[CENTER+2] ? BF_CAP_VERIFIED : BF_CAP_PROBE_FAILED;
 }
 
+/* A two-texel RGB PNG: (232,73,29), (41,154,216). Use the same in-memory
+ * packed-image decoder and Color session entry points as saved video. */
+static uint32_t probe_color_video(uint32_t backend, uint8_t *info) {
+    static const uint8_t packed[]={
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x7b, 0x40, 0xe8, 0xdd, 0x00, 0x00, 0x00,
+        0x0f, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x78, 0xe1, 0x29, 0xab,
+        0x39, 0xeb, 0x06, 0x00, 0x09, 0xdf, 0x02, 0xea, 0x5e, 0x3a, 0x65, 0x33,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    uint64_t scene=bf_beauty_new_video(), ctx=0;
+    uint32_t image=scene ? bf_beauty_texture(scene,packed,sizeof packed) : 0;
+    if (!image) {
+        bf_beauty_free(scene);
+        snprintf((char *)info,BF_VULKAN_INFO,"Could not decode the synthetic packed Color texture.");
+        return BF_VK_FAILED;
+    }
+    uint32_t status=bf_vulkan_color_open(backend,SIDE,SIDE,scene,&image,1,&ctx,1,info,BF_VULKAN_INFO);
+    bf_beauty_free(scene); /* The session must own its atlas before the first frame. */
+    if (status!=BF_VK_OK) return status;
+
+    const uint8_t expected[2][3]={{232,73,29},{41,154,216}};
+    for (unsigned i=0; i<2; ++i) {
+        const float u=i ? .75f : .25f;
+        const float tri[]={-.9f,-.9f,.5f,0,u,.5f,1,(float)image,
+                            .9f,-.9f,.5f,0,u,.5f,1,(float)image,
+                              0,.9f,.5f,0,u,.5f,1,(float)image};
+        uint8_t rgb[3*SIDE*SIDE]={0};
+        status=bf_vulkan_frame(ctx,tri,sizeof tri/sizeof *tri,rgb,sizeof rgb,info,BF_VULKAN_INFO);
+        if (status!=BF_VK_OK) break;
+        if (rgb[BOTTOM_LEFT]!=28 || rgb[BOTTOM_LEFT+1]!=31 || rgb[BOTTOM_LEFT+2]!=38 ||
+            abs(rgb[CENTER]-expected[i][0])>1 || abs(rgb[CENTER+1]-expected[i][1])>1 ||
+            abs(rgb[CENTER+2]-expected[i][2])>1) {
+            snprintf((char *)info,BF_VULKAN_INFO,"Vulkan Color session readback did not match its packed texture.");
+            status=BF_VK_FAILED;
+            break;
+        }
+    }
+    bf_vulkan_close(ctx);
+    return status;
+}
+
 static uint32_t probe_raster(uint32_t lane, uint32_t backend, uint8_t *info) {
     const float clay[]={-.9f,-.9f,.5f,.75f, .9f,-.9f,.5f,.75f, 0,.9f,.5f,.75f};
     const float color[]={-.9f,-.9f,.5f,0xff8020,0,0,1,0, .9f,-.9f,.5f,0xff8020,0,0,1,0,
                          0,.9f,.5f,0xff8020,0,0,1,0};
     uint8_t rgb[3*SIDE*SIDE]={0};
     uint32_t result;
-    if (lane==BF_CAP_COLOR_STILL) {
+    if (lane==BF_CAP_COLOR_VIDEO) {
+        result=probe_color_video(backend,info);
+    } else if (lane==BF_CAP_COLOR_STILL) {
         result=bf_vulkan_color(backend,SIDE,SIDE,0,color,24,rgb,sizeof rgb,info,BF_VULKAN_INFO);
     } else if (lane==BF_CAP_CLAY_VIDEO) {
         uint64_t ctx=0;
@@ -334,6 +385,7 @@ static uint32_t probe_raster(uint32_t lane, uint32_t backend, uint8_t *info) {
     }
     switch (result) {
     case BF_VK_OK:
+        if (lane==BF_CAP_COLOR_VIDEO) return BF_CAP_VERIFIED;
         if (rgb[BOTTOM_LEFT]==28 && rgb[BOTTOM_LEFT+1]==31 && rgb[BOTTOM_LEFT+2]==38 &&
             (lane==BF_CAP_COLOR_STILL ? (rgb[CENTER]==255 && rgb[CENTER+1]==128 && rgb[CENTER+2]==32) :
              (rgb[CENTER]==191 && rgb[CENTER+1]==191 && rgb[CENTER+2]==191))) return BF_CAP_VERIFIED;
@@ -341,6 +393,9 @@ static uint32_t probe_raster(uint32_t lane, uint32_t backend, uint8_t *info) {
         return BF_CAP_PROBE_FAILED;
     case BF_VK_MODULE_MISSING: case BF_VK_MODULE_LOAD_FAILED: case BF_VK_MODULE_BAD_ABI:
     case BF_VK_MODULE_NO_SESSION: case BF_VK_MODULE_NO_COLOR:
+        return BF_CAP_BACKEND_UNAVAILABLE;
+    case BF_VK_MODULE_NO_COLOR_SESSION:
+        snprintf((char *)info,BF_VULKAN_INFO,"Optional Vulkan module lacks the Color video session ABI; rebuild it with make vulkan.");
         return BF_CAP_BACKEND_UNAVAILABLE;
     case BF_VK_NO_DEVICE: case BF_VK_NO_DRIVER:
         return BF_CAP_DEVICE_UNAVAILABLE;
@@ -375,7 +430,7 @@ static void worker(uint32_t probe, uint32_t software, int reply, int diagnostics
 uint32_t bf_capability_probe(uint32_t probe, uint32_t software, uint8_t *detail, size_t size) {
     if (!size) return BF_CAP_WORKER_FAILED;
     detail[0]=0;
-    if (probe>BF_CAP_COMPUTE || software>1) return BF_CAP_WORKER_FAILED;
+    if (probe>BF_CAP_COLOR_VIDEO || software>1) return BF_CAP_WORKER_FAILED;
     int reply[2], diagnostics[2];
     if (pipe2(reply,O_CLOEXEC|O_NONBLOCK)) return BF_CAP_WORKER_FAILED;
     if (pipe2(diagnostics,O_CLOEXEC|O_NONBLOCK)) {

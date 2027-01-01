@@ -427,7 +427,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | 命令行回归测试：verify candidate shot。 |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | 在精简环境验证解包后的 Linux 候选程序。 |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | 验证候选程序的完整镜头输出。 |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧、MP4 和无光照彩色 PNG 的构建、运行及限制。 |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模和 Blender 存档无光照彩色静帧、MP4 的构建、运行及限制。 |
 | [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | 实验性 Vulkan 工程终稿的构建和测试说明，注明序列限制、续渲及仅验证软件设备。 |
 
 ## `examples/autumn`
