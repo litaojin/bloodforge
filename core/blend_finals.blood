@@ -262,6 +262,11 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     let aspect = timeline.pixel_aspect.to_f32()
     if aspect <= 0.0 || !std.f32.is_finite(aspect) { fail finals_error("pixel aspect is outside EXR numeric limits") }
     finals_budget(options, frames)?
+    // Match the project Vulkan work tier. Charge the entire selected interval,
+    // even for a sparse probe or when resume will skip retained frames.
+    if compute && options.preview.width*options.preview.height*options.tuning.spp*options.tuning.depth > 64*1024*1024/frames {
+        fail finals_error("Vulkan finals sequence trace work limit exceeded; reduce time span, resolution or spp")
+    }
     let tracks: u64 = 0
     let visibility = false
     for item in source.objects {
@@ -308,6 +313,8 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
         let token = BeautyCpu.vulkan_finals_open(software, 0, mut driver.items.slice_mut(0, 128))
         if token == 0 { fail finals_error("Vulkan initialization failed; no CPU fallback") }
         defer BeautyCpu.vulkan_finals_close()
+        // Sequence length is already in job.txt. Single-frame sampling and
+        // publication are unchanged, so keep the existing checkpoint policy.
         let policy = if software == 1 { "vulkan-software-blend-static-1" } else { "vulkan-blend-static-1" }
         let renderer = finals_vulkan_renderer(token, driver, policy)?
         std.sys.Stdio.eprintln("bloodforge finals: $renderer")
