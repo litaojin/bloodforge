@@ -24,6 +24,8 @@ priv struct PreviewFrame {
 }
 
 priv const PREVIEW_CANDIDATE_PIXELS: u64 = 150000000
+// Keep in sync with BF_VULKAN_MAX_FLOATS in native/preview_vulkan.h.
+priv const PREVIEW_VULKAN_MAX_FLOATS: u64 = 1000000 * 3 * 4
 
 priv struct PreviewRaster {
     frame: PreviewFrame
@@ -178,22 +180,7 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     let y1 = std.num.min(height, std.f64.ceil(std.num.max(a[1], std.num.max(b[1], c[1]))).to_u64())
     let columns = x1 - x0
     let rows = y1 - y0
-    if raster.vulkan {
-        // Bound submitted geometry and potential fragment work separately.
-        raster.samples += columns * rows
-        if raster.samples > raster.sample_limit || raster.vulkan_vertices.len() >= 12000000 {
-            fail StageError { reason: "Vulkan Clay snapshot raster work limit exceeded" }
-        }
-        let gray = (paint.rgb & 255).to_f64() / 255.0
-        for p in [a, b, c] {
-            raster.vulkan_vertices.push((2.0*p[0]/width.to_f64() - 1.0).to_f32())
-            raster.vulkan_vertices.push((2.0*p[1]/height.to_f64() - 1.0).to_f32())
-            if raster.vulkan_scale_depth { raster.vulkan_precise_depths.push(p[2]) }
-            raster.vulkan_vertices.push(if raster.vulkan_scale_depth { 0.0 } else { p[2].to_f32() })
-            raster.vulkan_vertices.push(gray.to_f32())
-        }
-        return
-    }
+    let vulkan = raster.vulkan
     if raster.measure { raster.bounding_samples += columns * rows }
     let narrow_span = columns >= 16 && columns * rows >= 256
     if !narrow_span {
@@ -214,7 +201,10 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     let inv_area = 1.0/area
     let write_normal = !raster.normals.is_empty()
     let object_id = raster.draw_object_id
-    for y in y0..y1 {
+    // Vulkan needs the same work charge, not the CPU coverage/depth/color
+    // loop. Small boxes were already charged in full, so skip their rows too.
+    let scan_end = if vulkan && !narrow_span { y0 } else { y1 }
+    for y in y0..scan_end {
         let dy = y.to_f64() + 0.5 - a[1]
         let lo = x0
         let hi = x1
@@ -239,6 +229,7 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
             raster.samples += std.num.max(1, hi-lo)
             if raster.samples > raster.sample_limit { fail StageError { reason: "preview raster work limit exceeded" } }
         }
+        if vulkan { continue }
         for x in lo..hi {
             let dx = x.to_f64() + 0.5 - a[0]
             let wb = (dx * acy - dy * acx) * inv_area
@@ -273,6 +264,21 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
             }
         }
     }
+    if vulkan {
+        // The ABI stages all vertices in one contiguous Vulkan buffer. This
+        // allocation cap is independent of the shared raster work budget.
+        if raster.vulkan_vertices.len() >= PREVIEW_VULKAN_MAX_FLOATS {
+            fail StageError { reason: "Vulkan Clay snapshot vertex storage limit exceeded; use CPU Clay" }
+        }
+        let gray = (paint.rgb & 255).to_f64() / 255.0
+        for p in [a, b, c] {
+            raster.vulkan_vertices.push((2.0*p[0]/width.to_f64() - 1.0).to_f32())
+            raster.vulkan_vertices.push((2.0*p[1]/height.to_f64() - 1.0).to_f32())
+            if raster.vulkan_scale_depth { raster.vulkan_precise_depths.push(p[2]) }
+            raster.vulkan_vertices.push(if raster.vulkan_scale_depth { 0.0 } else { p[2].to_f32() })
+            raster.vulkan_vertices.push(gray.to_f32())
+        }
+    }
 }
 
 test "preview skips empty regions of a thin diagonal without dropping pixels" {
@@ -295,6 +301,23 @@ test "preview skips empty regions of a thin diagonal without dropping pixels" {
         }
     }
     assert raster.samples < 4096
+    let gpu = PreviewRaster {
+        frame: PreviewFrame { width: 128, height: 128, rgb: [] },
+        depth: [], vulkan: true, sample_limit: raster.samples,
+    }
+    provide { PreviewTextureRead } {
+        // The exact CPU charge admits this triangle without pixel buffers.
+        let paint = PreviewPaint { rgb: 16777215 }
+        let uv: [[f64; 2]; 3] = [[0.0; 2]; 3]
+        preview_fill(mut gpu, a, b, c, paint, uv)?
+        assert gpu.samples == raster.samples
+        assert gpu.vulkan_vertices.len() == 12
+        gpu.samples = 0
+        gpu.sample_limit -= 1
+        let result = try preview_fill(mut gpu, a, b, c, paint, uv)
+        assert result.is_err()
+        assert gpu.vulkan_vertices.len() == 12
+    }
 }
 
 priv fn preview_face(mut raster: PreviewRaster, camera: PreviewCamera, a: [f64; 4], b: [f64; 4], c: [f64; 4])

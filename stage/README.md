@@ -44,7 +44,9 @@ bin/bloodforge stage export examples/room/room.bfs.json -o out/room.glb
 bin/bloodforge stage inspect out/room.glb --time 1.5
 ```
 
-Project snapshots require `--camera NAME`. For video choose either that single-camera override (ignores any validated cuts) or `--shots`. To try the latter, copy the room directory and add this top-level member to the copy of `room.bfs.json`:
+Project snapshots require `--camera NAME` and sample project time without selecting a shot. Clay snapshots default to CPU; explicit `--backend vulkan` and `--backend vulkan-software` use the [optional Linux Vulkan module](../docs/vulkan-clay.md) without fallback.
+
+For video choose either a single-camera override (ignores any validated cuts) or `--shots`. To try the latter, copy the room directory and add this top-level member to the copy of `room.bfs.json`:
 
 ```json
 "shots": [
