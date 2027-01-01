@@ -234,7 +234,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/fixtures/author_video_bevel_texture.py`](../core/tests/fixtures/author_video_bevel_texture.py) | 生成 video bevel texture 测试场景。 |
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | 生成 video poly 测试场景。 |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | 生成 video quad 测试场景。 |
-| [`core/tests/fixtures/author_vulkan_blend_beauty.py`](../core/tests/fixtures/author_vulkan_blend_beauty.py) | 生成 Vulkan Beauty 和单帧终稿切镜的 Blender 测试场景。 |
+| [`core/tests/fixtures/author_vulkan_blend_beauty.py`](../core/tests/fixtures/author_vulkan_blend_beauty.py) | 生成 Vulkan Beauty 和 Blender 终稿测试场景，重新打开保存文件以生成摄影机和 HDR 验证数据。 |
 | [`core/tests/fixtures/author_vulkan_blend_normals.py`](../core/tests/fixtures/author_vulkan_blend_normals.py) | 生成并重开带镜像变换、位移动画及切镜的 Blender 齿轮场景。 |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | 没有有效光源的测试场景。 |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | beauty decode exhausted 的 Blender 测试输入。 |
@@ -414,7 +414,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
 | [`core/tests/test_vulkan_blend_beauty.py`](../core/tests/test_vulkan_blend_beauty.py) | 检查 Vulkan Beauty 的辐亮度、PNG 输出及失败处理。 |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | 验证 Vulkan `.blend` 深度、场景单位、切镜、首个不透明表面及失败清理。 |
-| [`core/tests/test_vulkan_blend_finals.py`](../core/tests/test_vulkan_blend_finals.py) | 验证 Blender Vulkan 线性 HDR EXR、保存的切镜、准入和续渲。 |
+| [`core/tests/test_vulkan_blend_finals.py`](../core/tests/test_vulkan_blend_finals.py) | 验证 Blender Vulkan 线性 EXR 的帧时钟、保存的切镜和光学参数、准入上限及中断续渲。 |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | 验证 Vulkan `.blend` 物体 ID、保存的标签、共享网格、首个不透明表面、截取及失败清理。 |
 | [`core/tests/test_vulkan_blend_normals.py`](../core/tests/test_vulkan_blend_normals.py) | 验证 Vulkan `.blend` 的带符号绕序法线、深度胜出结果、保存的动画与切镜及失败清理。 |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模 MP4 的动画、截取、时间戳、准入及失败清理。 |
@@ -428,7 +428,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |
 | [`core/tests/vulkan_beauty_witness.c`](../core/tests/vulkan_beauty_witness.c) | 观测主机色调映射前的 Vulkan Beauty 辐亮度。 |
-| [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | 测试 Vulkan 内存分配上限和栅栏等待故障的注入模块。 |
+| [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | 注入 Vulkan 内存分配上限和栅栏等待故障，并在真实栅栏完成后按指定位置暂停进程。 |
 | [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | 在实际 Vulkan 提交后注入等待故障，验证资源清理的安全性。 |
 
 ## `docs`

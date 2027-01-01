@@ -1,6 +1,7 @@
 /* Test only: inject faults after calling the real Vulkan loader. Never shipped. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,11 +34,15 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice device,uint32_t count,co
     PFN_vkWaitForFences real=(PFN_vkWaitForFences)real_vulkan("vkWaitForFences");
     VkResult r=real(device,count,fences,all,timeout);
     const char *fault=getenv("BF_TEST_VKF_FAULT");
-    if (r==VK_SUCCESS && fault && (!strcmp(fault,"lost") || !strcmp(fault,"timeout"))) {
+    if (r==VK_SUCCESS && fault && (!strcmp(fault,"lost") || !strcmp(fault,"timeout") || !strcmp(fault,"stop"))) {
         static unsigned long completed;
         const char *at=getenv("BF_TEST_VKF_WAIT_AT");
         if (++completed==(at?strtoul(at,NULL,10):1)) {
             fprintf(stderr,"test: injected %s after real fence %lu\n",fault,completed);
+            if (!strcmp(fault,"stop")) {
+                if (raise(SIGSTOP)) abort();
+                return r;
+            }
             return !strcmp(fault,"lost")?VK_ERROR_DEVICE_LOST:VK_TIMEOUT;
         }
     }

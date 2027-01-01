@@ -234,7 +234,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/fixtures/author_video_bevel_texture.py`](../core/tests/fixtures/author_video_bevel_texture.py) | Generate fixtures for video bevel texture. |
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | Generate fixtures for video poly. |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | Generate fixtures for video quad. |
-| [`core/tests/fixtures/author_vulkan_blend_beauty.py`](../core/tests/fixtures/author_vulkan_blend_beauty.py) | Authors saved Blender fixtures for Vulkan Beauty and the one-frame finals cut. |
+| [`core/tests/fixtures/author_vulkan_blend_beauty.py`](../core/tests/fixtures/author_vulkan_blend_beauty.py) | Authors Vulkan Beauty and Blender finals fixtures, with reopened camera and HDR witnesses. |
 | [`core/tests/fixtures/author_vulkan_blend_normals.py`](../core/tests/fixtures/author_vulkan_blend_normals.py) | Author and reopen a moving, mirrored gear across a Blender camera cut. |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | Scene with no contributing authored light. |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | Saved input for beauty decode exhausted. |
@@ -414,7 +414,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
 | [`core/tests/test_vulkan_blend_beauty.py`](../core/tests/test_vulkan_blend_beauty.py) | Checks Vulkan Beauty radiance, PNG output, and failure handling. |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | Verifies Vulkan `.blend` depth, scene units, cuts, first-opaque visibility, and failure cleanup. |
-| [`core/tests/test_vulkan_blend_finals.py`](../core/tests/test_vulkan_blend_finals.py) | Checks Vulkan Blender linear HDR EXR, saved cut selection, admission and resume. |
+| [`core/tests/test_vulkan_blend_finals.py`](../core/tests/test_vulkan_blend_finals.py) | Checks Blender Vulkan linear EXR clocks, saved camera cuts and optics, bounded admission and interrupted resume. |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | Verifies Vulkan `.blend` object IDs, saved labels, shared meshes, first-opaque winners, trims, and failure cleanup. |
 | [`core/tests/test_vulkan_blend_normals.py`](../core/tests/test_vulkan_blend_normals.py) | Verifies Vulkan `.blend` signed winding normals, depth winners, saved motion and cuts, and atomic failure cleanup. |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay MP4 motion, trim, timestamps, admission and cleanup. |
@@ -428,7 +428,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |
 | [`core/tests/vulkan_beauty_witness.c`](../core/tests/vulkan_beauty_witness.c) | Observes Vulkan Beauty radiance before host tone mapping. |
-| [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | Test shim for Vulkan allocation limits and fence failures. |
+| [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | Test shim for Vulkan allocation limits, fence failures and deterministic process stops after a real fence. |
 | [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | Injects wait failures after a real Vulkan submission to verify safe cleanup. |
 
 ## `docs`

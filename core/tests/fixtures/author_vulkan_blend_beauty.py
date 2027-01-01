@@ -50,6 +50,77 @@ def save(name, compress=False):
 
 
 author_args = sys.argv[sys.argv.index('--') + 1:]
+if '--finals-sequence' in author_args:
+    import json
+
+    assert bpy.app.version == (5, 2, 6), bpy.app.version_string
+    w, h = 97, 65
+    scene.render.resolution_x, scene.render.resolution_y = w, h
+    scene.render.pixel_aspect_x = 1.25
+    scene.render.fps = 4
+    scene.frame_start, scene.frame_end = 21, 85
+    node.inputs['Base Color'].default_value = (0, 0, 0, 1)
+    node.inputs['Emission Color'].default_value = (1, .5, .25, 1)
+    node.inputs['Emission Strength'].default_value = 8
+    # Black indirect World: no reflected RGB can impersonate the primary hits.
+    tree.links.new(background(tree, (0, 0, 0), 1).outputs[0], mixer.inputs[1])
+
+    def shot(name, lens, location=(0, 0, 4), yaw=0, shift=(0, 0), near=.1):
+        camera = bpy.data.objects.new(name, bpy.data.cameras.new(name))
+        scene.collection.objects.link(camera)
+        camera.location = location
+        camera.rotation_euler.y = yaw
+        camera.data.lens = lens
+        camera.data.shift_x, camera.data.shift_y = shift
+        camera.data.clip_start = near
+        return camera
+
+    zoom = shot('Zoom only', 56)
+    shift = shot('Shift and pose', 40, (.7, -.4, 4), .12, (.2, -.15))
+    clipped = shot('Near clip', 40, (.7, -.4, 4), .12, (.2, -.15), near=5.)
+    for frame, camera in [(21, cam), (23, zoom), (24, cam), (25, shift), (26, clipped)]:
+        scene.timeline_markers.new(camera.name, frame=frame).camera = camera
+    scene.frame_set(21)
+    save('finals-sequence-raw')
+    save('finals-sequence-zstd', True)
+    zoom.data.clip_end = 2.**44  # legal saved optics, beyond the native camera packet limit
+    save('finals-sequence-bad-camera')
+    bpy.ops.wm.open_mainfile(filepath=str(out / 'beauty-finals-sequence-bad-camera.blend'))
+    bpy.context.scene.frame_set(23)
+    assert bpy.context.scene.camera.data.clip_end == 2.**44
+
+    def witness(name):
+        bpy.ops.wm.open_mainfile(filepath=str(out / f'beauty-finals-sequence-{name}.blend'))
+        scene = bpy.context.scene
+        result = []
+        for frame in range(22, 27):
+            scene.frame_set(frame)
+            deps = bpy.context.evaluated_depsgraph_get()
+            camera = scene.camera.evaluated_get(deps)
+            corners = camera.data.view_frame(scene=scene)
+            left, right = min(p.x for p in corners), max(p.x for p in corners)
+            bottom, top = min(p.y for p in corners), max(p.y for p in corners)
+            pixel_class = []
+            for y in range(h):
+                for x in range(w):
+                    hits = []
+                    # Use a slightly expanded pixel footprint, excluding edges
+                    # from the comparison against jittered Vulkan samples.
+                    for ox, oy in [(-.1, -.1), (1.1, -.1), (-.1, 1.1), (1.1, 1.1), (.5, .5)]:
+                        local = Vector((left+(right-left)*(x+ox)/w, top-(top-bottom)*(y+oy)/h, corners[0].z))
+                        ray = camera.matrix_world.to_3x3() @ (local / -local.z)
+                        origin = camera.matrix_world.translation + camera.data.clip_start*ray
+                        distance = (camera.data.clip_end-camera.data.clip_start)*ray.length
+                        hits.append(scene.ray_cast(deps, origin, ray.normalized(), distance=distance)[0])
+                    pixel_class.append('H' if all(hits) else '?' if any(hits) else 'W')
+            result.append([frame, camera.name, ''.join(pixel_class)])
+        return result
+
+    raw = witness('raw')
+    assert raw == witness('zstd')
+    (out / 'finals-sequence-witness.json').write_text(json.dumps(raw), encoding='utf-8')
+    sys.exit(0)
+
 if '--finals-cut' in author_args:
     assert bpy.app.version == (5, 2, 6), bpy.app.version_string
     scene.render.fps = 4

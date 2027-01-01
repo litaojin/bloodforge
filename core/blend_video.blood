@@ -1020,8 +1020,8 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
     let stop = std.f64.min(available, if candidate/fps.to_f64() < end { candidate + 1.0 } else { candidate })
     if stop <= rounded { fail blend_video_error("video end must follow the aligned start frame") }
     let frames = stop.to_u64() - rounded.to_u64()
-    if compute_finals && frames != 1 {
-        fail finals_error("Vulkan requires exactly one selected frame; trim with --time and --end")
+    if compute_finals && frames > 64 {
+        fail finals_error("Vulkan finals supports at most 64 selected frames; trim with --time and --end")
     }
     if frames > 1800 || width*height > 400000000/frames {
         fail blend_video_error("work limit exceeded (1800 frames, 400 million frame pixels); reduce the time span or resolution")
