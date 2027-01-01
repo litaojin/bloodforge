@@ -13,6 +13,7 @@ priv struct PreviewOptions {
     extended_work: bool = false
     cpu_frame_workers: u64 = 1
     egl_backend: u32 = 0 // 0 = existing CPU, 1 = hardware, 2 = explicit software
+    vulkan_backend: u32 = 0 // .blend Clay still only: 1 = hardware, 2 = explicit software
     camera: str = ""
     fixed_camera: Option<FixedPreviewCamera> = .None
     output: str = ""
@@ -129,7 +130,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
         }
         if flag == "--extended-work" && video && blend { options.extended_work = true; continue }
         if flag != "--camera" && flag != "--width" && flag != "--height" && flag != "--time" &&
-           flag != "--output" && !(flag == "--end" && video) && !(flag == "--backend" && video) &&
+           flag != "--output" && !(flag == "--end" && video) && !(flag == "--backend" && (video || blend)) &&
            !(flag == "--cpu-frame-workers" && video && blend) && !(flag == "--fixed-camera" && blend && !video) {
             fail StageError { reason: "unsupported native preview option: $flag" }
         }
@@ -149,7 +150,13 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
                 _ => fail StageError { reason: "--cpu-frame-workers must be 1 or 2" },
             }
         }
-        if flag == "--backend" {
+        if flag == "--backend" && !video {
+            options.vulkan_backend = match value {
+                "vulkan" => 1,
+                "vulkan-software" => 2,
+                _ => fail StageError { reason: "snapshot --backend must be vulkan or vulkan-software" },
+            }
+        } else if flag == "--backend" {
             options.egl_backend = match value {
                 "egl" => 1,
                 "egl-software" => 2,
@@ -186,6 +193,9 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
         if options.egl_backend == 0 { fail StageError { reason: "--lit-color requires explicit --backend egl or egl-software" } }
     } else if options.egl_backend != 0 { fail StageError { reason: "--backend requires --lit-color" } }
     if options.egl_backend != 0 && seen.contains("--cpu-frame-workers") { fail StageError { reason: "CPU frame workers do not apply to EGL" } }
+    if options.vulkan_backend != 0 && (!seen.contains("--clay") || options.color) {
+        fail StageError { reason: "Vulkan requires an explicit .blend --clay snapshot" }
+    }
     if options.fixed_camera.is_some() {
         if !seen.contains("--clay") || options.color {
             fail StageError { reason: "--fixed-camera requires explicit --clay on a native .blend snapshot" }
@@ -384,6 +394,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --shots --lit-color --backend egl [--shot-cache DIR] [--timings] -o OUTPUT.mp4")
         } else {
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend (--clay | --color) [--camera NAME] [--width W] [--height H] -o OUTPUT.png")
+            std.sys.Stdio.eprintln("         .blend --clay snapshot also accepts --backend (vulkan | vulkan-software) with the optional Linux module")
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend --clay --fixed-camera EYE_X,EYE_Y,EYE_Z,TARGET_X,TARGET_Y,TARGET_Z,VFOV_DEGREES [--width W] [--height H] -o OUTPUT.png")
         }
         return 2

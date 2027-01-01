@@ -28,6 +28,10 @@ priv const PREVIEW_CANDIDATE_PIXELS: u64 = 150000000
 priv struct PreviewRaster {
     frame: PreviewFrame
     depth: Vec<f64>
+    vulkan: bool = false
+    vulkan_vertices: Vec<f32> = []
+    vulkan_scale_depth: bool = false
+    vulkan_precise_depths: Vec<f64> = []
     normals: Vec<[f32; 3]> = [] // Present only on the numeric normal pass.
     object_ids: Vec<u32> = [] // Present only on the object-ID pass.
     draw_object_id: u32 = 0 // Constant for all primitives of the current saved object.
@@ -174,6 +178,22 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     let y1 = std.num.min(height, std.f64.ceil(std.num.max(a[1], std.num.max(b[1], c[1]))).to_u64())
     let columns = x1 - x0
     let rows = y1 - y0
+    if raster.vulkan {
+        // Bound submitted geometry and potential fragment work separately.
+        raster.samples += columns * rows
+        if raster.samples > raster.sample_limit || raster.vulkan_vertices.len() >= 12000000 {
+            fail StageError { reason: "Vulkan Clay snapshot raster work limit exceeded" }
+        }
+        let gray = (paint.rgb & 255).to_f64() / 255.0
+        for p in [a, b, c] {
+            raster.vulkan_vertices.push((2.0*p[0]/width.to_f64() - 1.0).to_f32())
+            raster.vulkan_vertices.push((2.0*p[1]/height.to_f64() - 1.0).to_f32())
+            if raster.vulkan_scale_depth { raster.vulkan_precise_depths.push(p[2]) }
+            raster.vulkan_vertices.push(if raster.vulkan_scale_depth { 0.0 } else { p[2].to_f32() })
+            raster.vulkan_vertices.push(gray.to_f32())
+        }
+        return
+    }
     if raster.measure { raster.bounding_samples += columns * rows }
     let narrow_span = columns >= 16 && columns * rows >= 256
     if !narrow_span {

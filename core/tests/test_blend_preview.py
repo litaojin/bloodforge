@@ -18,7 +18,8 @@ BG = (28, 31, 38)
 
 def saved_scene(*, bad_corner=False, external=False, linked_camera=False, axis_angle=False,
                 baked=False, hide_triangle=False, material=False, bad_link_tail=False,
-                bevel=False, detached_fan=False, uv=None, camera_mode="saved", ngon_faces=0):
+                bevel=False, detached_fan=False, uv=None, camera_mode="saved", ngon_faces=0,
+                camera_near=.1, corner_triangle=None):
     schema = {
         'raw_data': [], 'ID': [('char', 'name[32]')],
         'ListBase': [('void', '*first'), ('void', '*last')],
@@ -155,15 +156,17 @@ def saved_scene(*, bad_corner=False, external=False, linked_camera=False, axis_a
     out += obj(11, 'Saved cam', 11, 20)
     out += obj(12, 'Alt cam', 11, 20, loc=(1.6, 0, 0))
     out += obj(13, 'Concave face', 1, 21, parent=16, loc=(0, 0, -4))
+    triangle_location = (0, 0, 0) if corner_triangle is not None else (0, 0, -4)
     out += obj(14, 'Corner cube' if bevel or detached_fan or uv else 'Corner triangle', 1, 22,
-               loc=(.75, .35, -3.5) if bevel or detached_fan or uv else (0, 0, -4),
+               loc=(.75, .35, -3.5) if bevel or detached_fan or uv else triangle_location,
                flags=4 if hide_triangle else 0, axis=axis_angle)
     if external:
         out += block(b'ID', 'ID', 15, ident('OB', 'Library camera' if linked_camera else 'Library object'))
     else:
         out += obj(15, 'Render hidden', 1, 21, factor=10, loc=(0, 0, -1), flags=4)
     out += obj(16, 'Unlinked transform parent', 0, loc=(.9, 0, 0), flags=4)
-    out += block(b'CA', 'Camera', 20, ident('CA', 'Optics') + struct.pack('<bb2x7f', 0, 0, 20, 32, 24, .1, 100, 0, 0))
+    out += block(b'CA', 'Camera', 20, ident('CA', 'Optics') +
+                 struct.pack('<bb2x7f', 0, 0, 20, 32, 24, camera_near, 100, 0, 0))
     if ngon_faces:
         n = 1024
         points = [(math.cos(2*math.pi*i/n), math.sin(2*math.pi*i/n), 0) for i in range(n)]
@@ -172,7 +175,7 @@ def saved_scene(*, bad_corner=False, external=False, linked_camera=False, axis_a
         out += mesh(21, [(-1.6,-1.6,0), (1.6,-1.6,0), (1.6,-.4,0), (-.4,-.4,0), (-.4,1.6,0), (-1.6,1.6,0)],
                     (0,1,2,3,4,99 if bad_corner else 5))
     # A different mesh purposely reuses every owner-local DATA address.
-    triangle = [(1.3,.7,0), (2,.7,0), (1.65,1.4,0)]
+    triangle = corner_triangle if corner_triangle is not None else [(1.3,.7,0), (2,.7,0), (1.65,1.4,0)]
     if baked:
         # +90 degrees about Z, then +45 about Y (delta premultiplies).
         triangle = [(-y / math.sqrt(2), x, y / math.sqrt(2)) for x, y, _ in triangle]
