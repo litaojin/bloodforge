@@ -195,7 +195,6 @@ class VulkanProjectNormals(unittest.TestCase):
         self.assert_refused(self.invoke(binary=binary), 'optional Vulkan module unavailable', initial)
         self.assert_refused(self.invoke('--camera', 'A', shots=False), 'project video with --shots', initial, 2)
         self.assert_refused(self.invoke(backend='auto'), '--backend must be', initial, 2)
-        self.assert_refused(self.invoke(scene='unsupported.blend', shots=False), 'Vulkan requires an explicit', initial, 2)
         self.assert_refused(self.invoke('--time', '.01'), 'integer scene frames', initial)
         self.scene.write_text(self.scene.read_text().replace('[1.35, 0.78, 1.68]', '[-1.35, 0.78, 1.68]'))
         for backend in (None, 'vulkan-software'):

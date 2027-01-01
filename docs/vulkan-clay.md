@@ -109,6 +109,21 @@ In addition to the unchanged Blender budgets, Vulkan admits at most 1,000,000 cl
 
 Run `test_vulkan_blend_depth.py` with the same test environment as the project depth suite above. Set `BLENDER45_LTS` and `BLENDER52_LTS` to the pinned 4.5.18 and 5.2.6 executables for the additional raw/Zstandard movement and admission checks; Blender is only used to author and reopen test inputs.
 
+## Native Blender camera normals
+
+```sh
+bin/bloodforge stage video core/tests/fixtures/camera-cuts-three-shot.blend \
+  --camera-normals --backend vulkan-software --time .5 --end 2.25 -o clip.bnormals
+```
+
+Omit `--backend` for CPU, or use `--backend vulkan` for an eligible hardware GPU. These explicit modes never fall back. The saved timeline, trim, narrow Blender numeric geometry/animation and [first-opaque surface policy](../stage/README.md#data-pass-surface-policy) are unchanged. Each tessellated triangle carries its signed camera-space winding normal (right/up/backward) through clipping, including after mirrored or nonuniform transforms. The [project normals pipeline](#native-project-camera-normals) selects the winner with strict reverse D32 `GREATER` and reads signed XYZ from the float attachment. There is no CPU per-pixel winner, Blender runtime or FFmpeg. The existing `.bnormals` v1 file contains bottom-first RGB float32 little-endian PFM frames with zero background bits and is published atomically without replacing an existing destination.
+
+In addition to the Blender data limits, the Vulkan path has a 48 MB per-frame vertex upload cap (666,666 clipped triangles) and rejects reciprocal depth ranges that the device cannot represent. Device coverage and very close depth winners may differ from CPU. Verified locally on Mesa llvmpipe, not a physical GPU or release package.
+
+**Blender Vulkan 相机法线**：默认仍使用 CPU；Linux 源码构建可显式选用 `vulkan`（符合条件的实体 GPU）或 `vulkan-software`（Vulkan 软件设备），不自动回退。沿用保存的时间线、裁剪、基础网格及首个不透明表面规则。镜像或非均匀缩放后按变换后的三角形绕序求单位法线；裁剪不改变法线。设备用严格反向 D32 深度测试选定片元，读回有符号的右、上、后三个分量，按 `.bnormals` v1 写入自底向上的小端 RGB float32 PFM，背景位全零。不在 CPU 逐像素判定覆盖，不调用 Blender 或 FFmpeg；失败不发布部分文件，也不覆盖已有结果。每帧最多上传 48 MB（666,666 个裁剪后三角形）；设备无法表示的深度范围会被拒绝，亚像素边缘和深度极接近处可能与 CPU 不同。仅验证 Mesa llvmpipe，未验证实体显卡或发布包。
+
+Run `test_vulkan_blend_normals.py` with the Blender depth suite's Vulkan and optional Blender test environment. Set `BLOODFORGE_TEST_BLEND_NORMALS_BASELINE` to the frozen pre-change executable for CPU byte parity. The pinned Blender lanes reopen raw and Zstandard saves of moving meshes and a transformed triangulated gear on both sides of a saved cut.
+
 ## Native Blender object IDs
 
 ```sh
@@ -116,11 +131,11 @@ bin/bloodforge stage video core/tests/fixtures/first-opaque-glass.blend \
   --object-ids --backend vulkan-software --time .25 --end .75 -o clip.bids
 ```
 
-Omit `--backend` for CPU, or use `--backend vulkan` for an eligible hardware device. Neither explicit backend falls back. This uses the same saved Blender data admission as linear depth above and the same integer pipeline as [project object IDs](#native-project-object-ids), without enabling Blender camera normals. Each submitted triangle retains its saved object's ID, even when several objects use one mesh. The existing v1 object table, cut and trim labels, and top-first `u32le` layout are unchanged. Vulkan tests coverage and depth with strict reverse D32 `GREATER` and writes the winning ID to `R32_UINT` (zero for background). There is no CPU per-pixel winner or FFmpeg. The existing atomic publisher discards staging on a reported failure and does not replace a destination.
+Omit `--backend` for CPU, or use `--backend vulkan` for an eligible hardware device. Neither explicit backend falls back. This uses the same saved Blender data admission as linear depth above and the same integer pipeline as [project object IDs](#native-project-object-ids). Each submitted triangle retains its saved object's ID, even when several objects use one mesh. The existing v1 object table, cut and trim labels, and top-first `u32le` layout are unchanged. Vulkan tests coverage and depth with strict reverse D32 `GREATER` and writes the winning ID to `R32_UINT` (zero for background). There is no CPU per-pixel winner or FFmpeg. The existing atomic publisher discards staging on a reported failure and does not replace a destination.
 
 The same ID attachment, normalized reciprocal-depth and one-million clipped-triangle limits as the project IDs route apply, in addition to Blender's data-pass budgets. Coverage at subpixel edges and winners at very close depths can differ from CPU. Only Mesa llvmpipe has been exercised locally for this route; not a hardware or package qualification.
 
-**Blender Vulkan 物体 ID**：省略 `--backend` 时用 CPU；`vulkan` 只选符合条件的实体 GPU，`vulkan-software` 只选 Vulkan 软件设备，两者都不回退。沿用 Blender 线性深度的窄准入范围及工程物体 ID 的整数管线；Blender 相机法线仍仅支持 CPU。共享网格的物体保持各自编号，物体表、裁剪与切镜标签保持原样。设备通过反向 D32 深度测试选定片元，写入 `R32_UINT`；背景为零，读回后按自顶向下的小端 `uint32` 写入 `.bids`。不调用 FFmpeg，不在 CPU 逐像素判定遮挡；失败清理临时文件，不覆盖已有输出。裁剪后每帧最多一百万三角形；超出设备深度表示范围则拒绝，亚像素边缘和深度极接近处可能与 CPU 不同。本地仅验证 Mesa llvmpipe。
+**Blender Vulkan 物体 ID**：省略 `--backend` 时用 CPU；`vulkan` 只选符合条件的实体 GPU，`vulkan-software` 只选 Vulkan 软件设备，两者都不回退。沿用 Blender 线性深度的窄准入范围及工程物体 ID 的整数管线。共享网格的物体保持各自编号，物体表、裁剪与切镜标签保持原样。设备通过反向 D32 深度测试选定片元，写入 `R32_UINT`；背景为零，读回后按自顶向下的小端 `uint32` 写入 `.bids`。不调用 FFmpeg，不在 CPU 逐像素判定遮挡；失败清理临时文件，不覆盖已有输出。裁剪后每帧最多一百万三角形；超出设备深度表示范围则拒绝，亚像素边缘和深度极接近处可能与 CPU 不同。本地仅验证 Mesa llvmpipe。
 
 Run `test_vulkan_blend_ids.py` with the same Vulkan and optional Blender test environment as the Blender depth suite. Set `BLOODFORGE_TEST_IDS_BASELINE` for CPU byte parity with the frozen executable.
 
@@ -182,7 +197,7 @@ The dispatch starts in [`core/main.blood`](../core/main.blood), with preview opt
 | Project Clay MP4 | `draw_project` in [`preview_raster.blood`](../core/preview_raster.blood) evaluates the scene for the selected camera and time. [`preview_video.blood`](../core/preview_video.blood) streams CPU or explicit Vulkan frames through the same FFmpeg pipeline. |
 | `.blend` and project Layout MP4 | CPU only. Project unlit Color is not added. |
 | `.blend` and project Lit Color MP4 | [`preview_egl.blood`](../core/preview_egl.blood) and [`project_preview_egl.blood`](../core/project_preview_egl.blood) submit to [`native/preview_egl.c`](../core/native/preview_egl.c), which owns OpenGL geometry, material/texture, lighting/shadow passes and readback. `egl` and `egl-software` remain unchanged; no Vulkan equivalent yet. |
-| `.blend` and project shot-list depth/normals/IDs | CPU numeric rasterization is the default. Blender linear depth and object IDs, and all three project shot-list passes, can use the explicit Vulkan raster/readback adapter in [`project_data_vulkan.blood`](../core/project_data_vulkan.blood), with the same publisher and frame manifests. Blender normals remain CPU-only. |
+| `.blend` and project shot-list depth/normals/IDs | CPU numeric rasterization is the default. All three passes for both inputs can use the explicit Vulkan raster/readback adapter in [`project_data_vulkan.blood`](../core/project_data_vulkan.blood), with the same publisher and frame manifests. |
 | `.blend` Beauty PNG and `.blend`/project Finals EXR | [`blend_beauty.blood`](../core/blend_beauty.blood), [`blend_finals.blood`](../core/blend_finals.blood), and [`project_finals.blood`](../core/project_finals.blood) own scene/camera preparation, resume and publication. [`native/beauty.c`](../core/native/beauty.c) owns CPU tracing. Project shot-list Finals can opt into [CUDA](../core/native/finals.cu) or the separate [experimental Vulkan finals module](vulkan-finals.md), verified only on llvmpipe. The Clay raster module does not implement a path tracer. |
 
 `.blend` video preflight in [`blend_video_preflight.blood`](../core/blend_video_preflight.blood) is admission only: it does not open a graphics device or render. Inspection and frozen GLB export likewise do not render.

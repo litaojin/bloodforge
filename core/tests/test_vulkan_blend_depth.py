@@ -163,7 +163,7 @@ class VulkanBlendDepth(unittest.TestCase):
         self.assert_refused('depth-scaled', 'exclusive', '--clay', status=2)
         self.assert_refused('depth-scaled', 'does not accept', '--extended-work', status=2)
         self.assert_refused('depth-scaled', 'serial', '--cpu-frame-workers', '1', status=2)
-        self.assert_refused('depth-scaled', 'Vulkan requires an explicit', mode='--camera-normals', status=2)
+        self.assert_refused('depth-scaled', 'Vulkan requires an explicit', mode='--layout', out='never.mp4', status=2)
         missing = str(self.root / 'missing-icd.json')
         self.env.update(VK_DRIVER_FILES=missing, VK_ICD_FILENAMES=missing)
         self.assert_refused('depth-scaled', 'vkCreateInstance')

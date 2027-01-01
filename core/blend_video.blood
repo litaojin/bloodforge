@@ -844,7 +844,7 @@ priv fn blend_draw_prepared_video_mesh(i: u64, mesh: BlendPreparedMesh, camera: 
                 raster.submitted += 1
                 raster.fully_inside += 1
             }
-            let .Some(surface) = preview_face_surface(points[ia], points[ib], points[ic], paint, !raster.normals.is_empty()) else { continue }
+            let .Some(surface) = preview_face_surface(points[ia], points[ib], points[ic], paint, preview_wants_winding_normal(raster)) else { continue }
             preview_fill(mut raster, screen[ia], screen[ib], screen[ic], surface, uv)?
         } else { preview_face_from_plane(mut raster, camera, points[ia], points[ib], points[ic], paint, uv, plane)? }
     }

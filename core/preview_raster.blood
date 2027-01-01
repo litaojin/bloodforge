@@ -460,8 +460,7 @@ priv fn preview_face_from_plane(mut raster: PreviewRaster, camera: PreviewCamera
     }
     if cut { raster.clipped += 1 }
     // Use the original sampled triangle, not the clipped fan or facing direction.
-    let write_normal = !raster.normals.is_empty() || raster.vulkan_data_pass == .CameraNormals
-    let .Some(surface) = preview_face_surface(a, b, c, color, write_normal) else { return }
+    let .Some(surface) = preview_face_surface(a, b, c, color, preview_wants_winding_normal(raster)) else { return }
     let w = raster.frame.width
     let h = raster.frame.height
     let first = preview_screen(camera, w, h, clipped.points[0])
@@ -472,6 +471,10 @@ priv fn preview_face_from_plane(mut raster: PreviewRaster, camera: PreviewCamera
         preview_fill(mut raster, first, prev, next, surface, corners)?
         prev = next
     }
+}
+
+priv fn preview_wants_winding_normal(raster: PreviewRaster) -> bool {
+    !raster.normals.is_empty() || raster.vulkan_data_pass == .CameraNormals
 }
 
 priv fn preview_face_surface(a: [f64; 4], b: [f64; 4], c: [f64; 4], color: Option<PreviewPaint>,
