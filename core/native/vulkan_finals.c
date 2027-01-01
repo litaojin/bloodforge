@@ -174,7 +174,7 @@ EXPORT void *bf_vk_finals_open_v1(uint32_t software,uint8_t revision[BF_VKF_REVI
     const VkPhysicalDeviceProperties *p=&props.properties;
     const VkPhysicalDeviceLimits *l=&p->limits;
     const VkDeviceSize capacity[4]={sizeof(VkfTri)*BF_VKF_TRIS,sizeof(VkfNode)*BF_VKF_NODES,
-        sizeof(VkfMat)*BF_VKF_MATS,sizeof(VkfPixel)*BF_VKF_SIDE*BF_VKF_TILE_ROWS};
+        sizeof(VkfPoint)+sizeof(VkfMat)*BF_VKF_MATS,sizeof(VkfPixel)*BF_VKF_SIDE*BF_VKF_TILE_ROWS};
     if (l->maxPushConstantsSize<sizeof(VkfFrame) || l->maxPerStageDescriptorStorageBuffers<4 ||
         l->maxDescriptorSetStorageBuffers<4 || l->maxPerStageResources<4 || l->maxBoundDescriptorSets<1 ||
         l->maxMemoryAllocationCount<4 || l->maxComputeWorkGroupInvocations<64 ||
@@ -251,16 +251,19 @@ static int dispatch(Context *c,const VkfFrame *frame,uint32_t rows) {
     return 0;
 }
 
-EXPORT int bf_vk_finals_render_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
-                                 const VkfMat *mats,uint32_t nm,const VkfFrame *input,VkfPixel *out) {
+static int render(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
+                  const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfPoint *point,VkfPixel *out) {
     Context *c=context;
     const uint32_t w=input->dims[0], h=input->dims[1], spp=input->dims[2];
     if (!nt || nt>BF_VKF_TRIS || !nn || nn>BF_VKF_NODES || !nm || nm>BF_VKF_MATS ||
         !w || w>BF_VKF_SIDE || !h || h>BF_VKF_SIDE || !spp || spp>BF_VKF_SPP) return 0;
-    const size_t bytes[4]={nt*sizeof *tris,nn*sizeof *nodes,nm*sizeof *mats,w*BF_VKF_TILE_ROWS*sizeof *out};
+    const size_t bytes[4]={nt*sizeof *tris,nn*sizeof *nodes,sizeof(VkfPoint)+nm*sizeof *mats,w*BF_VKF_TILE_ROWS*sizeof *out};
     memcpy(c->buffers[0].map,tris,bytes[0]);
     memcpy(c->buffers[1].map,nodes,bytes[1]);
-    memcpy(c->buffers[2].map,mats,bytes[2]);
+    uint8_t *scene_data=c->buffers[2].map;
+    if (point) memcpy(scene_data,point,sizeof *point);
+    else memset(scene_data,0,sizeof(VkfPoint));
+    memcpy(scene_data+sizeof(VkfPoint),mats,nm*sizeof *mats);
     VkDescriptorBufferInfo buffers[4];
     VkWriteDescriptorSet write[4];
     for (uint32_t i=0;i<4;i++) {
@@ -270,7 +273,7 @@ EXPORT int bf_vk_finals_render_v1(void *context,const VkfTri *tris,uint32_t nt,c
     }
     vkUpdateDescriptorSets(c->device,4,write,0,NULL);
     VkfFrame frame=*input;
-    uint32_t samples=0, secondary=0, escapes=0, tiles=0;
+    uint32_t samples=0, secondary=0, escapes=0, shadows=0, tiles=0;
     for (uint32_t y=0;y<h;y+=BF_VKF_TILE_ROWS) {
         uint32_t end=y+BF_VKF_TILE_ROWS;
         if (end>h) end=h;
@@ -282,17 +285,28 @@ EXPORT int bf_vk_finals_render_v1(void *context,const VkfTri *tris,uint32_t nt,c
         if (!dispatch(c,&frame,end-y)) return 0;
         const VkfPixel *tile=c->buffers[3].map;
         for (uint32_t i=0;i<pixels;i++) {
-            uint32_t s=tile[i].stats, next=(s>>7)&255, escaped=(s>>15)&127;
-            if ((s>>22) || (s&127)!=spp || next>2*spp || escaped>spp || escaped>next) {
+            uint32_t s=tile[i].stats, next=(s>>7)&255, escaped=(s>>15)&127, shadow=(s>>22)&255;
+            if ((s>>30) || (s&127)!=spp || next>2*spp || escaped>spp || escaped>next || shadow>(point?2*spp:0)) {
                 fprintf(stderr,"Vulkan finals: invalid shader pixel/status at tile %u pixel %u: 0x%08x\n",y,i,s);
                 return 0;
             }
-            samples+=s&127; secondary+=next; escapes+=escaped;
+            samples+=s&127; secondary+=next; escapes+=escaped; shadows+=shadow;
         }
         memcpy(out+(size_t)y*w,tile,pixels*sizeof *out);
         ++tiles;
     }
-    fprintf(stderr,"Vulkan finals: completed compute/fence/readback tiles=%u samples=%u secondary=%u escapes=%u\n",
-            tiles,samples,secondary,escapes);
+    fprintf(stderr,"Vulkan finals: completed compute/fence/readback tiles=%u samples=%u secondary=%u escapes=%u shadows=%u\n",
+            tiles,samples,secondary,escapes,shadows);
     return 1;
+}
+
+EXPORT int bf_vk_finals_render_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
+                                 const VkfMat *mats,uint32_t nm,const VkfFrame *input,VkfPixel *out) {
+    return render(context,tris,nt,nodes,nn,mats,nm,input,NULL,out);
+}
+
+EXPORT int bf_vk_finals_render_point_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
+                                       const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfPoint *point,
+                                       VkfPixel *out) {
+    return point && point->position_active[3]==1 && render(context,tris,nt,nodes,nn,mats,nm,input,point,out);
 }

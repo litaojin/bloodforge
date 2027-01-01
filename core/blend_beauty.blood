@@ -10,7 +10,7 @@ extern service BeautyCpu {
     fn cuda_open(uuid: [u8], mut revision: [u8], lamps: u32) -> u32 = "bf_cuda_open";
     fn cuda_close() = "bf_cuda_close";
     fn cuda_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rows: [u8]) -> u32 = "bf_cuda_render";
-    fn vulkan_finals_open(software: u32, mut revision: [u8]) -> u32 = "bf_vk_finals_open";
+    fn vulkan_finals_open(software: u32, point: u32, mut revision: [u8]) -> u32 = "bf_vk_finals_open";
     fn vulkan_finals_close() = "bf_vk_finals_close";
     fn vulkan_finals_admit(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32) -> u32 = "bf_vk_finals_admit";
     fn vulkan_finals_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rows: [u8]) -> u32 = "bf_vk_finals_render";

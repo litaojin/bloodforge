@@ -39,6 +39,7 @@ class VulkanFinals(unittest.TestCase):
         self.assertIn('vulkan-software', p.stderr)
         self.assertRegex(p.stderr, r'device_uuid=[0-9a-f]{32} driver_uuid=[0-9a-f]{32}')
         self.assertRegex(p.stderr, r'samples=16384 secondary=[1-9][0-9]* escapes=[1-9][0-9]*')
+        self.assertIn('shadows=0', p.stderr)
         path, = self.out.glob('*.exr')
         self.assertEqual(path.name, 'frame-000000.exr')
         w, h, pixels, tags = read_exr(path)
@@ -129,6 +130,104 @@ class VulkanFinals(unittest.TestCase):
         self.assertGreater(a, 4)
         self.assertLess(b, .1*a, (a, b, p.stderr))
 
+    def test_point_light_radiance_and_segment_visibility(self):
+        # Receiver front at z=-4, camera at the origin looking down -Z.
+        # At the center witness the shadow crosses (1.5,0,-3), out of
+        # the camera ray. Moving the light to -X clears the same receiver.
+        # A blocker beyond the emitter must not shadow that receiver.
+        self.project['nodes'] = [dict(name='A', camera=dict(yfov_degrees=90)),
+                                 dict(name='Rig', translation=[0, 0, -2]),
+                                 dict(name='Lamp', parent='Rig', light=dict(type='point')),
+                                 dict(name='Wall', material='receiver'),
+                                 dict(name='Block', material='absorber')]
+        self.project['materials'] = dict(receiver=dict(base_color=[1, 1, 1, 1], roughness=1),
+                                         absorber=dict(base_color=[0, 0, 0, 1], metallic=1, roughness=1))
+        self.project['finals_look'] = {'environment_strength': 0}
+        self.project['shots'] = [dict(id='one', camera='A', start=0, end=8)]
+        del self.project['events']
+        color = (1, .5, .25)
+        spp = 16
+        self.args[self.args.index('--spp')+1] = str(spp)
+        self.args[-1:] = ['.25', '--time', '.125']
+
+        def hash32(n):
+            n = ((n ^ (n >> 16)) * 0x7feb352d) & 0xffffffff
+            n = ((n ^ (n >> 15)) * 0x846ca68b) & 0xffffffff
+            return n ^ (n >> 16)
+
+        def unit(v):
+            length = math.sqrt(sum(a*a for a in v))
+            return [a / length for a in v]
+
+        def expected(x, y, lx, intensity):
+            # Single diffuse/GGX reflection for white, roughness 1, metal 0.
+            # At this roughness D is 1/pi and each Smith term is 2c/(1+c).
+            rng = hash32(y*64+x)
+            total = 0
+            for _ in range(spp):
+                draws = [((hash32((rng + i*0x9e3779b9) & 0xffffffff) >> 8) / 2**24) for i in (1, 2)]
+                # Two camera draws plus the three BSDF draws at the receiver.
+                # The analytic path is only used for the no-occluder control.
+                rng = (rng + 5*0x9e3779b9) & 0xffffffff
+                sx = 2*(x+draws[0])/64-1
+                sy = 1-2*(y+draws[1])/64
+                to_light = [lx-4*sx, -4*sy, 2-1e-5]
+                wo, wi = unit([-sx, -sy, 1]), unit(to_light)
+                half = unit([a+b for a, b in zip(wo, wi)])
+                fresnel = .04 + .96*(1-sum(a*b for a, b in zip(wo, half)))**5
+                total += (1-fresnel + fresnel/((1+wo[2])*(1+wi[2]))) * wi[2] / sum(a*a for a in to_light)
+            return [c*intensity*total/(math.pi*spp) for c in color]
+
+        points = [(31, 32), (13, 32)]
+        cases = [('open', 3, 128, (9, 0, -3)), ('blocked', 3, 128, (1.5, 0, -3)),
+                 ('beyond', 3, 128, (4.5, 0, -1)), ('moved', -3, 128, (1.5, 0, -3)),
+                 ('half', 3, 64, (9, 0, -3)), ('off', 3, 0, (9, 0, -3))]
+        results = {}
+        for name, lx, intensity, (bx, by, bz) in cases:
+            self.geom.write_text('box Wall 12 12 .5\nmove Wall 0 0 -4.25\n'
+                                 f'box Block .5 .5 .5\nmove Block {bx} {by} {bz}\n')
+            self.project['tracks'] = [dict(node='Lamp', path=path, frames=[0, 1], values=[first, value])
+                                      for path, first, value in [('translation', [0, 0, 0], [lx, 0, 0]),
+                                                                 ('light.intensity', 1, intensity),
+                                                                 ('light.color', [0, 0, 1], color)]]
+            self.scene.write_text(json.dumps(self.project))
+            for backend in ('cpu', 'vulkan-software'):
+                out = self.root / f'{name}-{backend}'
+                p = self.run_cli('-o', out, backend=backend)
+                if backend == 'vulkan-software':
+                    self.assertIn('vulkan-software (CPU device) device=llvmpipe', p.stderr)
+                    self.assertRegex(p.stderr, r'completed compute/fence/readback .*samples=65536 .*shadows=[1-9][0-9]*')
+                path = out / 'frame-000000.exr'
+                w, h, pixels, tags = read_exr(path)
+                self.assertEqual((w, h), (64, 64))
+                self.assertEqual(tags['bfSavedFrame'], ('int', struct.pack('<i', 1)))
+                results[name, backend] = [pixels[y*w+x] for x, y in points]
+                if name == 'open' and backend == 'vulkan-software':
+                    original = path.read_bytes()
+                    record = (out / 'job.txt').read_bytes()
+                    path.unlink()
+                    self.run_cli('--resume', '-o', out)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual((out / 'job.txt').read_bytes(), record)
+
+        for backend in ('cpu', 'vulkan-software'):
+            for name, lx in [('open', 3), ('moved', -3)]:
+                for (x, y), actual in zip(points, results[name, backend]):
+                    for a, e in zip(actual, expected(x, y, lx, 128)):
+                        self.assertAlmostEqual(a, e, delta=2e-5, msg=(name, backend, x, y, actual))
+            center, side = results['open', backend]
+            self.assertGreater(center[0], 1)
+            self.assertEqual(results['blocked', backend], [(0, 0, 0), side])
+            self.assertEqual(results['beyond', backend], [center, side])
+            self.assertGreater(results['moved', backend][0][0], 1)
+            self.assertGreater(results['moved', backend][1][0], 4*side[0])
+            self.assertEqual(results['half', backend], [tuple(c*.5 for c in rgb) for rgb in (center, side)])
+            self.assertEqual(results['off', backend], [(0, 0, 0)]*len(points))
+        for name, *_ in cases:
+            for cpu, vk in zip(results[name, 'cpu'], results[name, 'vulkan-software']):
+                for a, b in zip(cpu, vk):
+                    self.assertAlmostEqual(a, b, delta=2e-5, msg=(name, cpu, vk))
+
     def test_no_fallback_or_unsupported_features(self):
         self.assertIn('hardware', self.run_cli('-o', self.out, backend='vulkan', code=1).stderr)
         dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
@@ -150,6 +249,60 @@ class VulkanFinals(unittest.TestCase):
         self.scene.write_text(json.dumps(self.project))
         self.assertIn('textures', self.run_cli('-o', self.out, env=dead, code=1).stderr)
         self.assertFalse(self.out.exists())
+
+    def test_unsupported_point_scene_refused_before_device_open(self):
+        dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
+        base_nodes = self.project['nodes'][:]
+        point = dict(name='Lamp', light=dict(type='point', intensity=0))
+        for nodes, extra, end, expected in [
+            ([dict(name='Lamp', light=dict(type='point', range=10))], {}, '.125', 'finite light range'),
+            ([point, dict(point, name='Extra')], {}, '.125', 'at most one point light'),
+            ([point], {'finals_look': {'disk_radius': 1}}, '.125', 'does not support disk lights'),
+            ([point], {}, '.25', 'requires exactly one selected frame'),
+        ]:
+            with self.subTest(expected=expected):
+                self.project['nodes'] = base_nodes + nodes
+                self.scene.write_text(json.dumps(dict(self.project, **extra)))
+                self.args[-1] = end
+                p = self.run_cli('-o', self.out, env=dead, code=1)
+                self.assertIn(expected, p.stderr)
+                self.assertFalse(self.out.exists())
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_UNLIT_CORE'), 'requires frozen unlit CLI and adjacent module')
+    def test_frozen_unlit_module_and_checkpoint_compatibility(self):
+        legacy = Path(os.environ['BLOODFORGE_TEST_VULKAN_UNLIT_CORE'])
+        mixed = self.root / 'new-core-old-module' / 'bloodforge'
+        mixed.parent.mkdir()
+        module = 'bloodforge-vulkan-finals-v1.so'
+        shutil.copy2(BIN, mixed)
+        shutil.copy2(legacy.with_name(module), mixed.with_name(module))
+        self.run_cli('-o', self.out, binary=legacy)
+        path = self.out / 'frame-000000.exr'
+        original = path.read_bytes()
+        record = (self.out / 'job.txt').read_bytes()
+        self.assertIn('job mismatch', self.run_cli('--resume', '-o', self.out, code=1).stderr)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual((self.out / 'job.txt').read_bytes(), record)
+        path.unlink()
+        self.run_cli('--resume', '-o', self.out, binary=mixed)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual((self.out / 'job.txt').read_bytes(), record)
+        current = self.root / 'current'
+        self.run_cli('-o', current)
+        self.assertEqual(read_exr(current / path.name)[:3], read_exr(path)[:3])
+
+        self.project['nodes'].append(dict(name='Point', translation=[-1, 2, -1], light=dict(type='point')))
+        self.scene.write_text(json.dumps(self.project))
+        old_cpu, new_cpu = self.root / 'old-cpu', self.root / 'new-cpu'
+        self.run_cli('-o', old_cpu, backend='cpu', binary=legacy)
+        self.run_cli('-o', new_cpu, backend='cpu')
+        self.assertEqual((old_cpu / path.name).read_bytes(), (new_cpu / path.name).read_bytes())
+        self.assertEqual((old_cpu / 'job.txt').read_bytes(), (new_cpu / 'job.txt').read_bytes())
+        refused = self.root / 'point-with-old-module'
+        p = self.run_cli('-o', refused, binary=mixed, code=1)
+        self.assertIn('adjacent module does not support point lights', p.stderr)
+        self.assertNotIn('device_uuid=', p.stderr)
+        self.assertFalse(refused.exists())
 
     def test_module_missing_invalid_and_abi(self):
         exe = self.root / 'portable' / 'bloodforge'
