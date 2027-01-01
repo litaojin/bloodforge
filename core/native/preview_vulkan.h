@@ -22,7 +22,7 @@
 enum { BF_VK_OK = 0, BF_VK_MODULE_MISSING, BF_VK_NO_DEVICE, BF_VK_FAILED,
        BF_VK_MODULE_LOAD_FAILED, BF_VK_MODULE_BAD_ABI, BF_VK_MODULE_NO_SESSION, BF_VK_MODULE_NO_COLOR,
        /* Outstanding driver work may race ordinary process-exit destructors. */
-       BF_VK_QUARANTINED, BF_VK_MODULE_NO_COLOR_SESSION };
+       BF_VK_QUARANTINED, BF_VK_MODULE_NO_COLOR_SESSION, BF_VK_NO_DRIVER };
 typedef uint32_t (*BfVulkanDraw)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, uint8_t *rgb, uint64_t rgb_size, char *info);
 /* A session is serial, fixed-size and bound to one device. Discard it after any failed draw. */

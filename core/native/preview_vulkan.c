@@ -232,7 +232,12 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, VkBool32 
         .pApplicationName = is_color ? "BloodForge Color" : "BloodForge Clay", .apiVersion = VK_API_VERSION_1_0 };
     VkInstanceCreateInfo instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app };
-    VK(vkCreateInstance(&instance_info, NULL, &s->instance));
+    step = "vkCreateInstance(&instance_info, NULL, &s->instance)";
+    result = vkCreateInstance(&instance_info, NULL, &s->instance);
+    if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_INCOMPATIBLE_DRIVER) status = BF_VK_NO_DRIVER;
+        goto done;
+    }
     VK(select_device(s->instance, backend, w, h, &p, &properties, &family));
     if (!p) {
         status = BF_VK_NO_DEVICE;
@@ -358,7 +363,8 @@ done:
         vkDestroyShaderModule(d, vert, NULL);
         vkDestroyShaderModule(d, frag, NULL);
     }
-    if (status == BF_VK_FAILED) snprintf(info, BF_VULKAN_INFO, "%s returned VkResult %d", step, (int)result);
+    if (status == BF_VK_FAILED || status == BF_VK_NO_DRIVER)
+        snprintf(info, BF_VULKAN_INFO, "%s returned VkResult %d", step, (int)result);
     if (status != BF_VK_OK) bf_vulkan_session_close_v1(s);
     return status;
 }
