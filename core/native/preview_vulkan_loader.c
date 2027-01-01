@@ -253,7 +253,7 @@ uint32_t bf_vulkan_color_open(uint32_t backend, uint32_t width, uint32_t height,
 }
 
 uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
-    const float *vertices, uint64_t count, const double *sun, uint64_t sun_count,
+    const float *vertices, uint64_t count, const double *light, uint64_t light_count,
     uint64_t scene, const uint32_t *ids, uint64_t id_count, uint32_t flags,
     uint64_t *handle, uint64_t handles, uint8_t *info, uint64_t info_size)
 {
@@ -261,8 +261,10 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
     const uint32_t tint = flags & 1u, moving = flags & 2u;
     if (handles != 1 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
     *handle = 0;
-    if (sun_count && (sun_count != 6 || !sun)) {
-        snprintf((char *)info, BF_VULKAN_INFO, "invalid saved Sun packet");
+    const uint32_t point = light_count == 7;
+    if ((light_count && (!light || (light_count != 6 && !point))) ||
+        (point && (flags || id_count))) {
+        snprintf((char *)info, BF_VULKAN_INFO, "invalid lit Color light packet or unsupported point session flags");
         return BF_VK_FAILED;
     }
     if (id_count > BF_PREVIEW_TEXTURE_LIMIT || (id_count && !ids)) {
@@ -283,14 +285,20 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
     void *module = NULL;
     uint32_t status = open_module(&module);
     if (status != BF_VK_OK) return status;
-    BfVulkanLitSessionOpen open = (id_count || sun_count) ? NULL : (BfVulkanLitSessionOpen)dlsym(module, BF_VULKAN_LIT_SESSION_OPEN);
-    BfVulkanLitSunSessionOpen open_sun = (!id_count && sun_count) ? (BfVulkanLitSunSessionOpen)dlsym(module, BF_VULKAN_LIT_SUN_SESSION_OPEN) : NULL;
+    BfVulkanLitSessionOpen open = (id_count || light_count) ? NULL : (BfVulkanLitSessionOpen)dlsym(module, BF_VULKAN_LIT_SESSION_OPEN);
+    BfVulkanLitSunSessionOpen open_sun = (!id_count && light_count == 6) ? (BfVulkanLitSunSessionOpen)dlsym(module, BF_VULKAN_LIT_SUN_SESSION_OPEN) : NULL;
+    BfVulkanLitPointSessionOpen open_point = point ? (BfVulkanLitPointSessionOpen)dlsym(module, BF_VULKAN_LIT_POINT_SESSION_OPEN) : NULL;
     BfVulkanLitTextureSessionOpen open_texture = id_count ? (BfVulkanLitTextureSessionOpen)dlsym(module,
         tint ? BF_VULKAN_PROJECT_LIT_TEXTURE_SESSION_OPEN : BF_VULKAN_LIT_TEXTURE_SESSION_OPEN) : NULL;
     BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_LIT_SESSION_DRAW);
     BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
     BfVulkanLitSessionUpdate update = moving ? (BfVulkanLitSessionUpdate)dlsym(module, BF_VULKAN_LIT_SESSION_UPDATE) : NULL;
-    if ((!open && !open_sun && !open_texture) || !draw || !close) {
+    if (point && (!open_point || !draw || !close)) {
+        dlclose(module);
+        snprintf((char *)info, BF_VULKAN_INFO, "optional Vulkan module lacks the lit Color point shadow ABI; rebuild it with make vulkan");
+        return BF_VK_FAILED;
+    }
+    if ((!open && !open_sun && !open_texture && !open_point) || !draw || !close) {
         dlclose(module);
         return BF_VK_MODULE_NO_LIT_SESSION;
     }
@@ -306,9 +314,10 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
         return BF_VK_FAILED;
     }
     *loaded = (LoadedRasterSession){ .module = module, .draw = draw, .close = close, .update = update };
-    status = open_texture ? open_texture(backend, width, height, vertices, count, sun_count ? sun : NULL,
+    status = open_point ? open_point(backend, width, height, vertices, count, light, &loaded->session, (char *)info)
+             : open_texture ? open_texture(backend, width, height, vertices, count, light_count ? light : NULL,
                                            images, image_count, &loaded->session, (char *)info)
-             : open_sun ? open_sun(backend, width, height, vertices, count, sun, &loaded->session, (char *)info)
+             : open_sun ? open_sun(backend, width, height, vertices, count, light, &loaded->session, (char *)info)
                       : open(backend, width, height, vertices, count, &loaded->session, (char *)info);
     if (status != BF_VK_OK) {
         free(loaded);
@@ -319,7 +328,7 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
     return BF_VK_OK;
 #else
     (void)backend; (void)width; (void)height; (void)vertices; (void)count;
-    (void)sun; (void)sun_count;
+    (void)light; (void)light_count;
     (void)scene; (void)ids; (void)id_count; (void)flags;
     (void)handle; (void)handles; (void)info; (void)info_size;
     return BF_VK_MODULE_MISSING;

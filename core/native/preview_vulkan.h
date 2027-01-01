@@ -30,6 +30,7 @@
  * refresh makes the session unusable (close it; quarantine still applies). */
 #define BF_VULKAN_LIT_SESSION_OPEN "bf_vulkan_lit_session_open_v1"
 #define BF_VULKAN_LIT_SUN_SESSION_OPEN "bf_vulkan_lit_sun_session_open_v1"
+#define BF_VULKAN_LIT_POINT_SESSION_OPEN "bf_vulkan_lit_point_session_open_v1"
 #define BF_VULKAN_LIT_TEXTURE_SESSION_OPEN "bf_vulkan_lit_texture_session_open_v1"
 /* Same texture ABI, but RGB24 on textured corners is a tint, not ignored. */
 #define BF_VULKAN_PROJECT_LIT_TEXTURE_SESSION_OPEN "bf_vulkan_project_lit_texture_session_open_v1"
@@ -59,6 +60,10 @@ typedef uint32_t (*BfVulkanLitSessionOpen)(uint32_t backend, uint32_t width, uin
  * XYZ toward source, then linear RGB radiance. Borrowed only during open. */
 typedef uint32_t (*BfVulkanLitSunSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, const double *sun, void **session, char *info);
+/* Seven doubles: world XYZ, linear RGB radiance, and range (zero = omitted).
+ * Static solid geometry only; draw and close share the lit session ABI. */
+typedef uint32_t (*BfVulkanLitPointSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
+    const float *vertices, uint64_t count, const double *point, void **session, char *info);
 typedef uint32_t (*BfVulkanSessionDraw)(void *session, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, char *info);
 typedef void (*BfVulkanSessionClose)(void *session);

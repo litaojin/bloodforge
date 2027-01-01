@@ -126,7 +126,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/preview_sun.h`](../core/native/preview_sun.h) | EGL 与 Vulkan 共用的太阳光方向、辐亮度与世界空间阴影范围计算。 |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Linux 可选 Vulkan 白模光栅化、设备选择及 RGB 像素回读。 |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Vulkan 模块的版本化接口与状态码。 |
-| [`core/native/preview_vulkan_lit.h`](../core/native/preview_vulkan_lit.h) | 配置 Vulkan 方向光和阴影渲染。 |
+| [`core/native/preview_vulkan_lit.h`](../core/native/preview_vulkan_lit.h) | 配置 Vulkan 方向光和点光立方体阴影渲染。 |
 | [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | 仅在显式请求时加载可执行文件旁的可选 Vulkan 模块。 |
 
 ## `core/native/shaders`
@@ -143,6 +143,9 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | 输出以米为单位的 Vulkan 相机轴向线性深度。 |
 | [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | 为 Vulkan 预览计算方向光阴影与可选基色纹理（Stage 纹理乘基色）。 |
 | [`core/native/shaders/lit.vert`](../core/native/shaders/lit.vert) | 为 Vulkan 光照预览的相机通道投影顶点。 |
+| [`core/native/shaders/lit_point.frag`](../core/native/shaders/lit_point.frag) | 使用工程点光辐射和世界空间深度立方体为纯色材质着色。 |
+| [`core/native/shaders/lit_point_shadow.frag`](../core/native/shaders/lit_point_shadow.frag) | 写入点光阴影面的倒数深度。 |
+| [`core/native/shaders/lit_point_shadow.vert`](../core/native/shaders/lit_point_shadow.vert) | 将世界坐标投影到当前点光阴影面。 |
 | [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | 将几何投影到方向光阴影贴图。 |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | 将深度测试胜出的网格 ID 写入无符号整数附件。 |
 | [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | 传递裁剪后的位置、反向深度及精确的网格定义 ID。 |
@@ -176,7 +179,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | 将原生 Stage 镜头表的帧接入 Vulkan 线性深度与物体 ID 输出。 |
 | [`core/project_finals.blood`](../core/project_finals.blood) | 为 CPU 或 CUDA 终稿烘焙镜头几何。 |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | 为 EGL 准备工程姿态和灯光。 |
-| [`core/project_preview_vulkan_lit.blood`](../core/project_preview_vulkan_lit.blood) | 为 Vulkan 光照预览准备符合准入的 Stage 几何、投影 UV、材质和静态方向光。 |
+| [`core/project_preview_vulkan_lit.blood`](../core/project_preview_vulkan_lit.blood) | 为 Vulkan 光照预览准备符合准入的 Stage 几何、材质以及一个静态方向光或点光。 |
 | [`core/shot_cache.blood`](../core/shot_cache.blood) | 生成并校验镜头 RGB 缓存键和记录。 |
 | [`core/stage_attach.blood`](../core/stage_attach.blood) | 烘焙刚性附着轨道。 |
 | [`core/stage_contact.blood`](../core/stage_contact.blood) | 测量物体落在承托面上的时间。 |
@@ -426,11 +429,12 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | 检查 Vulkan Stage 精确物体 ID、切镜和裁剪稳定性、工作量上限及故障清理。 |
 | [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | 检查 Stage Vulkan 纹理投影、基色着色、方向光阴影、相机时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | 检查 Vulkan 相机空间绕序法线、裁剪与切镜、ABI 及后期故障清理。 |
+| [`core/tests/test_vulkan_project_point.py`](../core/tests/test_vulkan_project_point.py) | 检查 Stage 点光阴影跨立方体接缝、裁剪和衰减，并验证切镜、精确时钟与故障清理。 |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |
 | [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | 测试 Vulkan 内存分配上限和栅栏等待故障的注入模块。 |
-| [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | 在实际 Vulkan 提交后注入等待故障，验证资源清理的安全性。 |
+| [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | 注入立方体初始化部分失败和实际 Vulkan 提交后的等待故障，验证资源清理安全性。 |
 
 ## `docs`
 

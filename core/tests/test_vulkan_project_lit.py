@@ -410,7 +410,7 @@ class VulkanProjectLitTests(unittest.TestCase):
     def test_ineligible_projects_refuse_before_device_or_encoder(self):
         original = deepcopy(self.project)
         for change, reason in (
-            ('point', 'one static directional light'), ('extra', 'one static directional light'),
+            ('spot', 'one static directional light'), ('extra', 'one static directional light'),
             ('missing', 'one static directional light'), ('sun_parent', 'static directional light'),
             ('intensity', 'static directional light'),
             ('texture', 'unable to decode project PNG/JPEG texture'), ('alpha', 'requires opaque materials'),
@@ -421,8 +421,8 @@ class VulkanProjectLitTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.project = deepcopy(original)
                 flags = ('--shots',)
-                if change == 'point':
-                    self.project['nodes'][5]['light']['type'] = 'point'
+                if change == 'spot':
+                    self.project['nodes'][5]['light']['type'] = 'spot'
                 elif change == 'extra':
                     self.project['nodes'].append(dict(name='Other', light=dict(type='directional')))
                 elif change == 'missing':

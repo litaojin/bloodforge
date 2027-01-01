@@ -109,13 +109,30 @@ priv fn vulkan_lit_vertices(prepared: Vec<BlendPreparedMesh>, frames: u64, limit
     (move vertices, move ids)
 }
 
-priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f64; 6]>, scene: u64, ids: [u32], project: bool, moving: bool = false) -> u64
+@derive(Copy)
+priv enum VulkanLitSource {
+    Fixed,
+    Sun([f64; 6]),
+    Point([f64; 7]),
+}
+
+priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], light: VulkanLitSource, scene: u64, ids: [u32], project: bool, moving: bool = false) -> u64
     needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let started = preview_timing_start(options.timings)
     let handles = Vec.filled<u64>(1, 0)
     let info = Vec.filled<u8>(320, 0)
-    let count: u64 = if sun.is_some() { 6 } else { 0 }
-    let values = sun ?? [0.0; 6]
+    let values: [f64; 7] = [0.0; 7]
+    let count: u64 = match light {
+        .Fixed => 0,
+        .Sun(rgb) => {
+            for i in 0..6 { values[i] = rgb[i] }
+            6
+        },
+        .Point(packet) => {
+            values = packet
+            7
+        },
+    }
     let tint: u32 = if project && !ids.is_empty() { 1 } else { 0 }
     let flags = tint + (if moving { 2 } else { 0 })
     let status = BeautyCpu.vulkan_lit_open(options.vulkan_backend, options.width.to_u32(), options.height.to_u32(), vertices, values[0..count], scene, ids,
@@ -129,8 +146,9 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f
     std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
     if project {
         let materials = if tint == 0 { "opaque solid materials only" } else { "opaque materials with projected base-color textures" }
-        std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one static project directional light with world-space shadows; $materials")
-    } else if sun.is_some() {
+        let kind = if count == 7 { "point" } else { "directional" }
+        std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one static project $kind light with world-space shadows; $materials")
+    } else if count == 6 {
         std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one saved Blender Sun with world-space shadows; no transparency shading")
     } else {
         std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses a fixed world-space light with shadows; no authored lighting or transparency shading")
