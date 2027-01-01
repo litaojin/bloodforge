@@ -14,9 +14,9 @@
 - 静态、无父级的基础网格和摄影机，使用平面几何法线。不透明无纹理表面：无槽时的中性材质、保存的无节点材质色，或直接连接且底色、粗糙度、金属度及自发光为常量的 Principled。不接受可渲染灯光对象。支持无 World（黑色）或原生支持的常量 World，包括相机射线与间接光都为常量的 `Is Camera Ray` 分支。
 - 1–4,096 个三角形、最多 512 个准备后的材质、每边最多 256 像素、每像素 1–64 个样本，且必须指定 **`--depth 2`**。`--exposure` 与 CPU 相同，`--threads` 仅限 CPU。在计算或发布前拒绝不支持的版本、链接 ID、动画／驱动、需求值的几何（修改器、形态键、父级、约束、实例）、射线可见性／遮罩覆盖、景深、渲染边界、多视图、透明胶片、序列编辑／合成、灯光、纹理／不受支持的表面图及方向性 World。不回退到 CPU，不支持 `auto`。`vulkan-software` 要求 Vulkan CPU 设备，`vulkan` 要求独立或集成 GPU。仅验证了 Mesa llvmpipe 软件计算。
 
-Vulkan Beauty requires isotropic Principled: the saved `Anisotropic` input must be unlinked and zero. For a saved World, all Cycles World ray visibility settings must remain enabled (the default): `camera`, `diffuse`, `glossy`, `transmission`, `shadow`, and `scatter`. A disabled setting is refused rather than ignored. These checks apply only to Vulkan Beauty and run before opening the Vulkan device or accessing the destination.
+Vulkan Beauty and [saved Blender Vulkan finals](vulkan-finals.md) require isotropic Principled: the saved `Anisotropic` input must be unlinked and zero. For a saved World, all Cycles World ray visibility settings must remain enabled (the default): `camera`, `diffuse`, `glossy`, `transmission`, `shadow`, and `scatter`. A disabled setting is refused rather than ignored. These checks run before opening the Vulkan device or accessing the destination; CPU behavior is unchanged.
 
-Vulkan Beauty 要求 Principled 材质为各向同性：保存的 `Anisotropic` 输入必须未连接且为零。若存在保存的 World，所有 Cycles World 射线可见性设置都必须保持启用（默认值）：摄影机（`camera`）、漫反射（`diffuse`）、光泽反射（`glossy`）、透射（`transmission`）、阴影（`shadow`）和体积散射（`scatter`）。任何一项禁用都会拒绝渲染，不会忽略该设置。此检查仅用于 Vulkan Beauty，并在打开 Vulkan 设备或访问输出路径前执行。
+Vulkan Beauty 和 Blender Vulkan 终稿要求 Principled 材质为各向同性：保存的 `Anisotropic` 输入必须未连接且为零。若存在保存的 World，所有 Cycles World 射线可见性设置都必须保持启用（默认值）：摄影机（`camera`）、漫反射（`diffuse`）、光泽反射（`glossy`）、透射（`transmission`）、阴影（`shadow`）和体积散射（`scatter`）。任何一项禁用都会拒绝渲染，不会忽略该设置。此检查在打开 Vulkan 设备或访问输出路径前执行，不改变 CPU 行为。
 
 ## Build, render, test / 构建、渲染与验证
 

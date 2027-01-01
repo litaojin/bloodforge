@@ -34,12 +34,12 @@ priv fn finals_set_frame(handle: u64, i: u64, mut motion: FinalsMotion) needs { 
     motion.current = .Some(i)
 }
 
-priv fn finals_prepare(move source: BlendVideoInput, handle: u64, mut motion: FinalsMotion)
+priv fn finals_prepare(move source: BlendVideoInput, handle: u64, mut motion: FinalsMotion, compute: bool)
     -> (BeautyWorld, bool) needs { BeautyCpu, PreviewTextureRead, std.sys.Stdio } fails { StageError } {
     let data = source.data.view_of()
     let ctx = source.ctx
     let (_, scene, links) = blend_preview_scene(data, ctx)?
-    let beauty = BlendBeauty { handle }
+    let beauty = BlendBeauty { handle, strict_vulkan_beauty: compute }
     let stats = BlendPreviewStats {}
     let masks: Map<u64, bool> = Map.new()
     let raster = preview_raster(0, 0)
@@ -117,6 +117,7 @@ priv fn finals_prepare(move source: BlendVideoInput, handle: u64, mut motion: Fi
             fail finals_error("lights must not have Object animation or drivers")
         }
         if (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 { continue }
+        if compute { beauty.unsupported_lights += 1; continue }
         if blend_pointer(data, ctx.dna, row, "parent")? != 0 || blend_pointer(data, ctx.dna, row, "track")? != 0 ||
            blend_list(data, ctx.dna, row, "constraints")?.first != 0 {
             fail finals_error("lights must be unparented and unconstrained")
@@ -143,6 +144,7 @@ priv fn finals_prepare(move source: BlendVideoInput, handle: u64, mut motion: Fi
         }
     }
     let sky = beauty_world(data, ctx, scene, mut beauty)?
+    if compute { vulkan_beauty_shading(beauty, stats, sky)? }
     std.sys.Stdio.eprintln("bloodforge finals: ${stats.triangles} triangles; ${beauty.unsupported_lights} unsupported and ${beauty.partial_lights} approximated lights; ${beauty.fallback_shaders} surface and ${beauty.fallback_colors} base-color fallbacks; unsupported World: ${beauty.unsupported_world}")
     std.sys.Stdio.eprintln("bloodforge finals: ${stats.omitted_faces} omitted faces; ${beauty.failed_textures} failed/unsupported image bindings, ${beauty.missing_uv_faces} textured faces without UVs, ${beauty.invalid_uv_triangles} invalid UV triangles; ${stats.bad_polys} untessellated/degenerate polygons, ${beauty.degenerate_triangles} degenerate triangles")
     (sky, rounded_scale)
@@ -206,7 +208,7 @@ priv fn finals_trace(handle: u64, camera: [f64; 47], options: BeautyOptions)
     if finals_vulkan(options.backend) {
         if BeautyCpu.vulkan_finals_render(handle, camera, w.to_u32(), h.to_u32(), tuning.spp.to_u32(), tuning.depth.to_u32(),
                                           mut rows.items.slice_mut(0, bytes)) == 0 {
-            fail job_error(true, "Vulkan compute render failed; no CPU fallback")
+            fail job_error(options.preview.shots, "Vulkan compute render failed; no CPU fallback")
         }
     } else if options.backend is .Cuda {
         if BeautyCpu.cuda_render(handle, camera, w.to_u32(), h.to_u32(), tuning.spp.to_u32(), tuning.depth.to_u32(),
@@ -254,7 +256,8 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     // Enable the video reader's static-material checks, not its raster renderer.
     options.preview.color = true
     let admission = BlendVideoAdmission {}
-    let (source, timeline, fps, frames) = prepare_blend_video(move data, mut options.preview, mut admission, true)?
+    let compute = finals_vulkan(options.backend)
+    let (source, timeline, fps, frames) = prepare_blend_video(move data, mut options.preview, mut admission, true, compute)?
     let legacy = source.ctx.blocks.version is .V45
     let aspect = timeline.pixel_aspect.to_f32()
     if aspect <= 0.0 || !std.f32.is_finite(aspect) { fail finals_error("pixel aspect is outside EXR numeric limits") }
@@ -272,7 +275,7 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     let handle = BeautyCpu.create_finals(refit_limit.to_u32())
     if handle == 0 { fail finals_error("unable to allocate beauty scene") }
     defer BeautyCpu.destroy(handle)
-    let (sky, rounded_scale) = finals_prepare(move source, handle, mut motion)?
+    let (sky, rounded_scale) = finals_prepare(move source, handle, mut motion, compute)?
     let first = timeline.first_frame
     // Validate the actual native camera inputs for every selected frame, not
     // just the timing probes or the missing frames of a resumed job. At most
@@ -292,6 +295,26 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
     finals_set_frame(handle, 0, mut motion)?
     if BeautyCpu.prepare(handle) == 0 { fail finals_error("unable to build beauty BVH within memory limits") }
     let source_id = std.enc.hex_str(source_hash)
+    if compute {
+        // Validate every selected packet before opening Vulkan or touching the job.
+        for camera in cameras {
+            if BeautyCpu.vulkan_finals_admit(handle, camera, options.preview.width.to_u32(), options.preview.height.to_u32(),
+                                              options.tuning.spp.to_u32(), options.tuning.depth.to_u32()) == 0 {
+                fail finals_error("Vulkan requires valid geometry/camera within compute limits (1–4096 triangles, up to 512 materials, 256 pixels per side, 1–64 spp, depth 2)")
+            }
+        }
+        let software: u32 = if options.backend is .VulkanSoftware { 1 } else { 0 }
+        let driver = Vec.filled<u8>(128, 0)
+        let token = BeautyCpu.vulkan_finals_open(software, 0, mut driver.items.slice_mut(0, 128))
+        if token == 0 { fail finals_error("Vulkan initialization failed; no CPU fallback") }
+        defer BeautyCpu.vulkan_finals_close()
+        let policy = if software == 1 { "vulkan-software-blend-static-1" } else { "vulkan-blend-static-1" }
+        let renderer = finals_vulkan_renderer(token, driver, policy)?
+        std.sys.Stdio.eprintln("bloodforge finals: $renderer")
+        let input = FinalsSource.Blend { handle, cameras: move cameras }
+        finals_job(input, options, first, fps, frames, aspect, source_id, renderer, std.perf.now_ns()-start, mut motion)?
+        return
+    }
     // Keep unaffected checkpoint/EXR bytes, but never mix corrected and
     // pre-correction geometry when a legacy mesh scale product rounded.
     let renderer = if rounded_scale { if visibility { "cpu-bvh-45-visibility-2" } else { "cpu-bvh-45-location-2" } }
@@ -300,6 +323,17 @@ priv fn render_blend_finals(path: str, mut options: BeautyOptions)
                    else if tracks == 0 { "cpu-bvh-2" } else { "cpu-bvh-4" }
     let input = FinalsSource.Blend { handle, cameras: move cameras }
     finals_job(input, options, first, fps, frames, aspect, source_id, renderer, std.perf.now_ns()-start, mut motion)?
+}
+
+// The token holds the same open module inode the loader used. The caller owns
+// the context and defers close until the job (including probe/resume) returns.
+priv fn finals_vulkan_renderer(token: u32, driver: [u8], policy: str) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = token - 1
+    let module = std.sys.Fs.read_regular_bounded("/proc/self/fd/$fd", 16777216)?
+    let kernel = std.enc.hex_str(std.hash.blake3(module.view_of()))
+    let runtime = std.enc.hex_str(std.hash.blake3(driver))
+    "$policy:$kernel:$runtime"
 }
 
 priv fn finals_budget(options: BeautyOptions, frames: u64) fails { StageError } {
@@ -377,7 +411,7 @@ priv fn render_finals(path: str, mut options: BeautyOptions)
 
 priv fn stage_finals(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } {
     if argv.len() < 3 {
-        std.sys.Stdio.eprintln("usage: bloodforge stage finals (FILE.blend | PROJECT.bfs.json --shots [--backend cpu | --backend cuda --device GPU-UUID | --backend vulkan | --backend vulkan-software]) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--spp N] [--depth N] [--threads N] (--probe | [--resume] -o DIRECTORY)")
+        std.sys.Stdio.eprintln("usage: bloodforge stage finals (FILE.blend [--backend cpu|vulkan|vulkan-software] | PROJECT.bfs.json --shots [--backend cpu | --backend cuda --device GPU-UUID | --backend vulkan | --backend vulkan-software]) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--spp N] [--depth N] [--threads N (CPU only)] (--probe | [--resume] -o DIRECTORY)")
         return 2
     }
     let path = argv[2]

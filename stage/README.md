@@ -332,6 +332,8 @@ Unsupported configurations and geometry-changing stacks fall back to the authore
 
 CPU remains the default. The separate [experimental Linux Vulkan finals module](../docs/vulkan-finals.md) supports bounded, resumable `.bfs.json --shots` sequences of up to 64 selected frames with opaque untextured solids and at most one authored point light without `range`. Point lights use hard ray shadows. Only Mesa llvmpipe software Vulkan has been verified; this does not establish hardware or release-package support. The example below uses CPU.
 
+The same module supports [one selected frame from a static Blender 5.2 save](../docs/vulkan-finals.md) via `stage finals FILE.blend --backend vulkan[-software]`. This writes resumable linear EXR, not a Beauty PNG. / 同一模块也可用该命令将符合静态子集的 Blender 5.2 保存文件中的一个选定帧输出为可续渲的线性 EXR，而不是 Beauty PNG。
+
 Use a new job directory for each edit. This Night Shift example traces 144 square-pixel frames at 24 fps without Blender, EGL or FFmpeg. Four samples per pixel show the motion but can look noisy.
 
 ```sh

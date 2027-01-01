@@ -322,11 +322,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         if compute {
             vulkan_beauty_object(data, ctx, blend_record(ctx.dna, cb, "Object")?)?
             let .Some(index) = object.data_block else { fail vulkan_beauty_error("requires local Camera data") }
-            let cam = blend_record(ctx.dna, ctx.blocks.rows[index], "Camera")?
-            let dof = blend_embedded(ctx.dna, cam, "dof", "CameraDOFSettings")?
-            if blend_pointer(data, ctx.dna, cam, "adt")? != 0 || (blend_integer(data, ctx.dna, dof, "flag")? & 1) != 0 {
-                fail vulkan_beauty_error("camera optics animation/drivers and depth of field are not supported")
-            }
+            vulkan_beauty_camera(data, ctx, blend_record(ctx.dna, ctx.blocks.rows[index], "Camera")?)?
         }
         let optics = blend_snapshot_camera(data, ctx, object, aspect)?
         let pose = blend_snapshot_camera_world(data, ctx, cb, object, mut matrices)?
@@ -398,9 +394,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         let kind = blend_integer(data, ctx.dna, object, "type")?
         if compute {
             vulkan_beauty_object(data, ctx, object)?
-            if kind == 1 && (restrict & 2040) != 0 {
-                fail vulkan_beauty_error("nondefault per-ray visibility, holdout and shadow catchers are not supported")
-            }
+            if kind == 1 { vulkan_beauty_mesh_visibility(restrict)? }
             if kind != 0 && kind != 1 && kind != 10 && kind != 11 {
                 fail vulkan_beauty_error("only local static mesh geometry is supported")
             }
@@ -533,12 +527,8 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         }
         let sky = beauty_world(data, ctx, scene, mut beauty)?
         if compute {
-            if beauty.unsupported_lights != 0 { fail vulkan_beauty_error("visible Blender light objects are not supported") }
-            if beauty.unsupported_world || sky.lighting.gradient || sky.camera.gradient {
-                fail vulkan_beauty_error("requires a supported constant World or no World")
-            }
-            if stats.omitted_faces != 0 || beauty.volumes != 0 || beauty.fallback_shaders != 0 || beauty.partial_shaders != 0 ||
-               beauty.fallback_colors != 0 || stats.bad_polys != 0 || beauty.degenerate_triangles != 0 || skipped_linked != 0 {
+            vulkan_beauty_shading(beauty, stats, sky)?
+            if skipped_linked != 0 {
                 fail vulkan_beauty_error("requires opaque, untextured surfaces without shader/geometry fallbacks or omitted faces")
             }
             if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }

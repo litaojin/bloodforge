@@ -50,6 +50,35 @@ def save(name, compress=False):
 
 
 author_args = sys.argv[sys.argv.index('--') + 1:]
+if '--finals-cut' in author_args:
+    assert bpy.app.version == (5, 2, 6), bpy.app.version_string
+    scene.render.fps = 4
+    scene.frame_start, scene.frame_end = 21, 24
+    outgoing = bpy.data.objects.new('Outgoing', bpy.data.cameras.new('Outgoing optics'))
+    outgoing.location = (8, 0, 4)  # the center ray misses the receiver
+    outgoing.data.lens = cam.data.lens
+    scene.collection.objects.link(outgoing)
+    scene.timeline_markers.new('First', frame=21).camera = outgoing
+    scene.timeline_markers.new('Cut', frame=23).camera = cam
+    scene.frame_set(22)
+    save('finals-cut-control')
+    outgoing.data.dof.use_dof = True
+    save('finals-cut', True)
+    bpy.ops.wm.open_mainfile(filepath=str(out / 'beauty-finals-cut.blend'))
+    scene = bpy.context.scene
+    assert scene.camera.name == 'Outgoing' and scene.camera.data.dof.use_dof
+    scene.frame_set(23)
+    assert scene.camera.name == 'Saved View' and not scene.camera.data.dof.use_dof
+    receiver = bpy.data.objects['Mesh']
+    receiver.visible_camera = False
+    save('finals-object-ray-off', True)
+    receiver.visible_camera = True
+    receiver.keyframe_insert(data_path='location', frame=23)
+    receiver.location.x += .5
+    receiver.keyframe_insert(data_path='location', frame=24)
+    save('finals-mesh-motion', True)
+    sys.exit(0)
+
 if '--strict-admission' in author_args or '--ray-visibility' in author_args:
     assert bpy.app.version == (5, 2, 6), bpy.app.version_string
     # Clear the full saved startup directory field, including its NUL tail.
