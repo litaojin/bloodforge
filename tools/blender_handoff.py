@@ -193,8 +193,8 @@ def cli():
     parser.add_argument('--width', type=int, default=1920)
     parser.add_argument('--height', type=int, default=1080)
     args = parser.parse_args()
-    require(1 <= args.width <= 4096 and 1 <= args.height <= 4096 and args.width * args.height <= 8_388_608,
-            'resolution limit 1..4096 on each axis and 8,388,608 pixels total')
+    require(4 <= args.width <= 4096 and 4 <= args.height <= 4096 and args.width * args.height <= 8_388_608,
+            'resolution limit 4..4096 on each axis and 8,388,608 pixels total')
     # Do not resolve the executable itself: launch symlinks such as /snap/bin/blender by their supplied names.
     blender, binary = args.blender.absolute(), args.bloodforge.absolute()
     for path in (blender, binary):

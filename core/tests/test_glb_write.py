@@ -3,8 +3,10 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -40,6 +42,24 @@ def accessor(doc, blob, index):
 
 
 class GLBWriteTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('cc'), 'requires Linux and a C compiler')
+    def test_frozen_export_does_not_publish_on_staging_close_error(self):
+        project = CORE.parent / 'examples/night-shift/night.bfs.json'
+        with tempfile.TemporaryDirectory() as directory:
+            shim = Path(directory) / 'fail_close.so'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                            Path(__file__).with_name('fail_depth_close.c'), '-o', shim, '-ldl'],
+                           check=True, timeout=30)
+            result = subprocess.run([BIN, 'stage', 'export', project, '--frame', '108', '-o', self.output],
+                                    cwd=self.base, text=True, capture_output=True, timeout=30,
+                                    env={**os.environ, 'LD_PRELOAD': str(shim),
+                                         'BLOODFORGE_TEST_DEPTH_STAGING_PREFIX': str(self.base / '.shot.glb.blood-tmp-'),
+                                         'BLOODFORGE_TEST_DEPTH_OUTPUT': str(self.output)})
+        self.assertIn('injected staging close EIO (destination absent)', result.stderr)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(list(self.base.iterdir()), [])
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

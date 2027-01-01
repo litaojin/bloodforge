@@ -3,15 +3,16 @@ namespace bloodforge
 // Publish a complete file without overwriting a file or symlink created concurrently.
 priv fn publish_staged(output: str, move staging: std.sys.AtomicFile) needs { std.sys.Fs }
     fails { StageError, std.sys.IoError } {
-    let source = std.sys.AtomicFile.temp_path(staging)
+    let (source, fd) = std.sys.AtomicFile.into_parts(move staging)
+    defer { let _ = try std.sys.Fs.remove_os(source) }
+    // Delayed write errors can surface at close. Never publish before it succeeds.
+    std.sys.Fs.close(move fd)?
     std.sys.Fs.link_os(source, std.path.OsPath.from_str(output)) catch {
         err => {
-            std.sys.AtomicFile.abort(move staging)
             if err.kind == .Exists { fail StageError { reason: "output already exists: $output" } }
             fail err
         }
     }
-    std.sys.AtomicFile.abort(move staging)
 }
 
 priv fn publish_bytes(output: str, file: std.bytes.Bytes) needs { std.sys.Fs }

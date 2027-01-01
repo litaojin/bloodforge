@@ -41,10 +41,10 @@ class Handoff(unittest.TestCase):
     def save_input(self):
         self.source.write_text(json.dumps(self.project), encoding='utf-8')
 
-    def convert(self):
+    def convert(self, width='320', height='180'):
         return run([sys.executable, str(TOOL), '--blender', ARGS.blender,
                     '--bloodforge', ARGS.bloodforge, '--input', str(self.source.relative_to(self.cwd)),
-                    '--output', self.output.name, '--width', '320', '--height', '180'], self.cwd)
+                    '--output', self.output.name, '--width', width, '--height', height], self.cwd)
 
     def blender(self, blend, mode):
         result = run([ARGS.blender, '--background', '--factory-startup', '--disable-autoexec',
@@ -63,6 +63,14 @@ class Handoff(unittest.TestCase):
         self.blender(self.cwd / 'retake.blend', 'retake')
         self.assertEqual((digest(self.source), digest(self.geometry)), before)
         self.assertEqual(digest(self.output), first)
+
+    def test_refuses_resolution_below_blender_minimum(self):
+        for width, height in (('3', '180'), ('320', '3')):
+            with self.subTest(width=width, height=height):
+                result = self.convert(width, height)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('resolution limit 4..4096', result.stderr)
+                self.assertFalse(self.output.exists())
 
     def test_no_clobber_regular_file_or_dangling_symlink(self):
         self.output.write_bytes(b'keep')

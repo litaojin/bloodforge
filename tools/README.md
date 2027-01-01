@@ -4,6 +4,8 @@ Use the [Night Shift project](../examples/night-shift) to try both kinds of deli
 
 ## One frozen frame / 单帧 GLB
 
+Requires v0.11.0 or a source build that supports `stage export --frame`; the v0.10.0 executable cannot run this command. / 需要 v0.11.0 或支持 `stage export --frame` 的源码构建，v0.10.0 不支持该命令。
+
 ```sh
 mkdir -p out
 bloodforge stage export examples/night-shift/night.bfs.json --frame 108 -o out/night-108.glb
@@ -13,7 +15,7 @@ The frame number is zero-based. This file contains the landed pose, basic materi
 
 ## Editable project / 编辑整段动画
 
-From the BloodForge source or release-tag checkout, with Python 3, Blender and an installed native BloodForge CLI: / 在 BloodForge 源码或发版标签目录内，准备 Python 3、Blender 及已安装的原生 CLI：
+From the BloodForge source or v0.11.0 tag checkout, with Python 3, Blender **5.3.x**, and a native BloodForge CLI (v0.10.0 or newer): / 在 BloodForge 源码或 v0.11.0 标签目录内，准备 Python 3、Blender **5.3.x** 及 v0.10.0 或更新的原生 CLI：
 
 ```sh
 mkdir -p out
