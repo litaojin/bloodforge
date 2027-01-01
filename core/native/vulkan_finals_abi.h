@@ -13,6 +13,8 @@
 #define BF_VKF_NODES (2u*BF_VKF_TRIS-1u)
 #define BF_VKF_MATS 512u
 #define BF_VKF_REVISION 128u
+#define BF_VKF_TEXTURES 256u
+#define BF_VKF_TEXELS (1024u*1024u)
 
 typedef struct { float p[3]; uint32_t m; float ab[4], ac[4]; } VkfTri;
 typedef struct { float lo[3]; uint32_t first; float hi[3]; uint32_t count, child[4]; } VkfNode;
@@ -23,6 +25,18 @@ typedef struct {
     uint32_t dims[4]; /* width, height, spp, tile start|end<<16 */
 } VkfFrame;
 typedef struct { float rgb[3]; uint32_t stats; } VkfPixel;
+/* Texture extension: m low 16 bits = material, high 16 = one-based texture
+ * (zero for solid). ab.w/ac.w = first corner UV. */
+typedef struct { VkfTri tri; float uv_tail[4]; } VkfTexTri;
+typedef struct { const uint8_t *rgb; uint32_t width, height; } VkfImage;
+typedef struct {
+    VkfPoint point;
+    uint32_t counts[4]; /* material count, texture count, reserved */
+    VkfMat mats[BF_VKF_MATS];
+    uint32_t images[BF_VKF_TEXTURES][4]; /* atlas word offset, width, height, reserved */
+    float srgb[256];
+    uint32_t atlas[]; /* one RGB8 texel per word, R in low byte */
+} VkfTextureData;
 _Static_assert(sizeof(VkfTri)==48 && offsetof(VkfTri,m)==12 && offsetof(VkfTri,ab)==16 && offsetof(VkfTri,ac)==32, "triangle layout");
 _Static_assert(sizeof(VkfNode)==48 && offsetof(VkfNode,first)==12 && offsetof(VkfNode,hi)==16 &&
                offsetof(VkfNode,count)==28 && offsetof(VkfNode,child)==32, "node layout");
@@ -30,6 +44,10 @@ _Static_assert(sizeof(VkfMat)==32 && offsetof(VkfMat,emission_metal)==16, "mater
 _Static_assert(sizeof(VkfPoint)==32 && offsetof(VkfPoint,power)==16, "point layout");
 _Static_assert(sizeof(VkfFrame)==128 && offsetof(VkfFrame,film)==64 && offsetof(VkfFrame,dims)==112, "push layout");
 _Static_assert(sizeof(VkfPixel)==16 && offsetof(VkfPixel,stats)==12, "output layout");
+_Static_assert(sizeof(VkfTexTri)==64 && offsetof(VkfTexTri,uv_tail)==48, "texture triangle layout");
+_Static_assert(offsetof(VkfTextureData,counts)==32 && offsetof(VkfTextureData,mats)==48 &&
+               offsetof(VkfTextureData,images)==16432 && offsetof(VkfTextureData,srgb)==20528 &&
+               offsetof(VkfTextureData,atlas)==21552, "texture storage layout");
 
 /* Module owns device resources; inputs and output are borrowed until return. */
 typedef void *VkfOpenV1(uint32_t software, uint8_t revision[BF_VKF_REVISION]);
@@ -40,4 +58,9 @@ typedef int VkfRenderV1(void *context, const VkfTri *, uint32_t, const VkfNode *
  * must never receive a lit packet or be opened for a job that requires one. */
 typedef int VkfRenderPointV1(void *context, const VkfTri *, uint32_t, const VkfNode *, uint32_t,
                              const VkfMat *, uint32_t, const VkfFrame *, const VkfPoint *, VkfPixel *);
+/* Extension owns a packed copy of images and LUT by the time open returns. */
+typedef void *VkfOpenTextureV1(uint32_t software, uint8_t revision[BF_VKF_REVISION],
+                               const VkfImage *, uint32_t, const float srgb[256]);
+typedef int VkfRenderTextureV1(void *context, const VkfTexTri *, uint32_t, const VkfNode *, uint32_t,
+                               const VkfMat *, uint32_t, const VkfFrame *, const VkfPoint *, VkfPixel *);
 #endif

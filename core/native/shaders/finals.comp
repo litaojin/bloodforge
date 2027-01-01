@@ -1,14 +1,27 @@
 #version 450
 
 layout(local_size_x=8, local_size_y=8) in;
-struct Tri { vec3 p; uint mat; vec4 ab; vec4 ac; };
+struct Tri {
+    vec3 p; uint mat; vec4 ab; vec4 ac;
+#ifdef BF_VKF_TEXTURE
+    vec4 uv_tail;
+#endif
+};
 struct Node { vec3 lo; uint first; vec3 hi; uint count; uvec4 child; };
 struct Mat { vec4 base_rough; vec4 emission_metal; };
 layout(std430, binding=0) readonly buffer Tris { Tri tris[]; };
 layout(std430, binding=1) readonly buffer Nodes { Node nodes[]; };
 layout(std430, binding=2) readonly buffer SceneData {
     vec4 point_position_active, point_power;
+#ifdef BF_VKF_TEXTURE
+    uvec4 counts;
+    Mat mats[512];
+    uvec4 images[256];
+    float srgb[256];
+    uint atlas[];
+#else
     Mat mats[];
+#endif
 };
 layout(std430, binding=3) writeonly buffer Output { uvec4 pixels[]; };
 layout(push_constant, std430) uniform Frame {
@@ -19,7 +32,12 @@ layout(push_constant, std430) uniform Frame {
 const float PI = 3.14159265358979323846;
 const float FAR = 3.402823466e38;
 struct Ray { vec3 o, d; float lo, hi; };
-struct Hit { float t; uint tri; };
+struct Hit {
+    float t; uint tri;
+#ifdef BF_VKF_TEXTURE
+    vec2 uv;
+#endif
+};
 
 bool slab(float o, float d, float a, float b, inout float low, inout float high) {
     if (abs(d)<1e-30) return o>=a && o<=b;
@@ -47,7 +65,10 @@ bool intersect(Tri t, Ray r, uint i, inout Hit h) {
     if (v<0 || u+v>1) return false;
     float t_hit=dot(t.ac.xyz,q)*inv;
     if (t_hit<r.lo || t_hit>=h.t) return false;
-    h=Hit(t_hit,i);
+    h.t=t_hit; h.tri=i;
+#ifdef BF_VKF_TEXTURE
+    h.uv=vec2(u,v);
+#endif
     return true;
 }
 
@@ -56,7 +77,10 @@ bool trace(Ray r, bool any_hit, out Hit hit, inout bool invalid) {
     const int CAP=42; // host BUILD_DEPTH+2; near-first, stable left on a tie
     uint ids[CAP];
     float near_t[CAP];
-    hit=Hit(r.hi,none);
+    hit.t=r.hi; hit.tri=none;
+#ifdef BF_VKF_TEXTURE
+    hit.uv=vec2(0);
+#endif
     ids[0]=0; near_t[0]=bounds(nodes[0],r,r.hi);
     int count=1;
     int visits=0;
@@ -138,6 +162,38 @@ vec3 point_direct(vec3 pos, vec3 n, vec3 wo, vec3 base, float metal, float a2,
     return (f*point_power.xyz)*(nl*(1.0/d2));
 }
 
+#ifdef BF_VKF_TEXTURE
+vec3 texel(uvec4 image, ivec2 p) {
+    ivec2 size=ivec2(image.yz);
+    // Fractional UV and half-texel centers bound each requested index to
+    // [-1, size]. Correct a single wrap without signed negative remainder.
+    p.x=p.x<0 ? size.x-1 : p.x==size.x ? 0 : p.x;
+    p.y=p.y<0 ? size.y-1 : p.y==size.y ? 0 : p.y;
+    uint rgb=atlas[image.x+uint(p.y)*image.y+uint(p.x)];
+    return vec3(srgb[rgb&255u],srgb[(rgb>>8)&255u],srgb[(rgb>>16)&255u]);
+}
+
+vec3 sample_texture(Tri t, Hit h, uint texture_id, inout bool invalid) {
+    if (texture_id>counts.y || texture_id>uint(images.length())) { invalid=true; return vec3(0); }
+    uvec4 image=images[texture_id-1u];
+    uint size=uint(atlas.length());
+    if (image.y==0u || image.z==0u || image.x>=size || image.z>(size-image.x)/image.y) {
+        invalid=true; return vec3(0);
+    }
+    precise float k=1-h.uv.x-h.uv.y;
+    precise vec2 uv=k*vec2(t.ab.w,t.ac.w)+h.uv.x*t.uv_tail.xy+h.uv.y*t.uv_tail.zw;
+    if (any(isnan(uv)) || any(isinf(uv))) { invalid=true; return vec3(0); }
+    // Wrap, flip V to top-first decoder rows, then filter half-texel centered
+    // values in linear light. Do not bilerp the packed sRGB bytes.
+    precise vec2 period=uv-floor(uv);
+    precise vec2 st=vec2(period.x,1-period.y)*vec2(image.yz)-.5;
+    ivec2 p=ivec2(floor(st));
+    vec2 f=st-vec2(p);
+    return mix(mix(texel(image,p),texel(image,p+ivec2(1,0)),f.x),
+               mix(texel(image,p+ivec2(0,1)),texel(image,p+ivec2(1,1)),f.x),f.y);
+}
+#endif
+
 vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes,
                inout uint shadows, inout bool invalid) {
     vec3 total=vec3(0), beta=vec3(1), env=frame.env_exposure.xyz;
@@ -149,8 +205,18 @@ vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes,
             return total+beta*(bounce==0 ? frame.bg.xyz : env);
         }
         Tri t=tris[h.tri];
-        if (t.mat>=uint(mats.length())) { invalid=true; return total; }
-        Mat m=mats[t.mat];
+#ifdef BF_VKF_TEXTURE
+        uint mat=t.mat&65535u, texture_id=t.mat>>16;
+        if (mat>=counts.x || mat>=uint(mats.length())) { invalid=true; return total; }
+#else
+        uint mat=t.mat;
+        if (mat>=uint(mats.length())) { invalid=true; return total; }
+#endif
+        Mat m=mats[mat];
+        vec3 base=m.base_rough.xyz;
+#ifdef BF_VKF_TEXTURE
+        if (texture_id!=0u) base*=sample_texture(t,h,texture_id,invalid);
+#endif
         vec3 n=unit(cross(t.ab.xyz,t.ac.xyz)), wo=-r.d;
         if (dot(n,wo)<0) n=-n;
         float nv=dot(n,wo);
@@ -162,7 +228,7 @@ vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes,
         float metal=m.emission_metal.w;
         vec3 local_light=m.emission_metal.xyz;
         if (point_position_active.w!=0)
-            local_light+=point_direct(pos,n,wo,m.base_rough.xyz,metal,a2,nv,shadows,invalid);
+            local_light+=point_direct(pos,n,wo,base,metal,a2,nv,shadows,invalid);
         total+=beta*local_light;
         float pick=draw(rng), az=2*PI*draw(rng), u=draw(rng);
         vec3 wi;
@@ -172,7 +238,7 @@ vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes,
         } else wi=hemisphere(n,az,sqrt(1-u));
         float nl=dot(n,wi), pdf;
         if (nl<=0) break;
-        vec3 f=bsdf(n,wo,wi,m.base_rough.xyz,metal,a2,nv,nl,pdf);
+        vec3 f=bsdf(n,wo,wi,base,metal,a2,nv,nl,pdf);
         if (pdf<=0 || isnan(pdf) || isinf(pdf)) break;
         beta*=f*(nl/pdf);
         r=Ray(pos,wi,0,FAR);

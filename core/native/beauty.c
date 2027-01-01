@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "preview_material.h"
+#include "vulkan_finals_abi.h"
 #if defined(__linux__) || defined(__APPLE__)
 #define BEAUTY_PTHREAD 1
 #include <pthread.h>
@@ -165,7 +166,8 @@ void bf_beauty_free(uint64_t id) {
 /* Finals-only statuses, outside the range of valid texture IDs. */
 #define BEAUTY_TEXTURE_WORK_EXHAUSTED UINT32_MAX
 #define BEAUTY_TEXTURE_ALLOC_FAILED (UINT32_MAX - 1)
-static uint32_t beauty_texture(uint64_t id,const uint8_t *src,size_t n,size_t limit) {
+#define BEAUTY_TEXTURE_ATLAS_EXCEEDED (UINT32_MAX - 2)
+static uint32_t beauty_texture_bounded(uint64_t id,const uint8_t *src,size_t n,size_t limit,int vulkan) {
    Scene *s=(Scene *)(uintptr_t)id;
    int w,h;
    if (!s || !src || decode_budget || n<8 || n>32u*1024*1024 ||
@@ -184,17 +186,21 @@ static uint32_t beauty_texture(uint64_t id,const uint8_t *src,size_t n,size_t li
    DecodeBudget budget = {.remaining = limit, .work = work};
    decode_budget = &budget;
    unsigned char *rgb = NULL;
-   if (stbi_info_from_memory(src,(int)n,&w,&h,NULL) && w>0 && h>0 &&
-       w<=STBI_MAX_DIMENSIONS && h<=STBI_MAX_DIMENSIONS &&
-       (uint64_t)w*h<=16u*1024*1024 && (uint64_t)w*h<=TEXELS_LIMIT-s->texels &&
-       decode_charge_pixels(&budget, (size_t)w*h)) {
-      int decoded_w,decoded_h;
-      rgb = stbi_load_from_memory(src,(int)n,&decoded_w,&decoded_h,NULL,3);
-      if (rgb && (decoded_w!=w || decoded_h!=h)) rgb = NULL;
+   uint32_t fatal = 0;
+   if (stbi_info_from_memory(src,(int)n,&w,&h,NULL) && w>0 && h>0) {
+      uint64_t pixels=(uint64_t)w*h;
+      if (vulkan && s->texels+pixels>BF_VKF_TEXELS) {
+         fatal = BEAUTY_TEXTURE_ATLAS_EXCEEDED;
+      } else if (w<=STBI_MAX_DIMENSIONS && h<=STBI_MAX_DIMENSIONS &&
+                 pixels<=16u*1024*1024 && pixels<=TEXELS_LIMIT-s->texels &&
+                 decode_charge_pixels(&budget,(size_t)pixels)) {
+         int decoded_w,decoded_h;
+         rgb = stbi_load_from_memory(src,(int)n,&decoded_w,&decoded_h,NULL,3);
+         if (rgb && (decoded_w!=w || decoded_h!=h)) rgb = NULL;
+      }
    }
    /* Real heap failure is transient, unlike an unsupported input or a
     * deterministic per-image cap. Never publish a finals fallback for it. */
-   uint32_t fatal = 0;
    if (s->strict_decode) {
       if (budget.alloc_failed) fatal = BEAUTY_TEXTURE_ALLOC_FAILED;
       else if (budget.work_exhausted) fatal = BEAUTY_TEXTURE_WORK_EXHAUSTED;
@@ -208,8 +214,14 @@ static uint32_t beauty_texture(uint64_t id,const uint8_t *src,size_t n,size_t li
    s->tex[s->nx++]=(Tex){rgb,w,h};
    return s->nx;
 }
+static uint32_t beauty_texture(uint64_t id,const uint8_t *src,size_t n,size_t limit) {
+   return beauty_texture_bounded(id,src,n,limit,0);
+}
 uint32_t bf_beauty_texture(uint64_t id,const uint8_t *src,size_t n) {
    return beauty_texture(id,src,n,BEAUTY_DECODE_BUDGET);
+}
+uint32_t bf_vk_finals_texture(uint64_t id,const uint8_t *src,size_t n) {
+   return beauty_texture_bounded(id,src,n,BEAUTY_DECODE_BUDGET,1);
 }
 uint32_t bf_beauty_material(uint64_t id,const double *a,size_t n,uint32_t tex) {
     Scene *s=(Scene *)(uintptr_t)id;

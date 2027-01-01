@@ -11,6 +11,7 @@ import struct
 import subprocess
 import time
 import unittest
+import zlib
 
 import test_project_finals as project_finals
 from test_blend_finals import BIN, read_exr
@@ -413,6 +414,226 @@ class VulkanFinals(unittest.TestCase):
                 for a, b in zip(cpu, vk):
                     self.assertAlmostEqual(a, b, delta=2e-5, msg=(name, cpu, vk))
 
+    @staticmethod
+    def texture_png(w, h, rows):
+        def chunk(tag, data):
+            return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
+        return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', w, h, 8, 2, 0, 0, 0))
+                + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + row for row in rows))) + chunk(b'IEND', b''))
+
+    def texture_fixture(self, point=True):
+        texels = [(220, 38, 94), (80, 245, 42), (62, 126, 205),
+                  (148, 110, 15), (17, 185, 248), (239, 60, 115)]
+        texture = self.root / 'ink.png'
+        texture.write_bytes(self.texture_png(3, 2, [bytes(sum(texels[i:i+3], ())) for i in (0, 3)]))
+        self.geom.write_text('box Wall 10 10 .5\nmove Wall 0 0 -4.25\n')
+        self.project.update(nodes=[dict(name='A', camera=dict(yfov_degrees=90)),
+                                   dict(name='Wall', material='paint', uv_axes='xy')],
+                            shots=[dict(id='one', camera='A', start=0, end=8)], tracks=[],
+                            textures={'ink': 'ink.png'},
+                            materials={'paint': dict(base_color=[.8, .61, .37, 1], texture='ink', roughness=1)},
+                            finals_look={'environment_strength': 0 if point else 4})
+        if point:
+            self.project['nodes'].append(dict(name='Lamp', translation=[0, 0, -2],
+                                              light=dict(type='point', intensity=256)))
+        self.scene.write_text(json.dumps(self.project))
+        return texture, texels
+
+    def test_textured_point_hdr_matches_independent_uv_and_brdf(self):
+        _, texels = self.texture_fixture()
+        p = self.run_cli('-o', self.out)
+        self.assertIn('vulkan-software (CPU device) device=llvmpipe', p.stderr)
+        self.assertIn('completed compute/fence/readback', p.stderr)
+        w, h, pixels, _ = read_exr(self.out / 'frame-000000.exr')
+        self.assertEqual((w, h), (64, 64))
+
+        def hash32(n):
+            n = ((n ^ (n >> 16)) * 0x7feb352d) & 0xffffffff
+            n = ((n ^ (n >> 15)) * 0x846ca68b) & 0xffffffff
+            return n ^ (n >> 16)
+
+        def unit(v):
+            length = math.sqrt(sum(a*a for a in v))
+            return [a / length for a in v]
+
+        def srgb(byte):
+            x = byte / 255
+            return x / 12.92 if x <= .04045 else ((x + .055) / 1.055)**2.4
+
+        # Intersect each jittered ray with the independently known plane z=-4.
+        # Local box axes map [-5,+5] to [0,1]. Sample an asymmetric 3x2 grid
+        # in linear RGB, including the U repeat seam, then evaluate direct GGX.
+        def expected(x, y):
+            rng = hash32(y*w+x)
+            total = [0., 0., 0.]
+            step = 0x9e3779b9
+            for _ in range(4):
+                jx, jy = [(hash32((rng+i*step) & 0xffffffff) >> 8)/2**24 for i in (1, 2)]
+                rng = (rng+5*step) & 0xffffffff
+                sx, sy = 2*(x+jx)/w-1, 1-2*(y+jy)/h
+                px, py = 4*sx, 4*sy
+                u, v = .5+px/10, .5+py/10
+                tx, ty = u*3-.5, (1-v)*2-.5
+                ix, iy = math.floor(tx), math.floor(ty)
+                fx, fy = tx-ix, ty-iy
+                to_light = [-px, -py, 2-1e-5]
+                wo, wi = unit([-sx, -sy, 1]), unit(to_light)
+                half = unit([a+b for a, b in zip(wo, wi)])
+                f = .04 + .96*(1-sum(a*b for a, b in zip(wo, half)))**5
+                weight = 256 * wi[2] / (4 * math.pi * sum(a*a for a in to_light))
+                for c, tint in enumerate((.8, .61, .37)):
+                    tex = sum(a*b*srgb(texels[((iy+dy)%2)*3+(ix+dx)%3][c])
+                              for dx, a in enumerate((1-fx, fx)) for dy, b in enumerate((1-fy, fy)))
+                    total[c] += weight*(tint*tex*(1-f) + f/((1+wo[2])*(1+wi[2])))
+            return total
+
+        for x, y in [(0, 10), (15, 16), (31, 28), (43, 39), (63, 51)]:
+            for got, want in zip(pixels[y*w+x], expected(x, y)):
+                self.assertAlmostEqual(got, want, delta=6e-5, msg=(x, y, pixels[y*w+x]))
+        self.assertGreater(max(pixels[28*w+31]), 1)
+
+    def test_textured_jpeg_indirect_uses_second_atlas_entry(self):
+        self.texture_fixture(point=False)
+        shutil.copyfile(Path(__file__).with_name('fixtures') / 'author-tile.jpg', self.root / 'tile.jpg')
+        # The JPEG is the second sorted name, not the first decoded texel span.
+        self.project['textures']['jpeg'] = 'tile.jpg'
+        self.project['materials']['paint']['texture'] = 'jpeg'
+        self.scene.write_text(json.dumps(self.project))
+        cpu = self.root / 'cpu'
+        self.run_cli('-o', cpu, backend='cpu')
+        p = self.run_cli('-o', self.out)
+        self.assertRegex(p.stderr, r'escapes=[1-9][0-9]* shadows=0')
+        name = 'frame-000000.exr'
+        a, b = [read_exr(d / name)[2] for d in (cpu, self.out)]
+        self.assertGreater(max(max(rgb) for rgb in b), 1)
+        for x, y in [(9, 11), (22, 39), (31, 31), (53, 52)]:
+            for want, got in zip(a[y*64+x], b[y*64+x]):
+                self.assertAlmostEqual(got, want, delta=2e-4, msg=(x, y))
+
+    def test_textured_resume_binds_asset_module_and_executable_bytes(self):
+        texture, _ = self.texture_fixture()
+        del self.args[-2:]
+        self.project['tracks'] = [dict(node='Wall', path='translation', frames=[0, 2],
+                                       values=[[0, 0, 0], [.8, .3, 0]])]
+        self.scene.write_text(json.dumps(self.project))
+        self.run_cli('--end', '.375', '-o', self.out)
+        original = self.retained_files(self.out)
+        missing = self.out / 'frame-000001.exr'
+        bytes_before = missing.read_bytes()
+        a, b = [read_exr(self.out / f'frame-{i:06}.exr')[2][28*64+31] for i in (0, 1)]
+        self.assertGreater(max(abs(x-y) for x, y in zip(a, b)), .01)
+        missing.unlink()
+        prefix = self.retained_files(self.out)
+        saved = texture.read_bytes()
+
+        def refuse(binary=BIN):
+            p = self.run_cli('--end', '.375', '--resume', '-o', self.out, binary=binary, code=1)
+            self.assertIn('job mismatch', p.stderr)
+            self.assertNotIn('completed compute/fence/readback', p.stderr)
+            self.assertEqual(self.retained_files(self.out), prefix)
+            self.assertFalse(missing.exists())
+
+        texture.write_bytes(self.texture_png(3, 2, [bytes([128, 91, 200]*3)]*2))
+        refuse()
+        texture.write_bytes(saved)
+        module = 'bloodforge-vulkan-finals-v1.so'
+        # Trailing bytes do not change ELF loadable segments but must change identity.
+        for changed in ('bloodforge', module):
+            alt = self.root / ('changed-' + changed)
+            alt.mkdir()
+            exe = alt / 'bloodforge'
+            shutil.copyfile(BIN, exe)
+            exe.chmod(0o700)
+            shutil.copyfile(Path(BIN).resolve().with_name(module), alt / module)
+            with (alt / changed).open('ab') as f:
+                f.write(b'\x00build identity control\x00')
+            refuse(exe)
+
+        p = self.run_cli('--end', '.375', '--resume', '-o', self.out)
+        self.assertEqual(p.stderr.count('completed compute/fence/readback'), 1)
+        self.assertEqual(missing.read_bytes(), bytes_before)
+        keep = self.retained_files(self.out)
+        self.assertEqual(original.keys(), keep.keys())
+        self.assertEqual(prefix, {name: keep[name] for name in prefix})
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PRETEXTURE_CORE'), 'requires a frozen legacy module')
+    def test_old_module_explicitly_refuses_project_texture_extension(self):
+        self.texture_fixture()
+        module = 'bloodforge-vulkan-finals-v1.so'
+        exe = self.root / 'bloodforge'
+        shutil.copy2(BIN, exe)
+        shutil.copyfile(Path(os.environ['BLOODFORGE_TEST_VULKAN_PRETEXTURE_CORE']).with_name(module), self.root / module)
+        p = self.run_cli('-o', self.out, binary=exe, code=1)
+        self.assertIn('adjacent module does not support project textures', p.stderr)
+        self.assertNotIn('device_uuid=', p.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_texture_admission_refuses_invalid_and_over_budget_sources(self):
+        png, _ = self.texture_fixture()
+        dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
+
+        def refuse(diagnostic):
+            p = self.run_cli('-o', self.out, env=dead, code=1)
+            self.assertIn(diagnostic, p.stderr)
+            self.assertNotIn('Vulkan initialization failed', p.stderr)
+            self.assertFalse(self.out.exists())
+
+        png.write_bytes(b'not a supported image')
+        refuse('cannot decode ink')
+        png.write_bytes(self.texture_png(1024, 1024, [bytes([90, 130, 240]*1024)]*1024))
+        # Exact fit really allocates and traces on the selected software device.
+        p = self.run_cli('--probe')
+        self.assertEqual(json.loads(p.stdout)['frames'], 1)
+        self.assertIn('completed compute/fence/readback', p.stderr)
+        self.assertFalse(self.out.exists())
+        (self.root / 'extra.png').write_bytes(self.texture_png(1, 1, [bytes([230, 80, 90])]))
+        self.project['textures']['zz-extra'] = 'extra.png'
+        self.scene.write_text(json.dumps(self.project))
+        refuse('texture atlas limit (1048576 total texels) exceeded at zz-extra')
+        self.project['textures'] = {'ink': 'ink.png', **{f'extra{i}': 'extra.png' for i in range(256)}}
+        self.scene.write_text(json.dumps(self.project))
+        refuse('at most 256 project textures')
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_FAULT_SO'), 'requires preload fault shim')
+    def test_textured_late_wait_failure_does_not_publish_a_partial_frame(self):
+        self.texture_fixture()
+        del self.args[-2:]
+        trim = ('--end', '.375')
+        full = self.root / 'full'
+        p = self.run_cli(*trim, '-o', full)
+        tiles = int(re.search(r'completed compute/fence/readback tiles=(\d+)', p.stderr)[1])
+        self.assertGreaterEqual(tiles, 2)
+        wait = str(tiles+2)
+        env = dict(self.env, LD_PRELOAD=os.environ['BLOODFORGE_TEST_VULKAN_FAULT_SO'],
+                   BF_TEST_VKF_FAULT='timeout', BF_TEST_VKF_WAIT_AT=wait)
+        p = self.run_cli(*trim, '-o', self.out, env=env, code=1)
+        self.assertIn(f'injected timeout after real fence {wait}', p.stderr)
+        self.assertEqual(p.stderr.count('completed compute/fence/readback'), 1)
+        keep = self.retained_files(self.out)
+        self.assertEqual(set(keep), {'job.txt', 'frame-000000.exr'})
+        self.assertEqual({p.name for p in self.out.iterdir()}, set(keep)|{'.job.txt.lock'})
+        self.run_cli(*trim, '--resume', '-o', self.out)
+        after = self.retained_files(self.out)
+        self.assertEqual(keep, {name: after[name] for name in keep})
+        self.assertEqual(set(after), set(self.retained_files(full)))
+        for name in after:
+            self.assertEqual((self.out / name).read_bytes(), (full / name).read_bytes())
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_FAULT_SO'), 'requires preload fault shim')
+    def test_textured_atlas_device_range_checked_before_job(self):
+        png, _ = self.texture_fixture()
+        png.write_bytes(self.texture_png(512, 512, [bytes([90, 130, 240]*512)]*512))
+        env = dict(self.env, LD_PRELOAD=os.environ['BLOODFORGE_TEST_VULKAN_FAULT_SO'],
+                   BF_TEST_VKF_FAULT='atlas-range')
+        p = self.run_cli('-o', self.out, env=env, code=1)
+        self.assertIn('insufficient storage buffer range', p.stderr)
+        self.assertFalse(self.out.exists())
+        # All old buffers fit the same injected limit.
+        del self.project['textures'], self.project['materials']['paint']['texture']
+        del self.project['nodes'][1]['uv_axes']
+        self.scene.write_text(json.dumps(self.project))
+        self.assertIn('completed compute/fence/readback', self.run_cli('--probe', env=env).stderr)
+
     def test_no_fallback_or_unsupported_features(self):
         self.assertIn('hardware', self.run_cli('-o', self.out, backend='vulkan', code=1).stderr)
         dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
@@ -432,7 +653,9 @@ class VulkanFinals(unittest.TestCase):
         self.project['nodes'].pop()
         self.project['textures'] = {'ink': 'missing.png'}
         self.scene.write_text(json.dumps(self.project))
-        self.assertIn('textures', self.run_cli('-o', self.out, env=dead, code=1).stderr)
+        p = self.run_cli('-o', self.out, env=dead, code=1)
+        self.assertIn('missing.png', p.stderr)
+        self.assertNotIn('Vulkan initialization failed', p.stderr)
         self.assertFalse(self.out.exists())
 
     def test_unsupported_point_scene_refused_before_device_open(self):

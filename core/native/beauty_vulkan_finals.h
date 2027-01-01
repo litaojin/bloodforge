@@ -7,6 +7,7 @@ static void *vkf_module, *vkf_context;
 static VkfCloseV1 *vkf_close;
 static VkfRenderV1 *vkf_render;
 static VkfRenderPointV1 *vkf_render_point;
+static VkfRenderTextureV1 *vkf_render_texture;
 #endif
 
 void bf_vk_finals_close(void) {
@@ -15,13 +16,25 @@ void bf_vk_finals_close(void) {
     if (vkf_module) dlclose(vkf_module);
     if (vkf_fd>=0) close(vkf_fd);
     vkf_fd=-1;
-    vkf_context=NULL; vkf_module=NULL; vkf_close=NULL; vkf_render=NULL; vkf_render_point=NULL;
+    vkf_context=NULL; vkf_module=NULL; vkf_close=NULL; vkf_render=NULL; vkf_render_point=NULL; vkf_render_texture=NULL;
 #endif
 }
 
-uint32_t bf_vk_finals_open(uint32_t software,uint32_t point,uint8_t *revision,size_t size) {
+static uint32_t vkf_open(uint32_t software,uint32_t point,const Scene *textured,uint8_t *revision,size_t size) {
 #ifdef __linux__
     if (vkf_fd>=0 || size!=BF_VKF_REVISION || software>1 || point>1) return 0;
+    VkfImage images[BF_VKF_TEXTURES];
+    if (textured) {
+        if (!textured->tint_textures || !textured->nx || textured->nx>BF_VKF_TEXTURES || textured->texels>BF_VKF_TEXELS) {
+            fprintf(stderr,"Vulkan finals: texture atlas limit (256 images, 1048576 total texels) exceeded\n");
+            return 0;
+        }
+        for (uint32_t i=0;i<textured->nx;i++) {
+            const Tex *t=&textured->tex[i];
+            if (!t->rgb || t->w<=0 || t->h<=0) return 0;
+            images[i]=(VkfImage){t->rgb,(uint32_t)t->w,(uint32_t)t->h};
+        }
+    }
     char path[4096], fdpath[64];
     const char file[]="bloodforge-vulkan-finals-v1.so";
     ssize_t len=readlink("/proc/self/exe",path,sizeof path);
@@ -50,35 +63,67 @@ uint32_t bf_vk_finals_open(uint32_t software,uint32_t point,uint8_t *revision,si
         fprintf(stderr,"Vulkan finals: incompatible module ABI\n");
         goto failed;
     }
-    if (point) {
+    if (textured) {
+        VkfOpenTextureV1 *open_texture=(VkfOpenTextureV1 *)dlsym(vkf_module,"bf_vk_finals_open_texture_v1");
+        vkf_render_texture=(VkfRenderTextureV1 *)dlsym(vkf_module,"bf_vk_finals_render_texture_v1");
+        if (!open_texture || !vkf_render_texture) {
+            fprintf(stderr,"Vulkan finals: adjacent module does not support project textures; rebuild vulkan-finals-module\n");
+            goto failed;
+        }
+        vkf_context=open_texture(software,revision,images,textured->nx,textured->srgb);
+    } else if (point) {
         vkf_render_point=(VkfRenderPointV1 *)dlsym(vkf_module,"bf_vk_finals_render_point_v1");
         if (!vkf_render_point) {
             fprintf(stderr,"Vulkan finals: adjacent module does not support point lights; rebuild vulkan-finals-module\n");
             goto failed;
         }
     }
-    vkf_context=init(software,revision);
+    if (!textured) vkf_context=init(software,revision);
     if (!vkf_context) goto failed;
     return (uint32_t)vkf_fd+1;
 failed:
     bf_vk_finals_close();
 #else
-    (void)software; (void)point; (void)revision; (void)size;
+    (void)software; (void)point; (void)textured; (void)revision; (void)size;
     fprintf(stderr,"Vulkan finals: optional module is supported only on Linux\n");
 #endif
     return 0;
 }
 
-uint32_t bf_vk_finals_admit(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
-                            uint32_t spp,uint32_t depth) {
+uint32_t bf_vk_finals_open(uint32_t software,uint32_t point,uint8_t *revision,size_t size) {
+    return vkf_open(software,point,NULL,revision,size);
+}
+
+uint32_t bf_vk_finals_open_texture(uint32_t software,uint64_t id,uint8_t *revision,size_t size) {
+    if (!id) return 0;
+    return vkf_open(software,0,(const Scene *)(uintptr_t)id,revision,size);
+}
+
+static uint32_t vkf_admit(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
+                          uint32_t spp,uint32_t depth,int textured) {
     const Scene *s=(const Scene *)(uintptr_t)id;
     if (!s || !s->nt || s->nt>BF_VKF_TRIS || !s->nn || s->nn>BF_VKF_NODES ||
         !s->nm || s->nm>BF_VKF_MATS || s->nl>1 || (s->nl && s->lights[0].kind!=0) ||
-        s->nx || s->any_hidden || s->motion ||
+        (s->nx && (!textured || !s->tint_textures)) || s->any_hidden || s->motion ||
         !w || w>BF_VKF_SIDE || !h || h>BF_VKF_SIDE || !spp || spp>BF_VKF_SPP || depth!=BF_VKF_DEPTH ||
         !bf_beauty_validate_camera(a,n) || a[32]!=0 || a[46]!=0) return 0;
-    for (uint32_t i=0;i<s->nm;i++) if (s->mat[i].tex) return 0;
+    for (uint32_t i=0;i<s->nm;i++) if (s->mat[i].tex>s->nx) return 0;
+    if (s->nx) for (uint32_t i=0;i<s->nt;i++) {
+        const Tri *t=&s->tri[i];
+        if (t->m>=s->nm) return 0;
+        if (s->mat[t->m].tex) for (unsigned j=0;j<6;j++) if (!isfinite(t->uv[j])) return 0;
+    }
     return 1;
+}
+
+uint32_t bf_vk_finals_admit(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
+                            uint32_t spp,uint32_t depth) {
+    return vkf_admit(id,a,n,w,h,spp,depth,0);
+}
+
+uint32_t bf_vk_project_finals_admit(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
+                                    uint32_t spp,uint32_t depth) {
+    return vkf_admit(id,a,n,w,h,spp,depth,1);
 }
 
 #ifdef __linux__
@@ -88,20 +133,28 @@ static void vkf_xyz(float *out,V x) { out[0]=x.x; out[1]=x.y; out[2]=x.z; }
 static uint32_t vkf_render_output(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
                                   uint32_t spp,uint32_t depth,uint8_t *buffer,size_t size,int display) {
 #ifdef __linux__
-    if (!vkf_context || !bf_vk_finals_admit(id,a,n,w,h,spp,depth) ||
+    const int textured=vkf_render_texture!=NULL && !display;
+    if (!vkf_context || !vkf_admit(id,a,n,w,h,spp,depth,textured) ||
         size!=(display?3ULL*w:(8+12ULL*w))*h) return 0;
     const Scene *s=(const Scene *)(uintptr_t)id;
     if (display && s->nl) return 0;
-    VkfTri *tris=calloc(s->nt,sizeof *tris);
+    VkfTri *tris=textured?NULL:calloc(s->nt,sizeof *tris);
+    VkfTexTri *uv=textured?calloc(s->nt,sizeof *uv):NULL;
     VkfNode *nodes=calloc(s->nn,sizeof *nodes);
     VkfMat *mats=calloc(s->nm,sizeof *mats);
     VkfPixel *out=malloc((size_t)w*h*sizeof *out);
-    int ok=tris && nodes && mats && out;
+    int ok=(tris || uv) && nodes && mats && out;
     if (!ok) goto done;
     for (uint32_t i=0;i<s->nt;i++) {
         const Tri *t=&s->tri[i];
-        vkf_xyz(tris[i].p,t->p); vkf_xyz(tris[i].ab,t->ab); vkf_xyz(tris[i].ac,t->ac);
-        tris[i].m=t->m;
+        VkfTri *packed=textured?&uv[i].tri:&tris[i];
+        vkf_xyz(packed->p,t->p); vkf_xyz(packed->ab,t->ab); vkf_xyz(packed->ac,t->ac);
+        packed->m=t->m;
+        if (textured) {
+            packed->m|=s->mat[t->m].tex<<16;
+            packed->ab[3]=t->uv[0]; packed->ac[3]=t->uv[1];
+            memcpy(uv[i].uv_tail,t->uv+2,sizeof uv[i].uv_tail);
+        }
     }
     for (uint32_t i=0;i<s->nn;i++) {
         const Node *b=&s->nodes[i];
@@ -118,10 +171,14 @@ static uint32_t vkf_render_output(uint64_t id,const double *a,size_t n,uint32_t 
                     .env_exposure={0,0,0,(float)a[18]}, .dims={w,h,spp,0}};
     vkf_xyz(frame.eye,from(a)); vkf_xyz(frame.right,from(a+3)); vkf_xyz(frame.up,from(a+6));
     vkf_xyz(frame.forward,from(a+9)); vkf_xyz(frame.env_exposure,from(a+19)); vkf_xyz(frame.bg,from(a+33));
+    VkfPoint point={.position_active={0,0,0,1}};
     if (s->nl) {
-        VkfPoint point={.position_active={0,0,0,1}};
         vkf_xyz(point.position_active,s->lights[0].p);
         vkf_xyz(point.power,s->lights[0].power);
+    }
+    if (textured) {
+        ok=vkf_render_texture(vkf_context,uv,s->nt,nodes,s->nn,mats,s->nm,&frame,s->nl?&point:NULL,out);
+    } else if (s->nl) {
         ok=vkf_render_point && vkf_render_point(vkf_context,tris,s->nt,nodes,s->nn,mats,s->nm,&frame,&point,out);
     } else ok=vkf_render(vkf_context,tris,s->nt,nodes,s->nn,mats,s->nm,&frame,out);
     for (uint32_t y=0;ok && y<h;y++) {
@@ -140,7 +197,7 @@ static uint32_t vkf_render_output(uint64_t id,const double *a,size_t n,uint32_t 
         }
     }
 done:
-    free(out); free(mats); free(nodes); free(tris);
+    free(out); free(mats); free(nodes); free(uv); free(tris);
     return ok;
 #else
     (void)id; (void)a; (void)n; (void)w; (void)h; (void)spp; (void)depth; (void)buffer; (void)size; (void)display;
