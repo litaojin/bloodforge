@@ -18,7 +18,7 @@ tools/            可选 Blender 交接工具及其测试
 ## 各部分如何协作
 
 1. 发布版程序从 [`core/main.blood`](../core/main.blood) 进入，可运行 `.bf` 脚本和分派原生 Stage 命令，不需要 Python。
-2. Stage 读取 `.blend`、`.bfs.json` 与 GLB。原生工程支持镜头表、审片、CPU 数据通道、CPU 或可选 CUDA 终稿。EGL 负责光照预览，FFmpeg 编码 MP4。Linux 源码构建可为 `.blend` 和原生工程的白模静帧及 MP4 显式启用 Vulkan，也可试用仅在 llvmpipe 上验证过、适用范围有限的 Vulkan 单帧工程终稿。
+2. Stage 读取 `.blend`、`.bfs.json` 与 GLB。原生工程支持镜头表、审片、CPU 数据通道、CPU 或可选 CUDA 终稿。EGL 负责光照预览，FFmpeg 编码 MP4。Linux 源码构建可为 `.blend` 和原生工程的白模静帧及 MP4 显式启用 Vulkan，也可试用仅在 llvmpipe 上验证过、受帧数及计算量限制的 Vulkan 工程终稿续渲。
 3. 源码目录下的 [`bloodforge` 启动脚本](../bloodforge)将参数原样传给 `make` 生成的 `bin/bloodforge`。Python 仅用于测试、测试数据工具和单独运行的 Blender 交接工具。
 
 所有受支持的场景和渲染流程都不需要 `bpy`。
@@ -423,7 +423,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | 在精简环境验证解包后的 Linux 候选程序。 |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | 验证候选程序的完整镜头输出。 |
 | [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧、MP4 和无光照彩色 PNG 的构建、运行及限制。 |
-| [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | 实验性 Vulkan 工程终稿的构建和测试说明，注明单帧限制及仅验证软件设备。 |
+| [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | 实验性 Vulkan 工程终稿的构建和测试说明，注明序列限制、续渲及仅验证软件设备。 |
 
 ## `examples/autumn`
 

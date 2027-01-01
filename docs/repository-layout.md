@@ -18,7 +18,7 @@ tools/            Optional Blender handoff and its tests
 ## How the pieces fit together
 
 1. The release executable starts in [`core/main.blood`](../core/main.blood). It runs `.bf` scripts and dispatches native Stage commands without Python.
-2. Stage reads `.blend`, `.bfs.json` and GLB. Native projects support shot lists, review, CPU data passes and CPU or optional CUDA finals. EGL handles lit previews; FFmpeg encodes MP4. Linux source builds can opt into Vulkan for `.blend` and project Clay stills and MP4, and for a narrow, experimental single-frame project finals route verified only on llvmpipe.
+2. Stage reads `.blend`, `.bfs.json` and GLB. Native projects support shot lists, review, CPU data passes and CPU or optional CUDA finals. EGL handles lit previews; FFmpeg encodes MP4. Linux source builds can opt into Vulkan for `.blend` and project Clay stills and MP4, and for bounded, resumable project finals sequences verified only on llvmpipe.
 3. The source-tree [`bloodforge` launcher](../bloodforge) forwards arguments to `bin/bloodforge` built by `make`. Python is used only for tests, fixture tooling, and the separately invoked Blender handoff.
 
 Supported scene and rendering workflows do not require `bpy`.
@@ -423,7 +423,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | Check an unpacked Linux candidate in a minimal userland. |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | Exercise the candidate on a complete shot. |
 | [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay stills and MP4 and unlit Color PNG; explains numeric and mode limits. |
-| [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | Build and test experimental Vulkan project finals; documents the single-frame limits and software-only verification. |
+| [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | Build and test experimental Vulkan project finals; documents sequence limits, resume and software-only verification. |
 
 ## `examples/autumn`
 
