@@ -44,7 +44,7 @@ CPU 终稿无需 GPU。仅在试用**单卡工程终稿**时，才需按 `SHA256
 
 从源码构建时，使用当前 `PATH` 上的 [Blood](https://github.com/anomalyco/blood)、Clang 16+ 和 Make。项目不锁定本地 Blood 版本，开发前也无需升级。构建后的 CLI 不需要 Python；只有编码 MP4 才需要 `PATH` 上带 `libx264` 的 FFmpeg。
 
-Linux 源码构建可选装[实验性 Vulkan 终稿模块](docs/vulkan-finals.md)。工程镜头表和符合静态无纹理子集的 Blender 5.2 文件均可渲染最多 64 个选定帧，输出可续渲的线性 EXR。工程支持受限的 PNG/JPEG 基础色纹理，可不使用灯光，也可使用一盏不带 `range` 的点光或一盏方向光，不支持混用灯光。Blender 路径沿用保存的切镜和各摄影机的光学参数。目前仅在 Mesa llvmpipe 上验证，未验证硬件或发布包。默认仍使用 CPU。
+Linux 源码构建可选装[实验性 Vulkan 终稿模块](docs/vulkan-finals.md)。工程镜头表和符合静态无纹理子集的 Blender 5.2 文件均可渲染最多 64 个选定帧，输出可续渲的线性 EXR。工程支持受限的 PNG/JPEG 基础色纹理，最多可各用一盏无 `range` 的点光和一盏方向光，可单独使用或叠加；不支持圆盘光源。Blender 路径沿用保存的切镜和各摄影机的光学参数。目前仅在 Mesa llvmpipe 上验证，未验证硬件或发布包。默认仍使用 CPU。
 
 ```sh
 make
