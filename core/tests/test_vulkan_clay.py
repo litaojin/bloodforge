@@ -149,7 +149,7 @@ class VulkanClayTests(unittest.TestCase):
                 ('snapshot', SAVED, '--color', 'Vulkan requires an explicit .blend --clay snapshot'),
                 ('snapshot', FIXTURES / 'nested.bfs.json', '--color', 'unsupported native preview option'),
                 ('video', FIXTURES / 'nested.bfs.json', '--clay', '--backend must be egl or egl-software'),
-                ('video', SAVED, '--lit-color', '--backend must be egl or egl-software'),
+                ('video', SAVED, '--lit-color', 'Vulkan requires an explicit .blend --clay video mode'),
             ):
                 with self.subTest(command=command, source=source, mode=mode):
                     result = subprocess.run([BIN, 'stage', command, source, mode, '--backend', 'vulkan',

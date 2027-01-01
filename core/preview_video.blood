@@ -178,6 +178,10 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
             plan = cache_plan(doc, project, start, frames, options, egl)?
         }
     }
+    // Match preflight's source preparation before touching the optional module.
+    let vulkan = if options.vulkan_backend != 0 { vulkan_video_open(options)? } else { 0 }
+    defer { if vulkan != 0 { BeautyCpu.vulkan_close(vulkan) } }
+    state.vulkan = vulkan
     let command = std.sys.command("ffmpeg")
     command.stdout = .Null
     command.stderr = .Inherit
@@ -195,7 +199,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         }
     }
     preview_timing("encoder_start", start_encoder, true, .None)
-    let stage = if egl == 0 { "raster" } else { "egl_render" }
+    let stage = if vulkan != 0 { "vulkan_render" } else if egl != 0 { "egl_render" } else { "raster" }
     let projections: u64 = 0
     let triangles: u64 = 0
     if options.cpu_frame_workers == 2 {
