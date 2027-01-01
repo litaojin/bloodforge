@@ -113,6 +113,20 @@ class VulkanFinals(unittest.TestCase):
     @unittest.skipUnless(hasattr(signal, 'SIGSTOP') and hasattr(os, 'WUNTRACED'), 'needs POSIX job control')
     def test_point_sequence_real_kill_and_resume(self):
         self.sequence_fixture(point=True)
+        self.assert_sequence_real_kill_and_resume()
+
+    @unittest.skipUnless(hasattr(signal, 'SIGSTOP') and hasattr(os, 'WUNTRACED'), 'needs POSIX job control')
+    def test_textured_mixed_sequence_real_kill_and_resume(self):
+        self.sequence_fixture(point=True)
+        self.write_texture_tile()
+        self.project['textures'] = {'ink': 'ink.png'}
+        self.project['materials']['red']['texture'] = 'ink'
+        next(n for n in self.project['nodes'] if n['name'] == 'Bar')['uv_axes'] = 'xy'
+        self.project['nodes'].append(dict(name='Sun', light=dict(type='directional', intensity=5)))
+        self.scene.write_text(json.dumps(self.project))
+        self.assert_sequence_real_kill_and_resume()
+
+    def assert_sequence_real_kill_and_resume(self):
         for name, value in [('width', 128), ('height', 128), ('spp', 32)]:
             self.args[self.args.index('--'+name)+1] = str(value)
         trim = ('--time', '.125', '--end', '1')
@@ -587,10 +601,142 @@ class VulkanFinals(unittest.TestCase):
         self.scene.write_text(json.dumps(self.project))
         return path, texels
 
+    def mixed_fixture(self, textured):
+        _, texels = self.directional_texture_fixture()
+        self.project['nodes'].append(dict(name='Point', translation=[-2, 0, -2],
+                                          light=dict(type='point', intensity=256, color=[.25, .5, 1])))
+        if not textured:
+            del self.project['textures'], self.project['materials']['receiver']['texture']
+            del self.project['nodes'][3]['uv_axes']
+        self.scene.write_text(json.dumps(self.project))
+        return texels
+
+    def test_mixed_hdr_additivity_and_independent_shadow_segments(self):
+        for textured in (False, True):
+            with self.subTest(textured=textured):
+                self.setUp()
+                texels = self.mixed_fixture(textured)
+                full = self.project['nodes'][:]
+                open_wall = self.geom.read_text()
+                x, y = 32, 32
+
+                def render(name, nodes, blocker=None, backend='vulkan-software'):
+                    self.project['nodes'] = nodes + ([dict(name='Block', material='absorber')] if blocker else [])
+                    # Controls that omit the Sun must also omit its radiance tracks.
+                    tracks = self.project['tracks']
+                    self.scene.write_text(json.dumps(dict(self.project, tracks=[
+                        t for t in tracks if any(n['name'] == t['node'] for n in nodes)])))
+                    self.geom.write_text(open_wall + (f'box Block {blocker[0]} {blocker[0]} .1\n'
+                                                      f'move Block {blocker[1]} 0 {blocker[2]}\n' if blocker else ''))
+                    job = self.root / name
+                    report = self.run_cli('-o', job, backend=backend)
+                    w, h, rgb, tags = read_exr(job / 'frame-000000.exr')
+                    self.assertEqual((w, h), (64, 64))
+                    self.assertEqual(tags['bfSavedFrame'], ('int', struct.pack('<i', 1)))
+                    return job, report, rgb[y*w+x]
+
+                def close(actual, target):
+                    for got, want in zip(actual, target):
+                        self.assertAlmostEqual(got, want, delta=6e-5, msg=(actual, target))
+
+                job, report, both = render('mixed', full)
+                self.assertIn('vulkan-software (CPU device) device=llvmpipe', report.stderr)
+                self.assertEqual(re.findall(r'completed compute/fence/readback .*shadows=(\d+)', report.stderr),
+                                 [str(64*64*4*2)]*3)
+                self.assertIn('renderer=vulkan-software-stage-mixed' + ('-texture' if textured else '') + '-1:',
+                              (job / 'job.txt').read_text())
+                point = render('point', [n for n in full if n['name'] != 'Sun'])[2]
+                sun = render('sun', full[:-1])[2]
+                # Independent receiver oracle: roughness=1 GGX on z=-4, with
+                # primary jitter, linear bilerp and each light's own irradiance.
+                def hash32(n):
+                    for shift, m in [(16, 0x7feb352d), (15, 0x846ca68b)]:
+                        n = ((n ^ (n >> shift))*m) & 0xffffffff
+                    return n ^ (n >> 16)
+
+                def unit(v):
+                    return [a / math.sqrt(sum(b*b for b in v)) for a in v]
+
+                def linear(byte):
+                    v = byte/255
+                    return v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4
+
+                expected = [[0., 0., 0.], [0., 0., 0.]]
+                rng = hash32(y*64+x)
+                step = 0x9e3779b9
+                for _ in range(4):
+                    jx, jy = [(hash32((rng+i*step) & 0xffffffff) >> 8)/2**24 for i in (1, 2)]
+                    rng = (rng+5*step) & 0xffffffff
+                    sx, sy = 2*(x+jx)/64-1, 1-2*(y+jy)/64
+                    tx, ty = (.5+.4*sx)*3-.5, (.5-.4*sy)*2-.5
+                    ix, iy = math.floor(tx), math.floor(ty)
+                    fx, fy = tx-ix, ty-iy
+                    delta = [-2-4*sx, -4*sy, 2-1e-5]
+                    wo = unit((-sx, -sy, 1))
+                    for total, wi, power, falloff in zip(expected, [unit(delta), (.6, 0, .8)],
+                                                         [(64, 128, 256), (12, 6, 3)],
+                                                         [1/sum(a*a for a in delta), 1]):
+                        half = unit([a+b for a, b in zip(wo, wi)])
+                        f = .04 + .96*(1-sum(a*b for a, b in zip(wo, half)))**5
+                        for c, tint in enumerate((.8, .61, .37)):
+                            tex = sum(a*b*linear(texels[((iy+dy)%2)*3+(ix+dx)%3][c])
+                                      for dx, a in enumerate((1-fx, fx)) for dy, b in enumerate((1-fy, fy)))
+                            total[c] += falloff*power[c]*wi[2]/(4*math.pi)*(
+                                tint*(tex if textured else 1)*(1-f)+f/((1+wo[2])*(1+wi[2])))
+                close(point, expected[0])
+                close(sun, expected[1])
+                close(both, tuple(a+b for a, b in zip(*expected)))
+                close(both, render('cpu', full, backend='cpu')[2])
+                close(both, render('point-first', [full[-1], *full[:-1]])[2])
+                self.assertGreater(max(both), 1)
+                close(render('point-stop', full, (.4, -1, -3))[2], sun)
+                close(render('beyond-point', full, (.9, -4, 0))[2], both)
+                close(render('distant-sun-stop', full, (2, 75, 96))[2], point)
+
+                # Rebuild a missing interior frame; no retained artifact is changed.
+                missing = job / 'frame-000001.exr'
+                exact = missing.read_bytes()
+                missing.unlink()
+                retained = self.retained_files(job)
+                self.geom.write_text(open_wall)
+                self.project['nodes'] = full
+                self.scene.write_text(json.dumps(self.project))
+                self.run_cli('--resume', '-o', job)
+                self.assertEqual(missing.read_bytes(), exact)
+                after = self.retained_files(job)
+                self.assertEqual({k: after[k] for k in retained}, retained)
+
+                # Texture modulation is shared by direct and indirect transport.
+                self.project['finals_look']['environment_strength'] = 2
+                indirect = render('indirect', [n for n in full if n['name'] not in ('Sun', 'Point')])[2]
+                with_env = render('mixed-env', full)[2]
+                self.assertGreater(min(indirect), 0)
+                close(with_env, [a+b for a, b in zip(both, indirect)])
+                close(with_env, render('cpu-env', full, backend='cpu')[2])
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_FAULT_SO'), 'requires Vulkan fault interposer')
+    def test_mixed_atlas_range_includes_second_light_record(self):
+        self.mixed_fixture(True)
+        (self.root / 'ink.png').write_bytes(self.texture_png(512, 512, [bytes([90, 130, 240]*512)]*512))
+        env = dict(self.env, LD_PRELOAD=os.environ['BLOODFORGE_TEST_VULKAN_FAULT_SO'])
+        short = dict(env, BF_TEST_VKF_FAULT='premixed-atlas-range')
+        p = self.run_cli('-o', self.out, env=short, code=1)
+        self.assertIn('insufficient storage buffer range', p.stderr)
+        self.assertFalse(self.out.exists())
+        alloc = dict(env, BF_TEST_VKF_FAULT='allocation')
+        p = self.run_cli('-o', self.out, env=alloc, code=1)
+        self.assertIn('storage allocation exceeds v1/device limit', p.stderr)
+        self.assertFalse(self.out.exists())
+        exact = dict(env, BF_TEST_VKF_FAULT='mixed-atlas-range')
+        self.assertIn('completed compute/fence/readback', self.run_cli('--probe', env=exact).stderr)
+        self.project['nodes'].pop()  # The same atlas fits the lower cap with a single light.
+        self.scene.write_text(json.dumps(self.project))
+        self.assertIn('completed compute/fence/readback', self.run_cli('--probe', env=short).stderr)
+
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'), 'requires frozen pre-combined CLI and module')
     def test_precombined_module_refuses_combined_route_before_device(self):
         self.directional_texture_fixture()
-        exe = self.with_precombined_module()
+        exe = self.with_legacy_module()
         dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
         before = set(self.root.rglob('*'))
         for flags in [('-o', self.out), ('--probe',)]:
@@ -599,18 +745,27 @@ class VulkanFinals(unittest.TestCase):
             self.assertNotIn('vkCreateInstance', p.stderr)
             self.assertEqual(set(self.root.rglob('*')), before)
 
-    def with_precombined_module(self):
+    def with_legacy_module(self, old=None):
         name = 'bloodforge-vulkan-finals-v1.so'
         exe = self.root / 'bloodforge'
         shutil.copy2(BIN, exe)
-        old = Path(os.environ['BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'])
+        old = Path(old or os.environ['BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'])
         shutil.copyfile(old.with_name(name), self.root / name)
         return exe
 
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'), 'requires frozen pre-combined CLI and module')
     def test_precombined_stage_abi_and_exr_bytes(self):
-        old = os.environ['BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE']
-        for kind in ('unlit', 'point', 'texture', 'texture-unlit', 'directional', 'combined-cpu'):
+        self.assert_legacy_stage_bytes(os.environ['BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'],
+                                       ('unlit', 'point', 'texture', 'texture-unlit', 'directional', 'combined-cpu'))
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PREMIXED_CORE'), 'requires frozen pre-mixed CLI and module')
+    def test_premixed_stage_bytes_and_resume(self):
+        self.assert_legacy_stage_bytes(os.environ['BLOODFORGE_TEST_VULKAN_PREMIXED_CORE'],
+                                       ('unlit', 'point', 'texture', 'texture-unlit', 'directional',
+                                        'directional-texture', 'mixed-cpu'), resume=True)
+
+    def assert_legacy_stage_bytes(self, old, kinds, resume=False):
+        for kind in kinds:
             with self.subTest(kind=kind):
                 self.setUp()
                 if kind == 'point':
@@ -620,14 +775,16 @@ class VulkanFinals(unittest.TestCase):
                     self.texture_fixture(point=(kind == 'texture'))
                 elif kind == 'directional':
                     self.directional_fixture()
-                elif kind == 'combined-cpu':
+                elif kind in ('directional-texture', 'combined-cpu'):
                     self.directional_texture_fixture()
-                backend = 'cpu' if kind == 'combined-cpu' else 'vulkan-software'
+                elif kind == 'mixed-cpu':
+                    self.mixed_fixture(True)
+                backend = 'cpu' if kind.endswith('-cpu') else 'vulkan-software'
                 baseline = self.root / 'baseline'
                 self.run_cli('-o', baseline, binary=old, backend=backend)
                 names = sorted(p.name for p in baseline.glob('*.exr'))
                 self.assertTrue(names)
-                for i, exe in enumerate((BIN,) if backend == 'cpu' else (BIN, self.with_precombined_module())):
+                for i, exe in enumerate((BIN,) if backend == 'cpu' else (BIN, self.with_legacy_module(old))):
                     job = self.root / f'job-{i}'
                     self.run_cli('-o', job, binary=exe, backend=backend)
                     self.assertEqual(sorted(p.name for p in job.glob('*.exr')), names)
@@ -639,6 +796,30 @@ class VulkanFinals(unittest.TestCase):
                     for name in names:
                         self.assertEqual(hashlib.sha256(read(job / name)).digest(),
                                          hashlib.sha256(read(baseline / name)).digest(), name)
+                    if resume and i == 1 and kind in ('unlit', 'point'):
+                        missing = baseline / names[0]
+                        exact = missing.read_bytes()
+                        missing.unlink()
+                        before = self.retained_files(baseline)
+                        self.run_cli('--resume', '-o', baseline, binary=exe)
+                        self.assertEqual(missing.read_bytes(), exact)
+                        after = self.retained_files(baseline)
+                        self.assertEqual({k: after[k] for k in before}, before)
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PREMIXED_CORE'), 'requires frozen pre-mixed module')
+    def test_old_module_refuses_mixed_before_device_or_job(self):
+        exe = self.with_legacy_module(os.environ['BLOODFORGE_TEST_VULKAN_PREMIXED_CORE'])
+        dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
+        for textured in (False, True):
+            with self.subTest(textured=textured):
+                self.setUp()
+                self.mixed_fixture(textured)
+                before = set(self.root.rglob('*'))
+                p = self.run_cli('-o', self.out, binary=exe, env=dead, code=1)
+                expected = 'adjacent module does not support mixed project lights' + (' with textures' if textured else '')
+                self.assertIn(expected + '; rebuild vulkan-finals-module', p.stderr)
+                self.assertNotIn('vkCreateInstance', p.stderr)
+                self.assertEqual(set(self.root.rglob('*')), before)
 
     def test_directional_png_hdr_uv_and_moving_shadow(self):
         _, texels = self.directional_texture_fixture()
@@ -816,6 +997,10 @@ class VulkanFinals(unittest.TestCase):
         texture, _ = self.directional_texture_fixture()
         self.assert_texture_resume_identity(texture)
 
+    def test_mixed_texture_resume_binds_asset_module_and_executable_bytes(self):
+        self.mixed_fixture(True)
+        self.assert_texture_resume_identity(self.root / 'ink.png')
+
     def assert_texture_resume_identity(self, texture):
         del self.args[-2:]
         self.project['tracks'].append(dict(node='Wall', path='translation', frames=[0, 2],
@@ -966,9 +1151,10 @@ class VulkanFinals(unittest.TestCase):
         self.directional_texture_fixture()
         dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
         for nodes, extra, expected in [
-            ([dict(name='Point', light=dict(type='point', intensity=0))], {}, 'cannot be combined with other lights'),
+            ([dict(name='Point', light=dict(type='point', range=10))], {}, 'finite light range'),
             ([dict(name='Extra', light=dict(type='directional'))], {}, 'at most one directional light'),
-            ([], {'finals_look': {'disk_radius': 1}}, 'does not support disk lights'),
+            ([dict(name='Point', light=dict(type='point', intensity=0))],
+             {'finals_look': {'disk_radius': 1}}, 'does not support disk lights'),
         ]:
             with self.subTest(expected=expected):
                 self.scene.write_text(json.dumps(dict(self.project, **extra, nodes=self.project['nodes']+nodes)))

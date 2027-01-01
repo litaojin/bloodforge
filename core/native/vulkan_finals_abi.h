@@ -23,6 +23,9 @@ typedef struct { float position_active[4], power[4]; } VkfPoint;
 /* Directional pipelines: incident.xyz is the unit +Z axis
  * of the evaluated lamp transform (toward the light). Both w lanes reserved. */
 typedef struct { float incident[4], power[4]; } VkfDirectional;
+/* Mixed extension: prepend a directional record to the point scene block
+ * (solid or textured). Legacy layouts and descriptor bindings are unchanged. */
+typedef struct { VkfDirectional directional; VkfPoint point; } VkfMixed;
 typedef struct {
     float eye[4], right[4], up[4], forward[4], film[4], env_exposure[4], bg[4];
     uint32_t dims[4]; /* width, height, spp, tile start|end<<16 */
@@ -46,6 +49,7 @@ _Static_assert(sizeof(VkfNode)==48 && offsetof(VkfNode,first)==12 && offsetof(Vk
 _Static_assert(sizeof(VkfMat)==32 && offsetof(VkfMat,emission_metal)==16, "material layout");
 _Static_assert(sizeof(VkfPoint)==32 && offsetof(VkfPoint,power)==16, "point layout");
 _Static_assert(sizeof(VkfDirectional)==32 && offsetof(VkfDirectional,power)==16, "directional layout");
+_Static_assert(sizeof(VkfMixed)==64 && offsetof(VkfMixed,point)==32, "mixed light layout");
 _Static_assert(sizeof(VkfFrame)==128 && offsetof(VkfFrame,film)==64 && offsetof(VkfFrame,dims)==112, "push layout");
 _Static_assert(sizeof(VkfPixel)==16 && offsetof(VkfPixel,stats)==12, "output layout");
 _Static_assert(sizeof(VkfTexTri)==64 && offsetof(VkfTexTri,uv_tail)==48, "texture triangle layout");
@@ -76,4 +80,10 @@ typedef int VkfRenderDirectionalV1(void *context, const VkfTri *, uint32_t, cons
  * bytes of the texture storage block carry VkfDirectional for this pipeline. */
 typedef int VkfRenderDirectionalTextureV1(void *context, const VkfTexTri *, uint32_t, const VkfNode *, uint32_t,
                                           const VkfMat *, uint32_t, const VkfFrame *, const VkfDirectional *, VkfPixel *);
+/* The matching open/render pair is required before opening the device. Mixed
+ * output uses stats bit 30 as the ninth shadow-count bit (up to 4*spp). */
+typedef int VkfRenderMixedV1(void *context, const VkfTri *, uint32_t, const VkfNode *, uint32_t,
+                             const VkfMat *, uint32_t, const VkfFrame *, const VkfMixed *, VkfPixel *);
+typedef int VkfRenderMixedTextureV1(void *context, const VkfTexTri *, uint32_t, const VkfNode *, uint32_t,
+                                    const VkfMat *, uint32_t, const VkfFrame *, const VkfMixed *, VkfPixel *);
 #endif

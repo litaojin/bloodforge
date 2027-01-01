@@ -10,6 +10,8 @@
 #include "finals_texture_comp.h"
 #include "finals_directional_comp.h"
 #include "finals_directional_texture_comp.h"
+#include "finals_mixed_comp.h"
+#include "finals_mixed_texture_comp.h"
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error Vulkan finals v1 requires little endian
@@ -36,7 +38,7 @@ typedef struct {
     VkPipeline pipeline;
     Buffer buffers[4];
     size_t texture_bytes;
-    int directional;
+    enum Lighting { POINT_OR_UNLIT, DIRECTIONAL, MIXED } lighting;
 } Context;
 
 static int checked(VkResult r,const char *call) {
@@ -113,7 +115,10 @@ static int pipeline(Context *c) {
     VkShaderModuleCreateInfo sm={.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize=c->texture_bytes?sizeof(bf_finals_texture_comp):sizeof(bf_finals_comp),
         .pCode=c->texture_bytes?bf_finals_texture_comp:bf_finals_comp};
-    if (c->directional) {
+    if (c->lighting==MIXED) {
+        sm.codeSize=c->texture_bytes?sizeof(bf_finals_mixed_texture_comp):sizeof(bf_finals_mixed_comp);
+        sm.pCode=c->texture_bytes?bf_finals_mixed_texture_comp:bf_finals_mixed_comp;
+    } else if (c->lighting==DIRECTIONAL) {
         sm.codeSize=c->texture_bytes?sizeof(bf_finals_directional_texture_comp):sizeof(bf_finals_directional_comp);
         sm.pCode=c->texture_bytes?bf_finals_directional_texture_comp:bf_finals_directional_comp;
     }
@@ -152,11 +157,19 @@ static void to_hex(char out[33],const uint8_t uuid[16]) {
     out[32]=0;
 }
 
-static Context *open_context(uint32_t software,uint8_t revision[BF_VKF_REVISION],size_t texture_bytes,int directional) {
+static size_t light_bytes(enum Lighting lighting) {
+    if (lighting==MIXED) return sizeof(VkfMixed);
+    return lighting==DIRECTIONAL?sizeof(VkfDirectional):sizeof(VkfPoint);
+}
+
+/* Mixed scene data adds one vec4 pair before the existing texture layout. */
+static size_t texture_offset(enum Lighting lighting) { return lighting==MIXED?offsetof(VkfMixed,point):0; }
+
+static Context *open_context(uint32_t software,uint8_t revision[BF_VKF_REVISION],size_t texture_bytes,enum Lighting lighting) {
     Context *c=calloc(1,sizeof *c);
     if (!c) return NULL;
     c->texture_bytes=texture_bytes;
-    c->directional=directional;
+    c->lighting=lighting;
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.pApplicationName="BloodForge finals",
         .apiVersion=VK_API_VERSION_1_1};
     VkInstanceCreateInfo ic={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
@@ -187,7 +200,7 @@ static Context *open_context(uint32_t software,uint8_t revision[BF_VKF_REVISION]
     const VkPhysicalDeviceProperties *p=&props.properties;
     const VkPhysicalDeviceLimits *l=&p->limits;
     const VkDeviceSize capacity[4]={BF_VKF_TRIS*(texture_bytes?sizeof(VkfTexTri):sizeof(VkfTri)),
-        sizeof(VkfNode)*BF_VKF_NODES,texture_bytes?texture_bytes:sizeof(VkfPoint)+sizeof(VkfMat)*BF_VKF_MATS,
+        sizeof(VkfNode)*BF_VKF_NODES,texture_bytes?texture_bytes:light_bytes(lighting)+sizeof(VkfMat)*BF_VKF_MATS,
         sizeof(VkfPixel)*BF_VKF_SIDE*BF_VKF_TILE_ROWS};
     if (l->maxPushConstantsSize<sizeof(VkfFrame) || l->maxPerStageDescriptorStorageBuffers<4 ||
         l->maxDescriptorSetStorageBuffers<4 || l->maxPerStageResources<4 || l->maxBoundDescriptorSets<1 ||
@@ -238,15 +251,19 @@ failed:
 }
 
 EXPORT void *bf_vk_finals_open_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION]) {
-    return open_context(software,revision,0,0);
+    return open_context(software,revision,0,POINT_OR_UNLIT);
 }
 
 EXPORT void *bf_vk_finals_open_directional_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION]) {
-    return open_context(software,revision,0,1);
+    return open_context(software,revision,0,DIRECTIONAL);
+}
+
+EXPORT void *bf_vk_finals_open_mixed_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION]) {
+    return open_context(software,revision,0,MIXED);
 }
 
 static void *open_textured(uint32_t software,uint8_t revision[BF_VKF_REVISION],
-                           const VkfImage *images,uint32_t nx,const float srgb[256],int directional) {
+                           const VkfImage *images,uint32_t nx,const float srgb[256],enum Lighting lighting) {
     if (!images || !srgb || !nx || nx>BF_VKF_TEXTURES) return NULL;
     uint32_t texels=0;
     for (uint32_t i=0;i<nx;i++) {
@@ -258,10 +275,12 @@ static void *open_textured(uint32_t software,uint8_t revision[BF_VKF_REVISION],
         texels+=t->width*t->height;
     }
     for (uint32_t i=0;i<256;i++) if (!(srgb[i]>=0 && srgb[i]<=1)) return NULL;
-    Context *c=open_context(software,revision,offsetof(VkfTextureData,atlas)+texels*sizeof(uint32_t),directional);
+    const size_t prefix=texture_offset(lighting)+offsetof(VkfTextureData,atlas);
+    Context *c=open_context(software,revision,prefix+texels*sizeof(uint32_t),lighting);
     if (!c) return NULL;
-    VkfTextureData *data=c->buffers[2].map;
-    memset(data,0,offsetof(VkfTextureData,atlas));
+    uint8_t *scene_data=c->buffers[2].map;
+    memset(scene_data,0,prefix);
+    VkfTextureData *data=(VkfTextureData *)(scene_data+texture_offset(lighting));
     data->counts[1]=nx;
     memcpy(data->srgb,srgb,sizeof data->srgb);
     uint32_t offset=0;
@@ -278,12 +297,17 @@ static void *open_textured(uint32_t software,uint8_t revision[BF_VKF_REVISION],
 
 EXPORT void *bf_vk_finals_open_texture_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION],
                                         const VkfImage *images,uint32_t nx,const float srgb[256]) {
-    return open_textured(software,revision,images,nx,srgb,0);
+    return open_textured(software,revision,images,nx,srgb,POINT_OR_UNLIT);
 }
 
 EXPORT void *bf_vk_finals_open_directional_texture_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION],
                                                      const VkfImage *images,uint32_t nx,const float srgb[256]) {
-    return open_textured(software,revision,images,nx,srgb,1);
+    return open_textured(software,revision,images,nx,srgb,DIRECTIONAL);
+}
+
+EXPORT void *bf_vk_finals_open_mixed_texture_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION],
+                                               const VkfImage *images,uint32_t nx,const float srgb[256]) {
+    return open_textured(software,revision,images,nx,srgb,MIXED);
 }
 
 static int dispatch(Context *c,const VkfFrame *frame,uint32_t rows) {
@@ -316,17 +340,18 @@ static int dispatch(Context *c,const VkfFrame *frame,uint32_t rows) {
 
 static int render(void *context,const void *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
                   const VkfMat *mats,uint32_t nm,const VkfFrame *input,const void *light,VkfPixel *out,
-                  int textured,int directional) {
+                  int textured,enum Lighting lighting) {
     Context *c=context;
     const uint32_t w=input->dims[0], h=input->dims[1], spp=input->dims[2];
-    if (textured!=!!c->texture_bytes || directional!=c->directional ||
+    if (textured!=!!c->texture_bytes || lighting!=c->lighting ||
         !nt || nt>BF_VKF_TRIS || !nn || nn>BF_VKF_NODES || !nm || nm>BF_VKF_MATS ||
         !w || w>BF_VKF_SIDE || !h || h>BF_VKF_SIDE || !spp || spp>BF_VKF_SPP) return 0;
+    const size_t lights=light_bytes(lighting);
     const size_t bytes[4]={nt*(textured?sizeof(VkfTexTri):sizeof(VkfTri)),nn*sizeof *nodes,
-        textured?c->texture_bytes:sizeof(VkfPoint)+nm*sizeof *mats,w*BF_VKF_TILE_ROWS*sizeof *out};
+        textured?c->texture_bytes:lights+nm*sizeof *mats,w*BF_VKF_TILE_ROWS*sizeof *out};
     uint8_t *scene_data=c->buffers[2].map;
     if (textured) {
-        VkfTextureData *data=(VkfTextureData *)scene_data;
+        VkfTextureData *data=(VkfTextureData *)(scene_data+texture_offset(lighting));
         const VkfTexTri *uv=tris;
         for (uint32_t i=0;i<nt;i++) {
             uint32_t m=uv[i].tri.m;
@@ -338,11 +363,11 @@ static int render(void *context,const void *tris,uint32_t nt,const VkfNode *node
         }
         data->counts[0]=nm;
         memcpy(data->mats,mats,nm*sizeof *mats);
-    } else memcpy(scene_data+sizeof(VkfPoint),mats,nm*sizeof *mats);
+    } else memcpy(scene_data+lights,mats,nm*sizeof *mats);
     memcpy(c->buffers[0].map,tris,bytes[0]);
     memcpy(c->buffers[1].map,nodes,bytes[1]);
-    if (light) memcpy(scene_data,light,sizeof(VkfPoint));
-    else memset(scene_data,0,sizeof(VkfPoint));
+    if (light) memcpy(scene_data,light,lights);
+    else memset(scene_data,0,lights);
     VkDescriptorBufferInfo buffers[4];
     VkWriteDescriptorSet write[4];
     for (uint32_t i=0;i<4;i++) {
@@ -353,6 +378,8 @@ static int render(void *context,const void *tris,uint32_t nt,const VkfNode *node
     vkUpdateDescriptorSets(c->device,4,write,0,NULL);
     VkfFrame frame=*input;
     uint32_t samples=0, secondary=0, escapes=0, shadows=0, tiles=0;
+    const int mixed=lighting==MIXED;
+    const uint32_t shadow_limit=light?(mixed?4:2)*spp:0;
     for (uint32_t y=0;y<h;y+=BF_VKF_TILE_ROWS) {
         uint32_t end=y+BF_VKF_TILE_ROWS;
         if (end>h) end=h;
@@ -364,8 +391,9 @@ static int render(void *context,const void *tris,uint32_t nt,const VkfNode *node
         if (!dispatch(c,&frame,end-y)) return 0;
         const VkfPixel *tile=c->buffers[3].map;
         for (uint32_t i=0;i<pixels;i++) {
-            uint32_t s=tile[i].stats, next=(s>>7)&255, escaped=(s>>15)&127, shadow=(s>>22)&255;
-            if ((s>>30) || (s&127)!=spp || next>2*spp || escaped>spp || escaped>next || shadow>(light?2*spp:0)) {
+            uint32_t s=tile[i].stats, next=(s>>7)&255, escaped=(s>>15)&127;
+            uint32_t shadow=(s>>22)&(mixed?511:255);
+            if ((s>>(mixed?31:30)) || (s&127)!=spp || next>2*spp || escaped>spp || escaped>next || shadow>shadow_limit) {
                 fprintf(stderr,"Vulkan finals: invalid shader pixel/status at tile %u pixel %u: 0x%08x\n",y,i,s);
                 return 0;
             }
@@ -381,19 +409,19 @@ static int render(void *context,const void *tris,uint32_t nt,const VkfNode *node
 
 EXPORT int bf_vk_finals_render_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
                                  const VkfMat *mats,uint32_t nm,const VkfFrame *input,VkfPixel *out) {
-    return render(context,tris,nt,nodes,nn,mats,nm,input,NULL,out,0,0);
+    return render(context,tris,nt,nodes,nn,mats,nm,input,NULL,out,0,POINT_OR_UNLIT);
 }
 
 EXPORT int bf_vk_finals_render_point_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
                                        const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfPoint *point,
                                        VkfPixel *out) {
-    return point && point->position_active[3]==1 && render(context,tris,nt,nodes,nn,mats,nm,input,point,out,0,0);
+    return point && point->position_active[3]==1 && render(context,tris,nt,nodes,nn,mats,nm,input,point,out,0,POINT_OR_UNLIT);
 }
 
 EXPORT int bf_vk_finals_render_texture_v1(void *context,const VkfTexTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
                                          const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfPoint *point,
                                          VkfPixel *out) {
-    return (!point || point->position_active[3]==1) && render(context,tris,nt,nodes,nn,mats,nm,input,point,out,1,0);
+    return (!point || point->position_active[3]==1) && render(context,tris,nt,nodes,nn,mats,nm,input,point,out,1,POINT_OR_UNLIT);
 }
 
 static int valid_directional(const VkfDirectional *light) {
@@ -408,11 +436,30 @@ static int valid_directional(const VkfDirectional *light) {
 EXPORT int bf_vk_finals_render_directional_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
                                              const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfDirectional *light,
                                              VkfPixel *out) {
-    return valid_directional(light) && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,0,1);
+    return valid_directional(light) && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,0,DIRECTIONAL);
 }
 
 EXPORT int bf_vk_finals_render_directional_texture_v1(void *context,const VkfTexTri *tris,uint32_t nt,
                                                      const VkfNode *nodes,uint32_t nn,const VkfMat *mats,uint32_t nm,
                                                      const VkfFrame *input,const VkfDirectional *light,VkfPixel *out) {
-    return valid_directional(light) && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,1,1);
+    return valid_directional(light) && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,1,DIRECTIONAL);
+}
+
+static int valid_mixed(const VkfMixed *light) {
+    if (!light || !valid_directional(&light->directional) ||
+        light->point.position_active[3]!=1 || light->point.power[3]!=0) return 0;
+    for (unsigned i=0;i<3;i++) if (!isfinite(light->point.position_active[i]) ||
+        !(light->point.power[i]>=0) || !isfinite(light->point.power[i])) return 0;
+    return 1;
+}
+
+EXPORT int bf_vk_finals_render_mixed_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
+                                       const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfMixed *light,VkfPixel *out) {
+    return valid_mixed(light) && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,0,MIXED);
+}
+
+EXPORT int bf_vk_finals_render_mixed_texture_v1(void *context,const VkfTexTri *tris,uint32_t nt,
+                                               const VkfNode *nodes,uint32_t nn,const VkfMat *mats,uint32_t nm,
+                                               const VkfFrame *input,const VkfMixed *light,VkfPixel *out) {
+    return valid_mixed(light) && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,1,MIXED);
 }

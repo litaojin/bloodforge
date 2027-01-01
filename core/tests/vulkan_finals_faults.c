@@ -22,6 +22,12 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice devic
     const char *fault=getenv("BF_TEST_VKF_FAULT");
     if (fault && !strcmp(fault,"limit")) props->properties.limits.maxStorageBufferRange=1024;
     if (fault && !strcmp(fault,"atlas-range")) props->properties.limits.maxStorageBufferRange=512*1024;
+    /* Independent byte expectations for a 512x512 image: the mixed scene
+     * block adds exactly two vec4s to the legacy atlas layout. */
+    if (fault && !strcmp(fault,"premixed-atlas-range"))
+        props->properties.limits.maxStorageBufferRange=21552+512*512*4;
+    if (fault && !strcmp(fault,"mixed-atlas-range"))
+        props->properties.limits.maxStorageBufferRange=21584+512*512*4;
     if (fault && !strcmp(fault,"allocation")) {
         for (VkBaseOutStructure *p=props->pNext;p;p=p->pNext) {
             if (p->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES)
