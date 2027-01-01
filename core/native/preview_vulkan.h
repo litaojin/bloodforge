@@ -38,6 +38,7 @@
 #define BF_VULKAN_PROJECT_LIT_TEXTURE_SESSION_OPEN "bf_vulkan_project_lit_texture_session_open_v1"
 #define BF_VULKAN_LIT_SESSION_DRAW "bf_vulkan_lit_session_draw_v1"
 #define BF_VULKAN_LIT_SESSION_UPDATE "bf_vulkan_lit_session_update_v1"
+#define BF_VULKAN_LIT_POINT_SESSION_UPDATE "bf_vulkan_lit_point_session_update_v1"
 #define BF_VULKAN_SESSION_DRAW "bf_vulkan_session_draw_v1"
 #define BF_VULKAN_SESSION_CLOSE "bf_vulkan_session_close_v1"
 #define BF_VULKAN_INFO 320
@@ -63,13 +64,18 @@ typedef uint32_t (*BfVulkanLitSessionOpen)(uint32_t backend, uint32_t width, uin
 typedef uint32_t (*BfVulkanLitSunSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, const double *sun, void **session, char *info);
 /* Seven doubles: world XYZ, linear RGB radiance, and range (zero = omitted).
- * Static solid geometry only; draw and close share the lit session ABI. */
+ * Initial solid geometry; draw and close share the lit session ABI. */
 typedef uint32_t (*BfVulkanLitPointSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, const double *point, void **session, char *info);
 typedef uint32_t (*BfVulkanSessionDraw)(void *session, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, char *info);
 typedef void (*BfVulkanSessionClose)(void *session);
 typedef uint32_t (*BfVulkanLitSessionUpdate)(void *session, const float *vertices, uint64_t count, char *info);
+/* Same point packet as open. Count 0 keeps resident geometry. A nonempty
+ * replacement keeps the original vertex count and image table; it redraws
+ * the cube, as does a change to the effective position or range. */
+typedef uint32_t (*BfVulkanLitPointSessionUpdate)(void *session, const float *vertices, uint64_t count,
+    const double *point, char *info);
 
 /* Same xyz as Clay, then RGB24 as an exact float, then (u/z, v/z, 1/z)
  * scaled per triangle, and a flat 1-based packed image ID (0 = RGB24).

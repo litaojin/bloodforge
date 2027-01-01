@@ -209,9 +209,12 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
                 let (lit, light, ids) = project_vulkan_lit_prepare(doc, project, time, frames, images)?
                 // The atlas copies decoded RGB during open. Release the scene
                 // before FFmpeg starts; the Vulkan session owns the upload.
-                let moving = !lit.models.is_empty()
+                let moving = !lit.models.is_empty() || lit.point.is_some()
                 let session = vulkan_lit_open(options, lit.vertices.view_of(), light, images, ids.view_of(), true, moving)?
-                if moving { project_lit = move lit }
+                if moving {
+                    project_lit = move lit
+                    if project_lit.models.is_empty() { project_lit.vertices = [] }
+                }
                 session
             },
             .Blend(_) => {

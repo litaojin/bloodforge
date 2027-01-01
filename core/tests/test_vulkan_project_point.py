@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import unittest
@@ -19,7 +20,6 @@ class VulkanProjectPointTests(unittest.TestCase):
     capture_rgb = lit.VulkanProjectLitTests.capture_rgb
     run_video = lit.VulkanProjectLitTests.run_video
     build_wait_shim = lit.VulkanProjectLitTests.build_wait_shim
-    author_moving_caster = lit.VulkanProjectLitTests.author_moving_caster
     srgb = staticmethod(lit.VulkanProjectLitTests.srgb)
     linear = staticmethod(lit.VulkanProjectLitTests.linear)
     paint_png = lit.VulkanProjectLitTests.paint_png
@@ -33,9 +33,9 @@ class VulkanProjectPointTests(unittest.TestCase):
         self.project['nodes'][5]['light'] = dict(type='point', intensity=16, color=[1, .5, .25])
 
     @staticmethod
-    def hits_box(start, end, margin):
+    def hits_box(start, end, margin, center=(1.15, .12, -3.85)):
         lo, hi = 0, 1
-        for a, b, c, half in zip(start, end, (1.15, .12, -3.85), (.24, .4, .11)):
+        for a, b, c, half in zip(start, end, center, (.24, .4, .11)):
             radius = half + margin
             if a == b:
                 if abs(c-a) > radius:
@@ -45,21 +45,38 @@ class VulkanProjectPointTests(unittest.TestCase):
             lo, hi = max(lo, s), min(hi, t)
         return lo <= hi
 
-    def check_light(self, raw, decoded, cam_x, texture=None):
-        light = self.project['nodes'][5]['light']
+    def check_light(self, raw, decoded, pose, texture=None):
+        cam_x, origin, caster, light = (pose if isinstance(pose, tuple) else
+            (pose, (2, 0, -3), (1.15, .12, -3.85), self.project['nodes'][5]['light']))
         counts = dict(lit=0, shadow_x=0, shadow_z=0, outside=0)
         packed_base = self.linear(round(255*self.srgb(.45))/255)
+        caster_samples = 0
         for y in range(H):
             wy = 5*(H/2-y-.5)/(H/2)/math.sqrt(3)
             for x in range(W):
                 wx = cam_x + 5*(x+.5-W/2)/(H/2)/math.sqrt(3)
                 world = (wx, wy, -5)
-                origin = (2, 0, -3)
-                if abs(wx) > 2.65 or abs(wy) > 1.25 or self.hits_box((cam_x, 0, 0), world, .08):
+                if isinstance(pose, tuple):
+                    # Independent perspective projection onto the visible front
+                    # of the moving caster, not just the receiver shadow.
+                    z = caster[2]+.11
+                    px, py = cam_x+(wx-cam_x)*(-z/5), wy*(-z/5)
+                    if abs(px-caster[0]) < .14 and abs(py-caster[1]) < .30:
+                        caster_samples += 1
+                        d = math.dist(origin, (px, py, z))
+                        r = light.get('range', 0)
+                        cutoff = (1-(d/r)**4)**2 if r else 1
+                        w = (origin[2]-z)/d**3 * cutoff
+                        p = (y*W+x)*3
+                        for c, base in enumerate((.20, .33, .67)):
+                            packed = self.linear(round(255*self.srgb(base))/255)
+                            expected = round(255*self.srgb(min(1, packed*(.39+w*light['intensity']*light['color'][c]))))
+                            self.assertAlmostEqual(raw[p+c], expected, delta=2, msg=(pose, px, py, c))
+                if abs(wx) > 2.65 or abs(wy) > 1.25 or self.hits_box((cam_x, 0, 0), world, .08, caster):
                     continue
-                if self.hits_box(origin, world, -.05):
-                    region = 'shadow_x' if wx < 0 else 'shadow_z'
-                elif self.hits_box(origin, world, .065):
+                if self.hits_box(origin, world, -.05, caster):
+                    region = 'shadow_x' if abs(wx-origin[0]) > abs(-5-origin[2]) else 'shadow_z'
+                elif self.hits_box(origin, world, .065, caster):
                     continue
                 else:
                     region = 'lit'
@@ -73,9 +90,9 @@ class VulkanProjectPointTests(unittest.TestCase):
                 p = (y*W+x)*3
                 # Ignore lossy chroma/macroblock halos near caster and shadow
                 # edges; keep the dense pre-encode oracle above those edges.
-                interior = not self.hits_box((cam_x, 0, 0), world, .22)
+                interior = not self.hits_box((cam_x, 0, 0), world, .22, caster)
                 if not region.startswith('shadow'):
-                    interior &= not self.hits_box(origin, world, .16)
+                    interior &= not self.hits_box(origin, world, .16, caster)
                 for channel, color in enumerate(light['color']):
                     base = packed_base if texture is None else texture(wx, wy, channel)
                     expect = round(255*self.srgb(min(1, base*(.39 + color*light['intensity']*weight))))
@@ -85,19 +102,26 @@ class VulkanProjectPointTests(unittest.TestCase):
                                                msg=(cam_x, wx, wy, region, channel))
         for key in ('shadow_x', 'shadow_z', 'lit') + (('outside',) if light.get('range') else ()):
             self.assertGreater(counts[key], 6, (cam_x, counts))
+        if isinstance(pose, tuple):
+            self.assertGreater(caster_samples, 6, pose)
 
-    def point_render(self, *flags, output, cameras, backend='vulkan-software', texture=None):
+    def point_render(self, *flags, output, cameras, backend='vulkan-software', texture=None, draws=None):
         result = self.run_video(*flags, output=output, backend=backend)
         self.assertEqual((result.returncode, result.stdout), (0, output+'\n'), result.stderr)
         if backend == 'vulkan-software':
             self.assertIn('Vulkan software: llvmpipe', result.stderr)
-            self.assertIn('one static project point light with world-space shadows', result.stderr)
+            label = 'one static project point' if draws is None else 'one project point'
+            self.assertIn(label+' light with world-space shadows', result.stderr)
+            if draws is not None:
+                self.assertEqual([int(n) for n in re.findall(r'wait inject: submit \d+ \((\d+) nonempty draws\)',
+                                                            result.stderr)], draws, result.stderr)
         else:
             self.assertIn('llvmpipe', result.stderr)
             self.assertNotIn('Vulkan software:', result.stderr)
         self.assertNotIn('bloodforge raster:', result.stderr)
         timing = records(result, 'timing')
-        self.assertFalse([r for r in timing if r['stage'] == 'vulkan_shadow_update'])
+        if draws is None:
+            self.assertFalse([r for r in timing if r['stage'] == 'vulkan_shadow_update'])
         for stage in ('vulkan_render' if backend == 'vulkan-software' else 'egl_render', 'encoder_write'):
             self.assertEqual([(r['frame'], r['ok']) for r in timing if r['stage'] == stage],
                              list(enumerate([True]*len(cameras))))
@@ -126,6 +150,97 @@ class VulkanProjectPointTests(unittest.TestCase):
         # The Stage parent shifts the receiver after the projection is fitted.
         self.project['nodes'][2]['translation'] = [.23, .13, -.2]
         return texels, tint
+
+    def author_point_motion(self):
+        self.project['nodes'][5]['light']['range'] = 3.75
+        self.project['materials']['CastPaint'] = dict(base_color=[.20, .33, .67, 1])
+        self.project['nodes'] += [dict(name='CasterRig'), dict(name='Cast', parent='CasterRig', material='CastPaint')]
+        for node, path, frames, values in (
+            ('Sun', 'light.intensity', [0, 3], [16, 12]),
+            ('Sun', 'light.color', [0, 3], [[1, .5, .25], [.8, .4, .6]]),
+            ('Sun', 'rotation', [0, 7], [[0, 0, 0, 1], [0, 0, 1, 0]]),
+            ('SunRig', 'translation', [0, 5], [[2, 0, -3], [2.12, .52, -3]]),
+            ('CasterRig', 'translation', [0, 6], [[0, 0, 0], [.08, .39, 0]]),
+        ):
+            self.project['tracks'].append(dict(node=node, path=path, frames=frames, values=values,
+                                               interpolation='STEP'))
+
+    def test_animated_point_and_parented_caster_move_the_seam_shadow(self):
+        self.use_software()
+        self.capture_rgb()
+        self.author_point_motion()
+        texels, tint = self.author_texture()
+
+        def sample(wx, wy, c):
+            return self.sample_tinted_png(texels, tint, (wx-.23+3)/6, (wy-.13+1.5)/3, c)
+
+        poses = [(i/10 if i < 4 else -.9, (2, 0, -3) if i < 5 else (2.12, .52, -3),
+                  (1.15, .12, -3.85) if i < 6 else (1.23, .51, -3.85),
+                  dict(range=3.75, intensity=16 if i < 3 else 12,
+                       color=[1, .5, .25] if i < 3 else [.8, .4, .6])) for i in range(8)]
+        self.env.update(LD_PRELOAD=str(self.build_wait_shim()), BF_TEST_VULKAN_WAIT_SUBMIT='100')
+        args = ('--shots', '--time', '.25', '--end', '.875')
+        # Open plus initial camera, radiance-only, camera cut, point move,
+        # caster move. A rebuild must draw all six faces before the camera.
+        cut = self.point_render(*args, output='motion.mp4', cameras=poses[2:7], texture=sample,
+                                draws=[6, 1, 1, 1, 6, 1, 6, 1])
+        full = self.point_render('--shots', output='motion-full.mp4', cameras=poses, texture=sample,
+                                 draws=[6, 1, 1, 1, 1, 1, 6, 1, 6, 1, 1])
+        self.assertEqual(cut, full[2*STRIDE:7*STRIDE])
+        # The last frame changes only the point's own rotation.
+        self.assertEqual(full[6*STRIDE:7*STRIDE], full[7*STRIDE:8*STRIDE])
+        self.point_render(*args, output='motion-egl.mp4', cameras=poses[2:7], texture=sample,
+                          backend='egl-software')
+        # Fixed camera across both motion events: prove real coordinates move
+        # out of the umbra and into it, away from silhouette/penumbra margins.
+        for before, after in ((poses[4], poses[5]), (poses[5], poses[6])):
+            flips = [0, 0]
+            for y in range(H):
+                for x in range(W):
+                    world = (-.9 + 5*(x+.5-W/2)/(H/2)/math.sqrt(3),
+                             5*(H/2-y-.5)/(H/2)/math.sqrt(3), -5)
+                    if abs(world[0]) > 2.65 or abs(world[1]) > 1.25:
+                        continue
+                    for side, (a, b) in enumerate(((before, after), (after, before))):
+                        if (not self.hits_box((-.9, 0, 0), world, .08, a[2]) and
+                            not self.hits_box((-.9, 0, 0), world, .08, b[2]) and
+                            self.hits_box(a[1], world, -.05, a[2]) and
+                            not self.hits_box(b[1], world, .065, b[2]) and
+                            math.dist(b[1], world) < 3.3):
+                            flips[side] += 1
+            self.assertGreater(min(flips), 6, (before, after, flips))
+
+        # Solid variant, omitted range and non-frame-aligned named-camera start.
+        del self.project['textures']
+        del self.project['materials']['Gray']['texture']
+        self.project['materials']['Gray']['base_color'] = [.45, .45, .45, 1]
+        del self.project['nodes'][5]['light']['range']
+        named = [((i+.5)/10, origin, caster, {k: v for k, v in light.items() if k != 'range'})
+                 for i, (_, origin, caster, light) in enumerate(poses) if 2 <= i <= 6]
+        args = ('--camera', 'A', '--time', '.3125', '--end', '.9375')
+        self.point_render(*args, output='named-solid.mp4', cameras=named, draws=[6, 1, 1, 1, 6, 1, 6, 1])
+        self.point_render(*args, output='named-solid-egl.mp4', cameras=named, backend='egl-software')
+
+    def test_pending_point_refresh_does_not_encode_failed_frame_or_publish(self):
+        self.use_software()
+        self.author_point_motion()
+        self.author_texture()
+        (self.tools/'ffmpeg').symlink_to(FFMPEG)
+        shim = self.build_wait_shim()
+        self.scene.touch()
+        initial = set(self.root.iterdir())
+        for submit, written in ((5, 3), (7, 4)):
+            with self.subTest(submit=submit):
+                self.env.update(LD_PRELOAD=str(shim), BF_TEST_VULKAN_WAIT_MODE='pending',
+                                BF_TEST_VULKAN_WAIT_SUBMIT=str(submit))
+                result = self.run_video('--shots', '--time', '.25', '--end', '.875')
+                self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+                self.assertIn(f'wait inject: submit {submit} (6 nonempty draws)', result.stderr)
+                self.assertIn('pending at process exit, module resident=1', result.stderr)
+                self.assertNotRegex(result.stderr, f'EARLY|destroy device|wait inject: submit {submit+1}')
+                self.assertEqual([r['frame'] for r in records(result, 'timing')
+                                  if r['stage']=='encoder_write' and r['ok']], list(range(written)))
+                self.assertEqual(set(self.root.iterdir()), initial)
 
     def test_software_point_texture_tint_shadow_seam_and_clock(self):
         self.use_software()
@@ -269,21 +384,16 @@ class VulkanProjectPointTests(unittest.TestCase):
         self.scene.touch()
         initial = set(self.root.iterdir())
         for feature, reason in (
-            ('mesh', 'point light requires static meshes'), ('light', 'requires one static point light'),
-            ('radiance', 'requires one static point light'), ('mixed', 'no other lights'),
+            ('range_track', 'light.range'), ('mixed', 'no other lights'), ('extra_point', 'no other lights'),
             ('texture', 'unable to decode project PNG/JPEG texture'), ('alpha', 'requires opaque materials'),
             ('uv', 'textured material needs uv_axes'), ('range', 'invalid light range'),
         ):
             with self.subTest(feature=feature):
                 self.project = json.loads(original)
-                if feature == 'mesh':
-                    self.author_moving_caster()
-                elif feature == 'light':
-                    self.project['tracks'].append(dict(node='SunRig', path='translation', frames=[0], values=[[2, 0, -3]]))
-                elif feature == 'radiance':
-                    self.project['tracks'].append(dict(node='Sun', path='light.intensity', frames=[0], values=[16]))
-                elif feature == 'mixed':
-                    self.project['nodes'].append(dict(name='Other', light=dict(type='directional')))
+                if feature == 'range_track':
+                    self.project['tracks'].append(dict(node='Sun', path='light.range', frames=[0], values=[5]))
+                elif feature in ('mixed', 'extra_point'):
+                    self.project['nodes'].append(dict(name='Other', light=dict(type='directional' if feature == 'mixed' else 'point')))
                 elif feature == 'texture':
                     self.project['textures']['Paint'] = 'bad.png'
                 elif feature == 'uv':
@@ -318,6 +428,43 @@ class VulkanProjectPointTests(unittest.TestCase):
         self.assertNotRegex(log, r'Validation Error|\(ERROR /|ERROR\s*\|', log)
         self.assertEqual((result.returncode, result.stdout), (0, 'validated.mp4\n'), log)
         self.assertIn('Vulkan software: llvmpipe', result.stderr)
+
+    def test_pr105_static_bytes_cpu_and_old_module_compatibility(self):
+        self.use_software()
+        baseline = os.getenv('BLOODFORGE_TEST_PROJECT_POINT_MOTION_BASELINE')
+        if not baseline:
+            self.skipTest('set BLOODFORGE_TEST_PROJECT_POINT_MOTION_BASELINE to the PR105 CLI beside its module')
+        (self.tools/'ffmpeg').symlink_to(FFMPEG)
+        args = ('--shots', '--time', '.25', '--end', '.75')
+        mixed = self.root/'old-module'
+        mixed.mkdir()
+        binary = mixed/'bloodforge'
+        shutil.copy2(BIN, binary)
+        shutil.copy2(Path(baseline).with_name('bloodforge-vulkan-v1.so'), mixed)
+        for material in ('solid', 'texture'):
+            if material == 'texture':
+                self.author_texture()
+            for name, cli in (('pr105', baseline), ('new', BIN), ('old-module', binary)):
+                result = self.run_video(*args, binary=cli, output=f'{material}-{name}.mp4')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('Vulkan software: llvmpipe', result.stderr)
+                self.assertEqual((self.root/f'{material}-{name}.mp4').read_bytes(),
+                                 (self.root/f'{material}-pr105.mp4').read_bytes())
+
+        self.author_point_motion()
+        initial = set(self.root.iterdir())
+        result = self.run_video(*args, binary=binary)
+        self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+        self.assertIn('lacks the lit Color point shadow update ABI', result.stderr)
+        self.assertNotRegex(result.stderr, r'encoder_start|Vulkan software')
+        self.assertEqual(set(self.root.iterdir()), initial)
+        # The same animated project still produces the original CPU Clay MP4.
+        for name, cli in (('pr105', baseline), ('new', BIN)):
+            result = subprocess.run([cli, 'stage', 'video', self.scene, '--width', str(W), '--height', str(H),
+                                     '--clay', *args, '-o', f'cpu-{name}.mp4'],
+                                    cwd=self.root, env=self.env, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root/'cpu-pr105.mp4').read_bytes(), (self.root/'cpu-new.mp4').read_bytes())
 
     def test_pr103_solid_parity_and_point_texture_abi_refusal(self):
         self.use_software()
@@ -383,6 +530,23 @@ class VulkanProjectPointTests(unittest.TestCase):
         self.assertIn('vulkan_init', fit.stderr)
         self.assertNotIn('encoder_start', fit.stderr)
         over = self.run_video('--camera', 'A', '--end', '99.8')
+        self.assertEqual((over.returncode, over.stdout), (1, ''), over.stderr)
+        self.assertIn('triangle work limit exceeded (includes shadow draw)', over.stderr)
+        self.assertNotRegex(over.stderr, 'vulkan_init|encoder_start')
+        self.assertEqual(set(self.root.iterdir()), initial)
+
+        # Animated radiance alone keeps the same reserve. An animated source
+        # transform needs up to 7 draws/frame: 357 fit, 358 exceed the budget.
+        self.project['tracks'].append(dict(node='Sun', path='light.intensity', frames=[0, 1], values=[16, 12]))
+        fit = self.run_video('--camera', 'A', '--end', '99.76')
+        self.assertEqual((fit.returncode, fit.stdout), (1, ''), fit.stderr)
+        self.assertIn('vulkan_init', fit.stderr)
+        self.project['tracks'].append(dict(node='SunRig', path='translation', frames=[0, 1],
+                                           values=[[2, 0, -3], [2.12, .19, -3]]))
+        fit = self.run_video('--camera', 'A', '--end', '14.28')
+        self.assertEqual((fit.returncode, fit.stdout), (1, ''), fit.stderr)
+        self.assertIn('vulkan_init', fit.stderr)
+        over = self.run_video('--camera', 'A', '--end', '14.32')
         self.assertEqual((over.returncode, over.stdout), (1, ''), over.stderr)
         self.assertIn('triangle work limit exceeded (includes shadow draw)', over.stderr)
         self.assertNotRegex(over.stderr, 'vulkan_init|encoder_start')
