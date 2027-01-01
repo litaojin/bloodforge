@@ -98,6 +98,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/blend_video_sun.blood`](../core/blend_video_sun.blood) | Read the saved preview Sun. |
 | [`core/blend_video_tracks.blood`](../core/blend_video_tracks.blood) | Decode video animation tracks. |
 | [`core/blend_video_workers.blood`](../core/blend_video_workers.blood) | Schedule CPU preview frame pairs. |
+| [`core/capabilities.blood`](../core/capabilities.blood) | Scene-free render route inventory, encoder check, and versioned reports. |
 | [`core/finals_exr.blood`](../core/finals_exr.blood) | Encode linear EXR frames and metadata. |
 | [`core/glb_read.blood`](../core/glb_read.blood) | GLB container parsing, active scene traversal, and inspection reports. |
 | [`core/glb_read.md`](../core/glb_read.md) | Supported native GLB inspection subset and known limits. |
@@ -117,10 +118,13 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/beauty_cuda.h`](../core/native/beauty_cuda.h) | Load the optional CUDA module. |
 | [`core/native/beauty_trace.h`](../core/native/beauty_trace.h) | Shared CPU and device tracing routines. |
 | [`core/native/beauty_vulkan_finals.h`](../core/native/beauty_vulkan_finals.h) | Load the optional Vulkan finals module and identify it for resume. |
+| [`core/native/capabilities.c`](../core/native/capabilities.c) | Bounded EGL and Vulkan synthetic probes with in-memory readback. |
+| [`core/native/capabilities.h`](../core/native/capabilities.h) | Private native capability probe contract. |
 | [`core/native/cuda_abi.h`](../core/native/cuda_abi.h) | Versioned CUDA module interface. |
 | [`core/native/finals.cu`](../core/native/finals.cu) | CUDA project tracing kernels and device checks. |
 | [`core/native/mesh_bevel.c`](../core/native/mesh_bevel.c) | Generate beveled mesh geometry. |
 | [`core/native/preview_egl.c`](../core/native/preview_egl.c) | Create EGL contexts, upload geometry and render lit shadows. |
+| [`core/native/preview_egl.h`](../core/native/preview_egl.h) | Private EGL route and backend diagnostics interface. |
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | Native preview material definitions. |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Optional Linux Vulkan Clay rasterizer, device selection, and RGB readback. |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Versioned interface and status codes for the Vulkan module. |
@@ -378,6 +382,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_blender52_moving_finals.py`](../core/tests/test_blender52_moving_finals.py) | CLI regression checks: blender52 moving finals. |
 | [`core/tests/test_blender52_moving_passes.py`](../core/tests/test_blender52_moving_passes.py) | CLI regression checks: blender52 moving passes. |
 | [`core/tests/test_blender_lts.py`](../core/tests/test_blender_lts.py) | CLI regression checks: blender lts. |
+| [`core/tests/test_capabilities.py`](../core/tests/test_capabilities.py) | Checks environment reports with absent dependencies and real software drivers. |
 | [`core/tests/test_core.py`](../core/tests/test_core.py) | Runs the compiled program to check winding, topology, transforms, and malformed input. |
 | [`core/tests/test_events.py`](../core/tests/test_events.py) | Frame inspection, event-driven contact, trim timing and rejected references. |
 | [`core/tests/test_fixed_clay.py`](../core/tests/test_fixed_clay.py) | Tests fixed Clay framing, camera refusal, clipping, and unchanged saved-camera bytes. |
@@ -403,10 +408,11 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_two_segment_bevel.py`](../core/tests/test_two_segment_bevel.py) | CLI regression checks: two segment bevel. |
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | CLI regression checks: video45. |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
-| [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay MP4 motion, trim, timestamps, admission and cleanup. |
+| [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay and Color MP4 motion, trim, timestamps and admission, plus submission failure cleanup including Layout. |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | Checks saved Vulkan Color PNG materials, packed UVs, occlusion, wait failures, no-clobber and CPU parity. |
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | Checks software Vulkan finals admission, EXR readback, resume, and failure handling. |
+| [`core/tests/test_vulkan_layout_video.py`](../core/tests/test_vulkan_layout_video.py) | Checks saved and project Vulkan Layout MP4, exact safe-frame RGB, trim and cut clocks, refusals and CPU parity. |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | Checks Vulkan Stage depth values, coverage, frame clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
@@ -428,7 +434,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | CLI regression checks: verify candidate shot. |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | Check an unpacked Linux candidate in a minimal userland. |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | Exercise the candidate on a complete shot. |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay and saved Blender unlit Color stills and MP4; explains numeric and mode limits. |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay, Layout MP4, and saved Blender unlit Color previews; explains numeric and mode limits. |
 | [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | Build and test experimental Vulkan project finals; documents sequence limits, resume and software-only verification. |
 
 ## `examples/autumn`
