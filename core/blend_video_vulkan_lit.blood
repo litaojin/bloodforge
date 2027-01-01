@@ -60,33 +60,84 @@ priv fn vulkan_lit_matrix(optics: PreviewCamera, view: StageMatrix) -> [f32; 16]
     out
 }
 
-priv fn vulkan_lit_vertices(prepared: Vec<BlendPreparedMesh>, frames: u64, limit: u64) -> (Vec<f32>, Vec<u32>) fails { StageError } {
+priv struct VulkanLitMotion {
+    vertices: Vec<f32> = []
+    changed: Vec<bool> = []
+    stride: u64 = 4
+    world: Vec<[f32; 3]> = []
+    spans: Vec<VulkanLitSpan> = []
+}
+
+priv struct VulkanLitSpan {
+    offset: u64
+    poses: Vec<StageMatrix>
+    positions: Vec<[f64; 4]>
+    triangles: Vec<BlendPreparedTriangle>
+}
+
+priv fn vulkan_lit_world(matrix: StageMatrix, p: [f64; 4]) -> [f32; 3] fails { StageError } {
+    let q = preview_vertex(matrix, [p[0], p[1], p[2]])?
+    for i in 0..3 {
+        if std.f64.abs(q[i]) > 1e12 { fail blend_video_error("Vulkan lit Color world position outside preview limits") }
+    }
+    [q[0].to_f32(), q[1].to_f32(), q[2].to_f32()]
+}
+
+priv fn vulkan_lit_vertices(prepared: Vec<BlendPreparedMesh>, frames: u64, limit: u64) -> (VulkanLitMotion, Vec<u32>) fails { StageError } {
     let total: u64 = 0
+    let moving_positions: u64 = 0
+    let changed = Vec.filled<bool>(frames, false)
     let ids: Vec<u32> = []
     let seen = Set.new<u32>()
     for mesh in prepared {
+        if mesh.shape.is_some() || !mesh.tint.is_empty() {
+            fail blend_video_error("Vulkan lit Color requires fixed topology and materials")
+        }
         total += mesh.triangles.len()
+        if !mesh.poses.is_empty() && !mesh.triangles.is_empty() {
+            moving_positions += mesh.positions.len()
+            // The shared 5.2 sampler varies only the translation columns.
+            for i in 1..frames {
+                for axis in 0..3 {
+                    if mesh.poses[i].rows[axis][3] != mesh.poses[i-1].rows[axis][3] { changed[i] = true }
+                }
+            }
+        }
         for tri in mesh.triangles {
             if tri.textured != 0 && seen.insert(tri.textured) { ids.push(tri.textured) }
         }
     }
-    // Charge the complete caster pass in addition to each camera draw. Align
-    // the one-time upload limit with the native ABI's 1M triangles.
-    if total > 1000000 || total > limit/(frames+1) {
+    // Charge every camera draw and complete caster replay. Pose sampling has
+    // its own cap; bound repeated transforms even for mostly unused vertices.
+    let refreshes: u64 = 0
+    for value in changed { if value { refreshes += 1 } }
+    if total > 1000000 || total > limit/(frames+1+refreshes) {
         fail blend_video_error("Vulkan lit Color video triangle work limit exceeded (includes shadow draw)")
     }
-    let vertices = Vec.with_capacity<f32>(total*(if ids.is_empty() { 12 } else { 21 }))
+    if refreshes != 0 && moving_positions > limit/refreshes {
+        fail blend_video_error("Vulkan lit Color video moving vertex work limit exceeded")
+    }
+    let stride: u64 = if ids.is_empty() { 4 } else { 7 }
+    let vertices = Vec.with_capacity<f32>(total*3*stride)
     for mesh in prepared {
-        if !mesh.poses.is_empty() || mesh.shape.is_some() || !mesh.tint.is_empty() {
-            fail blend_video_error("Vulkan lit Color requires static meshes")
+        let first = if mesh.poses.is_empty() { mesh.matrix.clone() } else { mesh.poses[0].clone() }
+        let lo = first.clone()
+        let hi = first.clone()
+        for pose in mesh.poses {
+            for axis in 0..3 {
+                lo.rows[axis][3] = std.num.min(lo.rows[axis][3], pose.rows[axis][3])
+                hi.rows[axis][3] = std.num.max(hi.rows[axis][3], pose.rows[axis][3])
+            }
         }
         let world = Vec.with_capacity<[f32; 3]>(mesh.positions.len())
         for p in mesh.positions {
-            let q = preview_vertex(mesh.matrix, [p[0], p[1], p[2]])?
-            for i in 0..3 {
-                if std.f64.abs(q[i]) > 1e12 { fail blend_video_error("Vulkan lit Color world position outside preview limits") }
+            // Validate every sampled translation before opening the Vulkan
+            // device/encoder, without allocating a vertex packet per pose.
+            if !mesh.poses.is_empty() {
+                let _ = vulkan_lit_world(lo, p)?
+                let _ = vulkan_lit_world(hi, p)?
             }
-            world.push([q[0].to_f32(), q[1].to_f32(), q[2].to_f32()])
+            world.push(vulkan_lit_world(first, p)?)
         }
         for tri in mesh.triangles {
             // Remove only one common integer origin, never wrap each corner:
@@ -106,17 +157,51 @@ priv fn vulkan_lit_vertices(prepared: Vec<BlendPreparedMesh>, frames: u64, limit
             }
         }
     }
-    (move vertices, move ids)
+    (VulkanLitMotion { vertices: move vertices, stride, changed: if refreshes == 0 { [] } else { move changed } }, move ids)
 }
 
-priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f64; 6]>, scene: u64, ids: [u32]) -> u64
+priv fn vulkan_lit_retain_motion(mut prepared: Vec<BlendPreparedMesh>, mut motion: VulkanLitMotion) {
+    let offset: u64 = 0
+    for mesh in mut prepared {
+        let size = mesh.triangles.len()*3*motion.stride
+        if !mesh.poses.is_empty() && !mesh.triangles.is_empty() {
+            motion.spans.push(VulkanLitSpan { offset, poses: std.mem.take(mut mesh.poses),
+                positions: std.mem.take(mut mesh.positions), triangles: std.mem.take(mut mesh.triangles) })
+        }
+        offset += size
+    }
+}
+
+priv fn vulkan_lit_refresh(session: u64, frame: u64, options: PreviewOptions, mut motion: VulkanLitMotion)
+    needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    for span in motion.spans {
+        let offset = span.offset
+        motion.world.clear()
+        for p in span.positions { motion.world.push(vulkan_lit_world(span.poses[frame], p)?) }
+        for tri in span.triangles {
+            for k in 0..3 {
+                let p = motion.world[tri.vertices[k].to_u64()]
+                for j in 0..3 { motion.vertices[offset+j] = p[j] }
+                offset += motion.stride
+            }
+        }
+    }
+    let info = Vec.filled<u8>(320, 0)
+    let started = preview_timing_start(options.timings)
+    let status = BeautyCpu.vulkan_lit_update(session, motion.vertices.view_of(), mut info.items.slice_mut(0, 320))
+    preview_timing("vulkan_shadow_update", started, status == 0, .Some(frame))
+    let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), "lit Color")?
+}
+
+priv fn vulkan_lit_open(options: PreviewOptions, motion: VulkanLitMotion, sun: Option<[f64; 6]>, scene: u64, ids: [u32]) -> u64
     needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let started = preview_timing_start(options.timings)
     let handles = Vec.filled<u64>(1, 0)
     let info = Vec.filled<u8>(320, 0)
     let count: u64 = if sun.is_some() { 6 } else { 0 }
     let values = sun ?? [0.0; 6]
-    let status = BeautyCpu.vulkan_lit_open(options.vulkan_backend, options.width.to_u32(), options.height.to_u32(), vertices, values[0..count], scene, ids,
+    let status = BeautyCpu.vulkan_lit_open(options.vulkan_backend, options.width.to_u32(), options.height.to_u32(), motion.vertices.view_of(), values[0..count], scene, ids,
+                                         if motion.changed.is_empty() { 0 } else { 1 },
                                          mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
     preview_timing("vulkan_init", started, status == 0, .None)
     let device = vulkan_result(status, options.vulkan_backend, info.view_of(), "lit Color")?

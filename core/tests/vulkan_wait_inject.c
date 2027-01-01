@@ -30,6 +30,12 @@ static int blocks_submission(const char *mode)
     return mode && (!strcmp(mode, "pending") || !strcmp(mode, "pending-timeout"));
 }
 
+static unsigned target_submission(void)
+{
+    const char *value = getenv("BF_TEST_VULKAN_WAIT_SUBMIT");
+    return value ? (unsigned)strtoul(value, NULL, 10) : getenv("BF_TEST_VULKAN_WAIT_FIRST") ? 1u : 2u;
+}
+
 static VkResult complete(VkResult r)
 {
     if (r == VK_SUCCESS || r == VK_ERROR_DEVICE_LOST) pending = VK_NULL_HANDLE;
@@ -57,7 +63,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer cmd, const V
 {
     VkResult r = ((PFN_vkBeginCommandBuffer)real("vkBeginCommandBuffer"))(cmd, info);
     const char *mode = getenv("BF_TEST_VULKAN_WAIT_MODE");
-    const unsigned target = getenv("BF_TEST_VULKAN_WAIT_FIRST") ? 1u : 2u;
+    const unsigned target = target_submission();
     if (r != VK_SUCCESS || submits + 1 != target || !blocks_submission(mode)) return r;
     // Hold the actual render command buffer before any draw or readback. Do
     // not signal the event unless a broken renderer tries to destroy it.
@@ -93,6 +99,12 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(VkCommandBuffer cmd, VkPipeli
 
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *info, VkFence f)
 {
+    const char *mode = getenv("BF_TEST_VULKAN_WAIT_MODE");
+    if (submits + 1 == target_submission() && mode && !strcmp(mode, "submit-error")) {
+        fprintf(stderr, "wait inject: reject submit %u (%u nonempty draws)\n", ++submits, draws);
+        draws = 0;
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
     VkResult r = ((PFN_vkQueueSubmit)real("vkQueueSubmit"))(q, n, info, f);
     if (r == VK_SUCCESS) {
         pending = q;
@@ -105,7 +117,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubm
 
 static int faulting_submission(void)
 {
-    return pending && submits == (getenv("BF_TEST_VULKAN_WAIT_FIRST") ? 1u : 2u);
+    return pending && submits == target_submission();
 }
 
 static int inject(VkResult *out)
@@ -143,6 +155,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice d, uint32_t n, const VkF
         if (!mode) abort();
         if (waits != 0) {
             fprintf(stderr, "wait inject: recovery fence timeout %llu ns\n", (unsigned long long)timeout);
+        } else if (getenv("BF_TEST_VULKAN_WAIT_SUBMIT")) {
+            fprintf(stderr, "wait inject: initial fence timeout %llu ns\n", (unsigned long long)timeout);
         }
         if (blocks_submission(mode)) {
             if (!blocker || ((PFN_vkGetFenceStatus)real("vkGetFenceStatus"))(d, f[0]) != VK_NOT_READY) abort();
@@ -151,7 +165,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice d, uint32_t n, const VkF
             /* Complete the real draw before hiding the first wait's result.
              * Keep pending until the caller observes the same-fence retry.
              * Cold shader compilation must not race its 100 ms deadline. */
-            if (timeout != UINT64_MAX || wait(d, n, f, all, timeout) != VK_SUCCESS) abort();
+            if (wait(d, n, f, all, timeout) != VK_SUCCESS) abort();
         }
     }
     VkResult r;

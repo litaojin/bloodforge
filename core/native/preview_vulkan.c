@@ -30,6 +30,7 @@
 #define SHADOW_SIDE 2048u
 #define LIT_STAGES (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
 #define CLAY_RECOVERY_WAIT_NS UINT64_C(100000000)
+#define LIT_REFRESH_WAIT_NS UINT64_C(120000000000)
 
 typedef struct {
     VkBuffer buffer;
@@ -189,6 +190,7 @@ typedef struct {
     VkCommandBuffer cmd;
     VkFence fence;
     VkBool32 pending;
+    VkBool32 shadow_update_failed;
     RasterMode mode;
     uint8_t image_present[BF_PREVIEW_TEXTURE_LIMIT];
     Attachment color, depth, shadow;
@@ -197,6 +199,8 @@ typedef struct {
     VkPipeline shadow_pipeline;
     VkSampler shadow_sampler;
     float light[16];
+    double sun_toward[3];
+    VkBool32 saved_sun;
     uint32_t lit_vertices;
     HostBuffer vb, readback, images;
     uint64_t capacity;
@@ -585,7 +589,7 @@ uint32_t bf_vulkan_color_session_open_v1(uint32_t backend, uint32_t w, uint32_t 
     return status;
 }
 
-static uint32_t submit_and_wait(ClaySession *s, char *info)
+static uint32_t submit_and_wait(ClaySession *s, uint64_t timeout_ns, char *info)
 {
     VkDevice d = s->d;
     VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &s->cmd };
@@ -595,7 +599,7 @@ static uint32_t submit_and_wait(ClaySession *s, char *info)
     VK(vkQueueSubmit(s->queue, 1, &submit, s->fence));
     s->pending = VK_TRUE;
     step = "vkWaitForFences";
-    result = vkWaitForFences(d, 1, &s->fence, VK_TRUE, UINT64_MAX);
+    result = vkWaitForFences(d, 1, &s->fence, VK_TRUE, timeout_ns);
     if (result != VK_SUCCESS) {
         // One timed wait on the exact submission, not another unbounded idle wait.
         VkResult recovery = result;
@@ -617,14 +621,17 @@ done:
     return BF_VK_FAILED;
 }
 
-static uint32_t upload_lit(ClaySession *s, const float *vertices, uint64_t count, char *info)
+static uint32_t upload_lit(ClaySession *s, const float *vertices, uint64_t count, const float light[16],
+    uint64_t timeout_ns, char *info)
 {
     void *mapped = NULL;
     VkDevice d = s->d;
     VkResult result;
     const char *step;
     if (count) {
-        VK(host_buffer(d, &s->memory, count*sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &s->vb));
+        if (!s->vb.buffer) {
+            VK(host_buffer(d, &s->memory, count*sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &s->vb));
+        }
         VK(vkMapMemory(d, s->vb.memory, 0, VK_WHOLE_SIZE, 0, &mapped));
         memcpy(mapped, vertices, count*sizeof(float));
         if (!s->vb.coherent) {
@@ -635,13 +642,19 @@ static uint32_t upload_lit(ClaySession *s, const float *vertices, uint64_t count
         vkUnmapMemory(d, s->vb.memory);
         mapped = NULL;
     }
-    s->lit_vertices = (uint32_t)(count/vertex_stride(s->mode));
+    const uint32_t vertex_count = (uint32_t)(count/vertex_stride(s->mode));
+    VK(vkResetCommandPool(d, s->pool, 0));
     VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VK(vkBeginCommandBuffer(s->cmd, &begin));
-    record_lit_shadow(s);
+    record_lit_shadow(s, vertex_count, light);
     VK(vkEndCommandBuffer(s->cmd));
-    return submit_and_wait(s, info);
+    const uint32_t status = submit_and_wait(s, timeout_ns, info);
+    if (status == BF_VK_OK) {
+        s->lit_vertices = vertex_count;
+        memcpy(s->light, light, sizeof(s->light));
+    }
+    return status;
 done:
     if (mapped) vkUnmapMemory(d, s->vb.memory);
     snprintf(info, BF_VULKAN_INFO, "%s returned VkResult %d", step, (int)result);
@@ -682,9 +695,12 @@ static uint32_t lit_session_open(uint32_t backend, uint32_t w, uint32_t h,
     uint32_t status = session_open(backend, w, h, mode, sun ? radiance : NULL, &raw, info);
     if (status != BF_VK_OK) return status;
     ClaySession *s = raw;
-    memcpy(s->light, light, sizeof(light));
+    if (sun) {
+        s->saved_sun = VK_TRUE;
+        memcpy(s->sun_toward, toward, sizeof(toward));
+    }
     if (images) status = stage_color_images(s, images, image_count, info);
-    if (status == BF_VK_OK) status = upload_lit(s, vertices, count, info);
+    if (status == BF_VK_OK) status = upload_lit(s, vertices, count, light, UINT64_MAX, info);
     if (status == BF_VK_OK) *session = s;
     else bf_vulkan_session_close_v1(s);
     return status;
@@ -722,6 +738,48 @@ uint32_t bf_vulkan_lit_texture_session_open_v1(uint32_t backend, uint32_t w, uin
     return lit_session_open(backend, w, h, vertices, count, sun, images, image_count, session, info);
 }
 
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_session_update_v1(void *session, const float *vertices, uint64_t count, char *info)
+{
+    ClaySession *s = session;
+    if (s->pending) {
+        snprintf(info, BF_VULKAN_INFO, "lit Color session quarantined: previous submission completion unknown");
+        return BF_VK_QUARANTINED;
+    }
+    if (s->shadow_update_failed) {
+        snprintf(info, BF_VULKAN_INFO, "lit Color session unusable: previous shadow update failed");
+        return BF_VK_FAILED;
+    }
+    float light[16];
+    const uint32_t stride = vertex_stride(s->mode);
+    if ((s->mode != RASTER_LIT && s->mode != RASTER_LIT_TEXTURE) || !vertices || !count ||
+        count != (uint64_t)s->lit_vertices * stride || !s->vb.buffer ||
+        !lit_shadow_projection(vertices, count, stride, s->saved_sun ? s->sun_toward : NULL, light)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color geometry update");
+        return BF_VK_FAILED;
+    }
+    if (s->mode == RASTER_LIT_TEXTURE) {
+        for (uint64_t i = 0; i < count; i += stride) {
+            const float id = vertices[i+6];
+            if (!isfinite(vertices[i+4]) || fabsf(vertices[i+4]) > 2e12f ||
+                !isfinite(vertices[i+5]) || fabsf(vertices[i+5]) > 2e12f ||
+                (id != 0 && (!(id >= 1 && id <= BF_PREVIEW_TEXTURE_LIMIT) ||
+                             id != (uint32_t)id || !s->image_present[(uint32_t)id-1]))) {
+                snprintf(info, BF_VULKAN_INFO, "invalid lit Color update corner UV or image ID");
+                return BF_VK_FAILED;
+            }
+        }
+    }
+    // Prior camera and shadow submissions are complete. Reuse the same
+    // vertex storage, depth attachment, atlas and synchronization objects.
+    // After this point failure can leave overwritten storage even if the
+    // shadow submission never ran or its fence was recovered. Refuse reuse;
+    // pending alone still determines whether close may release resources.
+    const uint32_t status = upload_lit(s, vertices, count, light, LIT_REFRESH_WAIT_NS, info);
+    if (status != BF_VK_OK) s->shadow_update_failed = VK_TRUE;
+    return status;
+}
+
 static uint32_t session_draw(void *session, const float *vertices, uint64_t count, const float *camera,
     uint8_t *output, uint64_t output_size, char *info)
 {
@@ -736,6 +794,10 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
     const uint64_t max_floats = is_color ? BF_VULKAN_COLOR_MAX_FLOATS : BF_VULKAN_MAX_FLOATS;
     if (s->pending) {
         snprintf(info, BF_VULKAN_INFO, "%s session quarantined: previous submission completion unknown", mode);
+        return BF_VK_FAILED;
+    }
+    if (s->shadow_update_failed) {
+        snprintf(info, BF_VULKAN_INFO, "lit Color session unusable: previous shadow update failed");
         return BF_VK_FAILED;
     }
     const uint64_t pixels = (uint64_t)s->extent.width * s->extent.height;
@@ -819,7 +881,7 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                          0, NULL, 1, &host, 0, NULL);
     VK(vkEndCommandBuffer(cmd));
-    const uint32_t status = submit_and_wait(s, info);
+    const uint32_t status = submit_and_wait(s, UINT64_MAX, info);
     if (status != BF_VK_OK) return status;
     VK(vkMapMemory(d, s->readback.memory, 0, VK_WHOLE_SIZE, 0, &mapped));
     mapped_memory = s->readback.memory;

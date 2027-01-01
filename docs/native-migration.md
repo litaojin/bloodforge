@@ -83,9 +83,9 @@ Strict hardware EGL was validated on NVIDIA GB10 and RTX 4090 on the [fixed Autu
 
 #### Blender 5.2 saved Sun / Blender 5.2 保存的太阳光
 
-The [bounded Vulkan lit MP4 route](vulkan-clay.md#saved-blender-lit-color-mp4-first-slice) also uses these Sun rules. Unlike EGL, it refuses other render-visible light types and limits geometry to static base meshes and materials to opaque solids or supported packed PNG/JPEG base color with saved render UVs.
+The [bounded Vulkan lit MP4 route](vulkan-clay.md#saved-blender-lit-color-mp4-first-slice) also uses these Sun rules. Unlike EGL, it refuses other render-visible light types and limits geometry to local unparented base meshes (static or in the supported 5.2 location-only lane). Materials must use opaque solids or supported packed PNG/JPEG base color with saved render UVs.
 
-[受限的 Vulkan 光照 MP4 路径](vulkan-clay.md#saved-blender-lit-color-mp4-first-slice)也使用下列太阳光规则。与 EGL 不同，Vulkan 拒绝其他可见灯型，仅接受静态基础网格以及不透明纯色或使用保存的渲染 UV 的内嵌 PNG/JPEG 基色材质。
+[受限的 Vulkan 光照 MP4 路径](vulkan-clay.md#saved-blender-lit-color-mp4-first-slice)也使用下列太阳光规则。与 EGL 不同，Vulkan 拒绝其他可见灯型，仅接受本地无父级基础网格（静态或符合 5.2 限定规则的位置动画）；材质仅支持不透明纯色或使用保存的渲染 UV 的内嵌 PNG/JPEG 基色贴图。
 
 On Linux, Blender 5.2 raw and Zstandard `.blend` files can supply one saved Sun to `stage video --lit-color --backend egl|egl-software`. The Sun must be local and render-visible in the saved scene and view layer. Other light types remain ignored. With no visible Sun, the built-in preview light is unchanged. A Sun with zero energy still replaces the built-in light and contributes no direct light. Two or more visible Suns (even if they share light data or one has zero energy) are ambiguous and fail. A statically render-hidden Sun is ignored; one saved hidden but with Object animation or drivers is refused because it can become visible.
 

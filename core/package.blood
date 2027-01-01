@@ -8,7 +8,7 @@ Package {
                   "bf_beauty_project_reset", "bf_beauty_texture", "bf_beauty_triangle", "bf_beauty_motion_mesh", "bf_beauty_motion_frame", "bf_beauty_prepare", "bf_beauty_validate_camera", "bf_beauty_render", "bf_beauty_render_linear", "bf_preview_base_rgb", "bf_preview_linear_rgb",
                   "bf_egl_open", "bf_egl_close", "bf_egl_identity", "bf_egl_model", "bf_egl_morph", "bf_egl_tint", "bf_egl_sun", "bf_egl_point", "bf_egl_triangle", "bf_egl_upload", "bf_egl_render",
                   "bf_bevel_new", "bf_bevel_free", "bf_bevel_counts", "bf_bevel_copy", "bf_vulkan_clay",
-                  "bf_vulkan_open", "bf_vulkan_color_open", "bf_vulkan_depth_open", "bf_vulkan_ids_open", "bf_vulkan_normals_open", "bf_vulkan_lit_open", "bf_vulkan_frame", "bf_vulkan_close", "bf_vulkan_color", "bf_vulkan_exit_if_quarantined"]
+                  "bf_vulkan_open", "bf_vulkan_color_open", "bf_vulkan_depth_open", "bf_vulkan_ids_open", "bf_vulkan_normals_open", "bf_vulkan_lit_open", "bf_vulkan_lit_update", "bf_vulkan_frame", "bf_vulkan_close", "bf_vulkan_color", "bf_vulkan_exit_if_quarantined"]
         common: Link { c_sources: ["native/beauty.c", "native/preview_egl.c", "native/mesh_bevel.c", "native/preview_vulkan_loader.c"], c_flags: ["-O3"] }
         linux: Link { libs: ["m", "dl"], c_flags: ["-pthread"], ld_flags: ["-pthread"] }
     }
