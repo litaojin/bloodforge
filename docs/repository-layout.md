@@ -95,9 +95,9 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/blend_video_camera45.blood`](../core/blend_video_camera45.blood) | Sample 4.5 camera poses and optics. |
 | [`core/blend_video_curve.blood`](../core/blend_video_curve.blood) | Prepare animated curve previews. |
 | [`core/blend_video_preflight.blood`](../core/blend_video_preflight.blood) | Report preview admission without drawing. |
-| [`core/blend_video_vulkan_lit.blood`](../core/blend_video_vulkan_lit.blood) | Prepare admitted saved Blender scenes for Vulkan lit video. |
-| [`core/blend_video_sun.blood`](../core/blend_video_sun.blood) | Read the saved preview Sun. |
+| [`core/blend_video_sun.blood`](../core/blend_video_sun.blood) | Admit and read the saved preview Sun for EGL and Vulkan. |
 | [`core/blend_video_tracks.blood`](../core/blend_video_tracks.blood) | Decode video animation tracks. |
+| [`core/blend_video_vulkan_lit.blood`](../core/blend_video_vulkan_lit.blood) | Prepare admitted saved Blender scenes for Vulkan lit video. |
 | [`core/blend_video_workers.blood`](../core/blend_video_workers.blood) | Schedule CPU preview frame pairs. |
 | [`core/finals_exr.blood`](../core/finals_exr.blood) | Encode linear EXR frames and metadata. |
 | [`core/glb_read.blood`](../core/glb_read.blood) | GLB container parsing, active scene traversal, and inspection reports. |
@@ -123,6 +123,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/mesh_bevel.c`](../core/native/mesh_bevel.c) | Generate beveled mesh geometry. |
 | [`core/native/preview_egl.c`](../core/native/preview_egl.c) | Create EGL contexts, upload geometry and render lit shadows. |
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | Native preview material definitions. |
+| [`core/native/preview_sun.h`](../core/native/preview_sun.h) | Shared EGL and Vulkan Sun direction, radiance and world-space shadow fit. |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Optional Linux Vulkan Clay rasterizer, device selection, and RGB readback. |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Versioned interface and status codes for the Vulkan module. |
 | [`core/native/preview_vulkan_lit.h`](../core/native/preview_vulkan_lit.h) | Configure Vulkan directional lighting and shadow rendering. |
@@ -238,7 +239,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/fixtures/author_video_bevel_texture.py`](../core/tests/fixtures/author_video_bevel_texture.py) | Generate fixtures for video bevel texture. |
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | Generate fixtures for video poly. |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | Generate fixtures for video quad. |
-| [`core/tests/fixtures/author_vulkan_blend_lit.py`](../core/tests/fixtures/author_vulkan_blend_lit.py) | Authors Blender fixtures for Vulkan lit video and camera cuts. |
+| [`core/tests/fixtures/author_vulkan_blend_lit.py`](../core/tests/fixtures/author_vulkan_blend_lit.py) | Authors Blender fixtures for Vulkan lit video, saved Suns and camera cuts. |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | Scene with no contributing authored light. |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | Saved input for beauty decode exhausted. |
 | [`core/tests/fixtures/beauty-indirect.blend`](../core/tests/fixtures/beauty-indirect.blend) | Scene for indirect illumination from emissive geometry. |
@@ -412,8 +413,8 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | CLI regression checks: video45. |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | Verifies Vulkan `.blend` depth, scene units, cuts, first-opaque visibility, and failure cleanup. |
-| [`core/tests/test_vulkan_blend_lit.py`](../core/tests/test_vulkan_blend_lit.py) | Verifies Vulkan `.blend` directional lighting, shadows, cuts, and cleanup. |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | Verifies Vulkan `.blend` object IDs, saved labels, shared meshes, first-opaque winners, trims, and failure cleanup. |
+| [`core/tests/test_vulkan_blend_lit.py`](../core/tests/test_vulkan_blend_lit.py) | Verifies Vulkan `.blend` built-in and saved Sun lighting, EGL parity, shadows, cuts, and cleanup. |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay MP4 motion, trim, timestamps, admission and cleanup. |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | Checks saved Vulkan Color PNG materials, packed UVs, occlusion, wait failures, no-clobber and CPU parity. |

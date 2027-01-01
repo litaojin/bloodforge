@@ -65,12 +65,12 @@ done:
     return result;
 }
 
-static int lit_shadow_projection(const float *verts, uint64_t count, float out[16])
+static int lit_shadow_projection(const float *verts, uint64_t count, const double *toward, float out[16])
 {
-    // Match EGL's built-in light direction and fit against every caster,
-    // including geometry outside the current camera frustum.
+    // Fit against all world-space casters before any camera frustum is known.
     const double x = .36, y = -.25;
-    const double axes[3][3] = {{1, 0, -x}, {-x*y, 1+x*x, -y}, {-x, -y, -1}};
+    double axes[3][3] = {{1, 0, -x}, {-x*y, 1+x*x, -y}, {-x, -y, -1}};
+    if (toward) bf_preview_sun_axes(toward, axes);
     double lo[3] = {DBL_MAX, DBL_MAX, DBL_MAX}, hi[3] = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
     for (uint64_t i = 0; i < count; i += 4) {
         const float *p = verts+i;
@@ -85,10 +85,7 @@ static int lit_shadow_projection(const float *verts, uint64_t count, float out[1
     memset(out, 0, 16*sizeof(float));
     for (int j = 0; j < 3; ++j) {
         if (!count) { lo[j] = -1; hi[j] = 1; }
-        double half = (hi[j]-lo[j])*.501;
-        double inv = 1/(half > .00001 ? half : .00001);
-        for (int k = 0; k < 3; ++k) out[4*k+j] = (float)(axes[j][k]*inv);
-        out[12+j] = (float)(-(hi[j]+lo[j])*.5*inv);
+        bf_preview_sun_fit(axes[j], lo[j], hi[j], out, j);
     }
     out[15] = 1;
     return 1;

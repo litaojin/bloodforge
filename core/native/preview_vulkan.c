@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "preview_vulkan.h"
+#include "preview_sun.h"
+#include <stddef.h>
 #include "clay_vert.h"
 #include "clay_frag.h"
 #include "color_vert.h"
@@ -248,7 +250,7 @@ void bf_vulkan_session_close_v1(void *session)
 #include "preview_vulkan_lit.h"
 
 static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMode mode,
-    void **session, char *info)
+    const float *sun_radiance, void **session, char *info)
 {
     const VkBool32 is_color = mode == RASTER_COLOR;
     const VkBool32 is_lit = mode == RASTER_LIT;
@@ -357,6 +359,19 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
           .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = frag, .pName = "main" }
     };
+    // Keep the Sun immutable without exceeding the 128-byte push-constant
+    // budget or allocating a per-session uniform buffer.
+    struct SunSpecialization { float rgb[3]; VkBool32 enabled; } sun;
+    const VkSpecializationMapEntry sun_entries[] = {
+        {0, 0, sizeof(float)}, {1, sizeof(float), sizeof(float)},
+        {2, 2 * sizeof(float), sizeof(float)}, {3, offsetof(struct SunSpecialization, enabled), sizeof(VkBool32)}
+    };
+    const VkSpecializationInfo sun_info = {4, sun_entries, sizeof(sun), &sun};
+    if (sun_radiance) {
+        memcpy(sun.rgb, sun_radiance, sizeof(sun.rgb));
+        sun.enabled = VK_TRUE;
+        stages[1].pSpecializationInfo = &sun_info;
+    }
     VkVertexInputBindingDescription binding = {0, vertex_stride(mode) * sizeof(float),
         VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription attrs[] = {
@@ -445,25 +460,25 @@ done:
 __attribute__((visibility("default")))
 uint32_t bf_vulkan_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
-    return session_open(backend, w, h, RASTER_CLAY, session, info);
+    return session_open(backend, w, h, RASTER_CLAY, NULL, session, info);
 }
 
 __attribute__((visibility("default")))
 uint32_t bf_vulkan_depth_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
-    return session_open(backend, w, h, RASTER_LINEAR_DEPTH, session, info);
+    return session_open(backend, w, h, RASTER_LINEAR_DEPTH, NULL, session, info);
 }
 
 __attribute__((visibility("default")))
 uint32_t bf_vulkan_ids_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
-    return session_open(backend, w, h, RASTER_OBJECT_IDS, session, info);
+    return session_open(backend, w, h, RASTER_OBJECT_IDS, NULL, session, info);
 }
 
 __attribute__((visibility("default")))
 uint32_t bf_vulkan_normals_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
-    return session_open(backend, w, h, RASTER_CAMERA_NORMALS, session, info);
+    return session_open(backend, w, h, RASTER_CAMERA_NORMALS, NULL, session, info);
 }
 
 /* One compact, shader-readable store for the referenced decoded images.
@@ -548,7 +563,7 @@ uint32_t bf_vulkan_color_session_open_v1(uint32_t backend, uint32_t w, uint32_t 
         snprintf(info, BF_VULKAN_INFO, "invalid Color image table");
         return BF_VK_FAILED;
     }
-    uint32_t status = session_open(backend, w, h, RASTER_COLOR, session, info);
+    uint32_t status = session_open(backend, w, h, RASTER_COLOR, NULL, session, info);
     if (status != BF_VK_OK) return status;
     status = stage_color_images(*session, images, image_count, info);
     if (status != BF_VK_OK) {
@@ -621,19 +636,24 @@ done:
     return BF_VK_FAILED;
 }
 
-__attribute__((visibility("default")))
-uint32_t bf_vulkan_lit_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
-    const float *vertices, uint64_t count, void **session, char *info)
+static uint32_t lit_session_open(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *sun, void **session, char *info)
 {
     float light[16];
+    double toward[3];
+    float radiance[3];
     *session = NULL;
+    if (sun && !bf_preview_sun(sun, toward, radiance)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid saved Sun direction or radiance");
+        return BF_VK_FAILED;
+    }
     if (count > BF_VULKAN_MAX_FLOATS || count % 12 || (count && !vertices) ||
-        !lit_shadow_projection(vertices, count, light)) {
+        !lit_shadow_projection(vertices, count, sun ? toward : NULL, light)) {
         snprintf(info, BF_VULKAN_INFO, "invalid lit Color world geometry");
         return BF_VK_FAILED;
     }
     void *raw = NULL;
-    uint32_t status = session_open(backend, w, h, RASTER_LIT, &raw, info);
+    uint32_t status = session_open(backend, w, h, RASTER_LIT, sun ? radiance : NULL, &raw, info);
     if (status != BF_VK_OK) return status;
     ClaySession *s = raw;
     memcpy(s->light, light, sizeof(light));
@@ -641,6 +661,25 @@ uint32_t bf_vulkan_lit_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
     if (status == BF_VK_OK) *session = s;
     else bf_vulkan_session_close_v1(s);
     return status;
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, void **session, char *info)
+{
+    return lit_session_open(backend, w, h, vertices, count, NULL, session, info);
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_sun_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *sun, void **session, char *info)
+{
+    if (!sun) {
+        *session = NULL;
+        snprintf(info, BF_VULKAN_INFO, "missing saved Sun packet");
+        return BF_VK_FAILED;
+    }
+    return lit_session_open(backend, w, h, vertices, count, sun, session, info);
 }
 
 static uint32_t session_draw(void *session, const float *vertices, uint64_t count, const float *camera,

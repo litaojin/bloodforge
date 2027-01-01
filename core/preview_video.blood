@@ -117,6 +117,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         state.triangles_left = BLEND_VIDEO_EXTENDED_GEOMETRY
     }
     let reuse_fixed_rgb = false
+    let saved_sun: Option<[f64; 6]> = .None
     if move input is .Some(blend) {
         // Long legacy fly-throughs submit cached geometry on every camera change.
         // Retain the upload cap, per-frame limits and default workload unchanged.
@@ -134,7 +135,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
                 }
             }
         }
-        let egl_sun = blend.egl_sun
+        saved_sun = blend.saved_sun
         let start_cache = preview_timing_start(options.timings)
         // All prepared geometry and packed textures own their data. The
         // build consumes the raw file and index before upload or rendering.
@@ -149,7 +150,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         preview_timing("geometry_cache", start_cache, true, .None)
         if egl != 0 {
             let start_upload = preview_timing_start(options.timings)
-            if egl_sun is .Some(sun) {
+            if saved_sun is .Some(sun) {
                 if BeautyCpu.egl_sun(egl, sun) == 0 {
                     preview_timing("egl_upload", start_upload, false, .None)
                     fail blend_video_error("unable to stage the saved Sun for EGL")
@@ -194,7 +195,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
     let vulkan = if options.vulkan_lit {
         let vertices = vulkan_lit_vertices(state.prepared, frames, state.triangles_left)?
         state.prepared.clear()
-        vulkan_lit_open(options, vertices.view_of())?
+        vulkan_lit_open(options, vertices.view_of(), saved_sun)?
     } else if options.vulkan_backend != 0 { vulkan_video_open(options, state)? } else { 0 }
     defer { if vulkan != 0 { BeautyCpu.vulkan_close(vulkan) } }
     state.vulkan = vulkan

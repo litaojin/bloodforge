@@ -103,3 +103,89 @@ light.hide_render = False
 light.keyframe_insert(data_path='hide_render', frame=23)
 s.frame_set(21)
 save('hidden-animated-light')
+
+bpy.ops.wm.open_mainfile(filepath=str(out / 'solid.blend'))
+s = bpy.context.scene
+lamp = bpy.data.lights.new('Saved Sun', 'SUN')
+sun = bpy.data.objects.new('Saved Sun', lamp)
+s.collection.objects.link(sun)
+lamp.angle = 0
+lamp.use_shadow_jitter = False
+color = (.19, .45, .70)
+direction = Vector((.42, .6, 1))
+turn = Vector((-.40, -1.10, 1))
+for name, facing, rgb, energy, exposure in (
+    ('sun', direction, color, .55, 1),
+    ('sun-turn', turn, color, .55, 1),
+    ('sun-tint', direction, (.7, .45, .19), .55, 1),
+    ('sun-low', direction, color, .55, 0),
+    ('sun-off', direction, color, 0, 1),
+):
+    sun.rotation_euler = facing.to_track_quat('Z', 'Y').to_euler()
+    lamp.color, lamp.energy, lamp.exposure = rgb, energy, exposure
+    save(name)
+    if name == 'sun':
+        save('sun-zstd', True)
+
+lamp.energy = .55
+lamp.angle = .03
+save('sun-angle')
+lamp.angle = 0
+second = bpy.data.objects.new('Another Sun', lamp)
+s.collection.objects.link(second)
+save('sun-multiple')
+bpy.data.objects.remove(second, do_unlink=True)
+point = bpy.data.objects.new('Unsupported Point', bpy.data.lights.new('Point', 'POINT'))
+s.collection.objects.link(point)
+save('sun-plus-point')
+bpy.data.objects.remove(point, do_unlink=True)
+sun.keyframe_insert(data_path='rotation_euler', frame=21)
+save('sun-animated')
+sun.hide_render = True
+save('sun-hidden-animated')
+sun.animation_data_clear()
+save('sun-hidden')
+sun.hide_render = False
+caster = bpy.data.objects['Static Caster']
+caster.keyframe_insert(data_path='location', frame=21)
+caster.location.x = .3
+caster.keyframe_insert(data_path='location', frame=24)
+save('sun-moving-caster')
+caster.animation_data_clear()
+caster.location.x = 0
+mat = bpy.data.materials['Solid Receiver']
+image = bpy.data.images.load(str(Path(__file__).resolve().parents[3] / 'examples/room/grid.png'))
+image.pack()
+assert image.packed_file is not None
+texture = mat.node_tree.nodes.new('ShaderNodeTexImage')
+texture.image = image
+mat.node_tree.links.new(texture.outputs['Color'], mat.node_tree.nodes.get('Principled BSDF').inputs['Base Color'])
+save('sun-packed-material')
+
+# Independently project two fixed receiver landmarks. On the reopened save,
+# cast from each toward the actual saved light; only the matching landmark
+# hits the caster. No camera-space light directions or renderer data here.
+landmarks = [Vector((-d.x / d.z, -d.y / d.z, 0)) for d in (direction, turn)]
+sun_oracle = {}
+for name in ('sun', 'sun-turn', 'sun-tint', 'sun-low', 'sun-off', 'sun-zstd'):
+    bpy.ops.wm.open_mainfile(filepath=str(out / (name + '.blend')))
+    s = bpy.context.scene
+    samples = []
+    for f in (22, 23, 24):
+        s.frame_set(f)
+        dg = bpy.context.evaluated_depsgraph_get()
+        cam = s.camera.evaluated_get(dg)
+        light = bpy.data.objects['Saved Sun'].evaluated_get(dg)
+        toward = (light.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+        projected = []
+        for i, p in enumerate(landmarks):
+            hit, _, _, _, obj, _ = s.ray_cast(dg, p + Vector((0, 0, .001)), toward)
+            assert (obj.name if hit else None) == ('Static Caster' if i == (name == 'sun-turn') else None)
+            q = world_to_camera_view(s, cam, p)
+            projected.append([int(q.x*w), int((1-q.y)*h)])
+        samples.append(projected)
+    assert samples[0] != samples[1] == samples[2]
+    sun_oracle[name] = dict(samples=samples, base=base, rgb=list(light.data.color),
+                           power=light.data.energy * 2**light.data.exposure, cosine=toward.z,
+                           shadow=int(name == 'sun-turn'))
+(out / 'sun-oracle.json').write_text(json.dumps(sun_oracle))
