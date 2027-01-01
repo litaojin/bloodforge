@@ -10,6 +10,7 @@
 #include <vulkan/vulkan.h>
 
 static unsigned submits, draws, waits;
+static unsigned directional_passes, cube_passes, camera_passes;
 static VkQueue pending;
 static VkFence submission_fence;
 static VkDevice device;
@@ -92,12 +93,35 @@ VKAPI_ATTR void VKAPI_CALL vkCmdDraw(VkCommandBuffer cmd, uint32_t vertices,
     ((PFN_vkCmdDraw)real("vkCmdDraw"))(cmd, vertices, instances, first, instance);
 }
 
+VKAPI_ATTR void VKAPI_CALL vkCmdBeginRenderPass(VkCommandBuffer cmd, const VkRenderPassBeginInfo *info,
+    VkSubpassContents contents)
+{
+    if (getenv("BF_TEST_VULKAN_TRACE_LIT_MAPS")) {
+        if (info->clearValueCount == 1 && info->renderArea.extent.width == 2048) ++directional_passes;
+        if (info->clearValueCount == 1 && info->renderArea.extent.width == 512) ++cube_passes;
+        if (info->clearValueCount == 2) ++camera_passes;
+    }
+    ((PFN_vkCmdBeginRenderPass)real("vkCmdBeginRenderPass"))(cmd, info, contents);
+}
+
 VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(VkCommandBuffer cmd, VkPipelineBindPoint point,
     VkPipelineLayout layout, uint32_t first, uint32_t n, const VkDescriptorSet *sets,
     uint32_t offsets, const uint32_t *values)
 {
     fprintf(stderr, "wait inject: descriptor sets bound\n");
     ((PFN_vkCmdBindDescriptorSets)real("vkCmdBindDescriptorSets"))(cmd, point, layout, first, n, sets, offsets, values);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdPushConstants(VkCommandBuffer cmd, VkPipelineLayout layout,
+    VkShaderStageFlags stages, uint32_t offset, uint32_t size, const void *values)
+{
+    if (camera_passes && offset == 64 && size == 64 && getenv("BF_TEST_VULKAN_TRACE_SUN_MATRIX")) {
+        const unsigned char *matrix = values;
+        fprintf(stderr, "wait inject: camera sun matrix ");
+        for (uint32_t i = 0; i < size; ++i) fprintf(stderr, "%02x", (unsigned)matrix[i]);
+        fputc('\n', stderr);
+    }
+    ((PFN_vkCmdPushConstants)real("vkCmdPushConstants"))(cmd, layout, stages, offset, size, values);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *info, VkFence f)
@@ -113,7 +137,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubm
         pending = q;
         submission_fence = f;
         fprintf(stderr, "wait inject: submit %u (%u nonempty draws)\n", ++submits, draws);
+        if (getenv("BF_TEST_VULKAN_TRACE_LIT_MAPS"))
+            fprintf(stderr, "wait inject: maps %u directional %u cube %u camera %u\n",
+                submits, directional_passes, cube_passes, camera_passes);
         draws = 0;
+        directional_passes = cube_passes = camera_passes = 0;
     }
     return r;
 }

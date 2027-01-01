@@ -114,7 +114,7 @@ priv enum VulkanLitSource {
     Fixed,
     Sun([f64; 6]),
     Point([f64; 7]),
-    Mixed([f64; 6], [f64; 7]),
+    Mixed([f64; 13]),
 }
 
 priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], light: VulkanLitSource, scene: u64, ids: [u32], project: bool, moving: bool = false) -> u64
@@ -133,9 +133,8 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], light: VulkanL
             for i in 0..7 { values[i] = packet[i] }
             7
         },
-        .Mixed(sun, point) => {
-            for i in 0..6 { values[i] = sun[i] }
-            for i in 0..7 { values[6+i] = point[i] }
+        .Mixed(packet) => {
+            values = packet
             13
         },
     }
@@ -153,7 +152,8 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], light: VulkanL
     if project {
         let materials = if tint == 0 { "opaque solid materials only" } else { "opaque materials with projected base-color textures" }
         if count == 13 {
-            std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one static project directional light and one static project point light with world-space shadows; $materials")
+            let motion = if moving { "project" } else { "static project" }
+            std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one $motion directional light and one $motion point light with world-space shadows; $materials")
         } else {
             let kind = if count == 7 { "point" } else { "directional" }
             let motion = if count == 7 && moving { "project" } else { "static project" }
