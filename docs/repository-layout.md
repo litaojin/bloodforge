@@ -12,13 +12,14 @@ examples/         Sample scenes and reproducible experiments
 pages/            User command-line manuals
 skills/           Agent skills for using BloodForge
 stage/            Stage user guide and render mode design
+tools/            Optional Blender handoff and its tests
 ```
 
 ## How the pieces fit together
 
 1. The release executable starts in [`core/main.blood`](../core/main.blood). It runs `.bf` scripts and dispatches native Stage commands without Python.
-2. Stage reads `.blend`, `.bfs.json` and GLB. Native projects support shot lists, review, CPU data passes and CPU or optional CUDA finals. EGL handles lit previews; FFmpeg encodes MP4.
-3. The source-tree [`bloodforge` launcher](../bloodforge) forwards arguments to `bin/bloodforge` built by `make`. Python is used only for tests and fixture tooling.
+2. Stage reads `.blend`, `.bfs.json` and GLB. Native projects support shot lists, review, CPU data passes and CPU or optional CUDA finals. EGL handles lit previews; FFmpeg encodes MP4. Linux source builds can opt into Vulkan for `.blend` Clay stills.
+3. The source-tree [`bloodforge` launcher](../bloodforge) forwards arguments to `bin/bloodforge` built by `make`. Python is used only for tests, fixture tooling, and the separately invoked Blender handoff.
 
 Supported scene and rendering workflows do not require `bpy`.
 
@@ -48,7 +49,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`.gitignore`](../.gitignore) | Keeps environments, caches, output directories, and generated or personal scene/media files out of Git. |
 | [`CHANGELOG.md`](../CHANGELOG.md) | Release milestones and known limits. |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow, test commands, and guidance on what not to commit. |
-| [`Makefile`](../Makefile) | Build the CLI or optional CUDA module and run tests. |
+| [`Makefile`](../Makefile) | Build the CLI or optional CUDA and Vulkan modules, and run tests. |
 | [`PLAN.md`](../PLAN.md) | Bilingual release scope, verification status, and package gates. |
 | [`README.md`](../README.md) | English landing page, quick start, and compatibility summary. |
 | [`README.zh-CN.md`](../README.zh-CN.md) | Simplified Chinese version of the landing page. |
@@ -120,6 +121,16 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/mesh_bevel.c`](../core/native/mesh_bevel.c) | Generate beveled mesh geometry. |
 | [`core/native/preview_egl.c`](../core/native/preview_egl.c) | Create EGL contexts, upload geometry and render lit shadows. |
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | Native preview material definitions. |
+| [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Optional Linux Vulkan Clay rasterizer, device selection, and RGB readback. |
+| [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Versioned interface and status codes for the Vulkan module. |
+| [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | Loads the optional Vulkan module beside the executable on explicit requests. |
+
+## `core/native/shaders`
+
+| File | Purpose |
+|---|---|
+| [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | Vulkan Clay fragment shader for flat grayscale output. |
+| [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | Vulkan Clay vertex shader for host-projected positions and reverse depth. |
 
 ## `core/native/vendor`
 
@@ -137,6 +148,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/preview_egl.blood`](../core/preview_egl.blood) | EGL rendering interface for lit previews. |
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | Perspective clipping, depth-buffer rasterization and clay face shading. |
 | [`core/preview_video.blood`](../core/preview_video.blood) | Samples the timeline and streams RGB frames to FFmpeg for H.264 MP4. |
+| [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | Normalizes extreme reciprocal depths and hands Clay triangles to the optional Vulkan module. |
 | [`core/project_data.blood`](../core/project_data.blood) | Prepare shot-list manifests and data budgets. |
 | [`core/project_finals.blood`](../core/project_finals.blood) | Bake shot geometry for CPU or CUDA finals. |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | Prepare project poses and lights for EGL. |
@@ -376,6 +388,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_two_segment_bevel.py`](../core/tests/test_two_segment_bevel.py) | CLI regression checks: two segment bevel. |
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | CLI regression checks: video45. |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
+| [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |
 
@@ -392,6 +405,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | CLI regression checks: verify candidate shot. |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | Check an unpacked Linux candidate in a minimal userland. |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | Exercise the candidate on a complete shot. |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay stills; explains numeric and render-mode limits. |
 
 ## `examples/autumn`
 
@@ -428,6 +442,7 @@ Supported scene and rendering workflows do not require `bpy`.
 |---|---|
 | [`pages/cli.en.md`](../pages/cli.en.md) | English version of the CLI manual. |
 | [`pages/index.md`](../pages/index.md) | Simplified Chinese CLI reference, examples, compatibility, and troubleshooting. |
+| [`pages/night-shift-retake.md`](../pages/night-shift-retake.md) | Bilingual walkthrough for retaking only the middle shot. |
 
 ## `skills/bloodforge`
 
@@ -441,6 +456,20 @@ Supported scene and rendering workflows do not require `bpy`.
 |---|---|
 | [`stage/README.md`](../stage/README.md) | Stage commands, project format, and compatibility limits. |
 | [`stage/render-modes-design.md`](../stage/render-modes-design.md) | Design for layout, clay, color, and final modes, including planned control passes and performance targets. |
+
+## `tools`
+
+| File | Purpose |
+|---|---|
+| [`tools/README.md`](../tools/README.md) | Bilingual guide to frozen-frame GLB and editable Blender handoff. |
+| [`tools/blender_handoff.py`](../tools/blender_handoff.py) | Optional companion that bakes a Stage project into an editable `.blend`. |
+
+## `tools/tests`
+
+| File | Purpose |
+|---|---|
+| [`tools/tests/check_blender_handoff.py`](../tools/tests/check_blender_handoff.py) | Runs inside Blender to verify reopened handoffs and retakes. |
+| [`tools/tests/test_blender_handoff.py`](../tools/tests/test_blender_handoff.py) | Drives the end-to-end handoff tests with explicit Blender and BloodForge executables. |
 
 ## Generated and local-only directories
 

@@ -17,6 +17,23 @@ cuda: core
 	strip --strip-unneeded bin/bloodforge-cuda-v1.so.new
 	mv bin/bloodforge-cuda-v1.so.new bin/bloodforge-cuda-v1.so
 
+# Linux-only optional module. None of its inputs are required by core/test.
+GLSLANG ?= glslangValidator
+VULKAN_CPPFLAGS ?=
+VULKAN_LIBS ?= -l:libvulkan.so.1
+VULKAN_OUT ?= $(CURDIR)/bin
+VULKAN_GEN = $(VULKAN_OUT)/vulkan-shaders
+.PHONY: vulkan vulkan-module
+vulkan: core vulkan-module
+
+vulkan-module:
+	mkdir -p "$(VULKAN_GEN)"
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_clay_vert -o "$(VULKAN_GEN)/clay_vert.h" core/native/shaders/clay.vert
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_clay_frag -o "$(VULKAN_GEN)/clay_frag.h" core/native/shaders/clay.frag
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -shared $(VULKAN_CPPFLAGS) \
+		-I"$(VULKAN_GEN)" core/native/preview_vulkan.c -Wl,-z,defs $(VULKAN_LIBS) -o "$(VULKAN_OUT)/bloodforge-vulkan-v1.so.new"
+	mv "$(VULKAN_OUT)/bloodforge-vulkan-v1.so.new" "$(VULKAN_OUT)/bloodforge-vulkan-v1.so"
+
 test: core
 	cd core && $(BLOOD) test
 	BLOODFORGE_CORE="$(CURDIR)/bin/bloodforge" $(PYTHON) -m unittest discover -s core/tests -v

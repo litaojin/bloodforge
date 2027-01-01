@@ -12,13 +12,14 @@ examples/         示例场景及可复现实验
 pages/            面向用户的命令行手册
 skills/           BloodForge 的 Agent 技能
 stage/            Stage 用户指南及渲染模式设计稿
+tools/            可选 Blender 交接工具及其测试
 ```
 
 ## 各部分如何协作
 
 1. 发布版程序从 [`core/main.blood`](../core/main.blood) 进入，可运行 `.bf` 脚本和分派原生 Stage 命令，不需要 Python。
-2. Stage 读取 `.blend`、`.bfs.json` 与 GLB。原生工程支持镜头表、审片、CPU 数据通道、CPU 或可选 CUDA 终稿。EGL 负责光照预览，FFmpeg 编码 MP4。
-3. 源码目录下的 [`bloodforge` 启动脚本](../bloodforge)将参数原样传给 `make` 生成的 `bin/bloodforge`。Python 仅用于测试和测试数据工具。
+2. Stage 读取 `.blend`、`.bfs.json` 与 GLB。原生工程支持镜头表、审片、CPU 数据通道、CPU 或可选 CUDA 终稿。EGL 负责光照预览，FFmpeg 编码 MP4。Linux 源码构建可为 `.blend` 白模静帧显式启用 Vulkan。
+3. 源码目录下的 [`bloodforge` 启动脚本](../bloodforge)将参数原样传给 `make` 生成的 `bin/bloodforge`。Python 仅用于测试、测试数据工具和单独运行的 Blender 交接工具。
 
 所有受支持的场景和渲染流程都不需要 `bpy`。
 
@@ -48,7 +49,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`.gitignore`](../.gitignore) | 排除虚拟环境、缓存、输出目录，以及生成的或本地的场景和视频文件。 |
 | [`CHANGELOG.md`](../CHANGELOG.md) | 记录版本里程碑和已知限制。 |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | 说明贡献流程、测试命令和不应提交的内容。 |
-| [`Makefile`](../Makefile) | 构建 CLI 或可选 CUDA 模块并运行测试。 |
+| [`Makefile`](../Makefile) | 构建 CLI 或可选的 CUDA、Vulkan 模块，并运行测试。 |
 | [`PLAN.md`](../PLAN.md) | 双语版本范围、验证状态及发布包验收条件。 |
 | [`README.md`](../README.md) | 默认英文首页，包含快速开始和兼容范围。 |
 | [`README.zh-CN.md`](../README.zh-CN.md) | 简体中文首页。 |
@@ -120,6 +121,16 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/native/mesh_bevel.c`](../core/native/mesh_bevel.c) | 生成倒角网格几何。 |
 | [`core/native/preview_egl.c`](../core/native/preview_egl.c) | 创建 EGL 上下文、上传几何并绘制光照与阴影。 |
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | 原生预览材质定义。 |
+| [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Linux 可选 Vulkan 白模光栅化、设备选择及 RGB 像素回读。 |
+| [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Vulkan 模块的版本化接口与状态码。 |
+| [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | 仅在显式请求时加载可执行文件旁的可选 Vulkan 模块。 |
+
+## `core/native/shaders`
+
+| 文件 | 用途 |
+|---|---|
+| [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | 输出平面灰度着色的 Vulkan 白模片元着色器。 |
+| [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | 接收主机投影坐标及反向深度的 Vulkan 白模顶点着色器。 |
 
 ## `core/native/vendor`
 
@@ -137,6 +148,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/preview_egl.blood`](../core/preview_egl.blood) | 光照预览 EGL 渲染接口。 |
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | 透视裁剪、深度缓冲光栅化和白模面着色。 |
 | [`core/preview_video.blood`](../core/preview_video.blood) | 采样时间线，将 RGB 帧送入 FFmpeg 编码为 H.264 MP4。 |
+| [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | 缩放极端范围的倒数深度，并将白模三角形传给可选 Vulkan 模块。 |
 | [`core/project_data.blood`](../core/project_data.blood) | 准备镜头表清单和数据预算。 |
 | [`core/project_finals.blood`](../core/project_finals.blood) | 为 CPU 或 CUDA 终稿烘焙镜头几何。 |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | 为 EGL 准备工程姿态和灯光。 |
@@ -376,6 +388,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`core/tests/test_two_segment_bevel.py`](../core/tests/test_two_segment_bevel.py) | 命令行回归测试：two segment bevel。 |
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | 命令行回归测试：video45。 |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
+| [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |
 
@@ -392,6 +405,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | 命令行回归测试：verify candidate shot。 |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | 在精简环境验证解包后的 Linux 候选程序。 |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | 验证候选程序的完整镜头输出。 |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧的构建、运行、数值范围和模式限制。 |
 
 ## `examples/autumn`
 
@@ -428,6 +442,7 @@ stage/            Stage 用户指南及渲染模式设计稿
 |---|---|
 | [`pages/cli.en.md`](../pages/cli.en.md) | 英文命令行手册。 |
 | [`pages/index.md`](../pages/index.md) | 简体中文命令速查、示例、兼容范围和故障排查。 |
+| [`pages/night-shift-retake.md`](../pages/night-shift-retake.md) | 仅重拍《夜班》中间镜头的双语操作指南。 |
 
 ## `skills/bloodforge`
 
@@ -441,6 +456,20 @@ stage/            Stage 用户指南及渲染模式设计稿
 |---|---|
 | [`stage/README.md`](../stage/README.md) | Stage 命令、场景格式及兼容范围。 |
 | [`stage/render-modes-design.md`](../stage/render-modes-design.md) | 搭景、白模、彩模和终稿模式的设计，包括计划中的控制通道和性能目标。 |
+
+## `tools`
+
+| 文件 | 用途 |
+|---|---|
+| [`tools/README.md`](../tools/README.md) | 单帧 GLB 和可编辑 Blender 交接的双语指南。 |
+| [`tools/blender_handoff.py`](../tools/blender_handoff.py) | 将 Stage 工程烘焙为可编辑 `.blend` 的可选工具。 |
+
+## `tools/tests`
+
+| 文件 | 用途 |
+|---|---|
+| [`tools/tests/check_blender_handoff.py`](../tools/tests/check_blender_handoff.py) | 在 Blender 内检查重新打开的交接文件及重拍结果。 |
+| [`tools/tests/test_blender_handoff.py`](../tools/tests/test_blender_handoff.py) | 使用明确指定的 Blender 与 BloodForge 可执行文件运行端到端交接测试。 |
 
 ## 生成目录和仅本地使用的内容
 

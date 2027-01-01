@@ -339,7 +339,13 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         })
     } else { .None }
     let view = if color_scene is .Some(saved) { preview_view(saved.camera_world)? } else { preview_view(world)? }
-    let raster = if trace { preview_raster(0, 0) } else { preview_raster(width, height) }
+    let raster = if trace { preview_raster(0, 0) }
+        else if options.vulkan_backend != 0 {
+            PreviewRaster {
+                frame: PreviewFrame { width, height, rgb: [] }, depth: [], vulkan: true,
+                vulkan_scale_depth: camera.near / camera.far < std.f32.MIN_POSITIVE.to_f64(),
+            }
+        } else { preview_raster(width, height) }
     // Keep the existing job-wide ear-test budget even when the fixed-camera
     // route opts into larger faces, including on 5.2.
     let fixed = options.fixed_camera.is_some()
@@ -523,7 +529,12 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         let subframe = blend_float(data, ctx.dna, r, "subframe")?
         std.sys.Stdio.eprintln("bloodforge stage: Blender 4.5 scene $scene_name, view layer $layer_name, saved frame $frame, subframe $subframe (identity only; animation and drivers not evaluated)")
     }
-    publish_bytes(output, preview_png(raster.frame))?
+    if options.vulkan_backend != 0 {
+        let (frame, device) = vulkan_clay_frame(move raster, options.vulkan_backend)?
+        publish_bytes(output, preview_png(frame))?
+        let kind = if options.vulkan_backend == 2 { "software" } else { "hardware" }
+        std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
+    } else { publish_bytes(output, preview_png(raster.frame))? }
     std.sys.Stdio.eprintln("bloodforge stage: Blender clay ($name; $width x $height): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${stats.omitted_faces} volume/glass faces omitted, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
     if stats.curves > 0 { std.sys.Stdio.eprintln("bloodforge stage: ${stats.curves} round POLY curve objects rendered") }
     if !ctx.index.linked.is_empty() {
