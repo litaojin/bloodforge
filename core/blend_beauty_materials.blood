@@ -157,6 +157,9 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
         let b = blend_id(data, ctx, addr, BLEND_MA, "material")?
         if b.code == BLEND_MA {
             let m = blend_record(ctx.dna, b, "Material")?
+            if scene.strict_vulkan_beauty && blend_pointer(data, ctx.dna, m, "adt")? != 0 {
+                fail vulkan_beauty_error("material animation and drivers are not supported")
+            }
             base = [blend_float(data, ctx.dna, m, "r") ?? 0.8,blend_float(data, ctx.dna, m, "g") ?? 0.8,
                     blend_float(data, ctx.dna, m, "b") ?? 0.8]
             rough = blend_float(data, ctx.dna, m, "roughness") ?? 0.5
@@ -167,6 +170,9 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                     return BeautyMaterial { plain: beauty_register(scene, base, emission, rough, metal, 0)?, base_linear: base }
                 }
                 let tree = blend_record(ctx.dna, btree, "bNodeTree")?
+                if scene.strict_vulkan_beauty && blend_pointer(data, ctx.dna, tree, "adt")? != 0 {
+                    fail vulkan_beauty_error("material node tree animation and drivers are not supported")
+                }
                 let output = blend_graph_output(data, ctx, b, tree, "ShaderNodeOutputMaterial", scene.material_output)?
                 let graph = blend_graph(data, ctx, b, tree)?
                 let volume = blend_graph_source(data, ctx, graph, output, "Volume")?.is_some()
@@ -184,6 +190,7 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                         let power = beauty_scalar(data, ctx, graph, ports, "Emission Strength", 0.0)?
                         for i in 0..3 { emission[i] = tint[i]*power }
                         if blend_graph_edge(data, ctx, graph, node.address, "Base Color")?.is_some() {
+                            if scene.strict_vulkan_beauty { fail vulkan_beauty_error("textures and linked Base Color inputs are not supported") }
                             tex = beauty_texture(data, ctx, graph, node, mut scene)?
                             if tex == 0 {
                                 scene.fallback_colors += 1
@@ -205,6 +212,16 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                                     "IOR", "Specular IOR Level", "Specular Tint", "Coat Weight", "Subsurface Weight", "Sheen Weight", "Transmission Weight",
                                     "Anisotropic IOR Level", "Thin Film Thickness", "Diffuse Roughness"] {
                             if blend_graph_edge(data, ctx, graph, node.address, key)?.is_some() { partial = true }
+                        }
+                        if scene.strict_vulkan_beauty {
+                            // Blender 5.2 serializes the socket identifier as "Anisotropic".
+                            if blend_graph_edge(data, ctx, graph, node.address, "Anisotropic")?.is_some() ||
+                               beauty_scalar(data, ctx, graph, ports, "Anisotropic", 0.0)? != 0.0 {
+                                fail vulkan_beauty_error("Principled anisotropy is not supported")
+                            }
+                            let tint = beauty_color(data, ctx, graph, ports, "Specular Tint", [1.0,1.0,1.0])?
+                            if tint[0] != 1.0 || tint[1] != 1.0 || tint[2] != 1.0 ||
+                               blend_graph_edge(data, ctx, graph, output, "Thickness")?.is_some() { partial = true }
                         }
                         if partial { scene.partial_shaders += 1 }
                     } else if scene.preview_emission && beauty_node(data, ctx, node, "ShaderNodeEmission")? &&

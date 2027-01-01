@@ -64,6 +64,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/blend_beauty.blood`](../core/blend_beauty.blood) | Native beauty CLI and Blender scene assembly. |
 | [`core/blend_beauty_lights.blood`](../core/blend_beauty_lights.blood) | Read saved lights for Beauty. |
 | [`core/blend_beauty_materials.blood`](../core/blend_beauty_materials.blood) | Reads supported materials, packed textures, lights and World settings. |
+| [`core/blend_beauty_vulkan.blood`](../core/blend_beauty_vulkan.blood) | Adapts eligible saved Blender stills to the Vulkan Beauty renderer. |
 | [`core/blend_beauty_world.blood`](../core/blend_beauty_world.blood) | Reads supported World backgrounds, directional gradients, and camera-ray branches. |
 | [`core/blend_bevel.blood`](../core/blend_bevel.blood) | Validate static bevel settings. |
 | [`core/blend_bevel_tests.blood`](../core/blend_bevel_tests.blood) | Tests: Validate static bevel settings. |
@@ -233,6 +234,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/fixtures/author_video_bevel_texture.py`](../core/tests/fixtures/author_video_bevel_texture.py) | Generate fixtures for video bevel texture. |
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | Generate fixtures for video poly. |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | Generate fixtures for video quad. |
+| [`core/tests/fixtures/author_vulkan_blend_beauty.py`](../core/tests/fixtures/author_vulkan_blend_beauty.py) | Authors saved Blender fixtures for Vulkan Beauty. |
 | [`core/tests/fixtures/author_vulkan_blend_normals.py`](../core/tests/fixtures/author_vulkan_blend_normals.py) | Author and reopen a moving, mirrored gear across a Blender camera cut. |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | Scene with no contributing authored light. |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | Saved input for beauty decode exhausted. |
@@ -244,6 +246,10 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/fixtures/beauty-target-eevee-only.blend`](../core/tests/fixtures/beauty-target-eevee-only.blend) | Checks that Eevee-only shaders are ignored. |
 | [`core/tests/fixtures/beauty-target-exact.blend`](../core/tests/fixtures/beauty-target-exact.blend) | Checks priority for an exact Cycles output. |
 | [`core/tests/fixtures/beauty-target-fallback.blend`](../core/tests/fixtures/beauty-target-fallback.blend) | Checks fallback to an All-target output. |
+| [`core/tests/fixtures/beauty-vulkan-anisotropic-linked.blend`](../core/tests/fixtures/beauty-vulkan-anisotropic-linked.blend) | Refusal fixture with a linked Principled Anisotropic socket. |
+| [`core/tests/fixtures/beauty-vulkan-anisotropic.blend`](../core/tests/fixtures/beauty-vulkan-anisotropic.blend) | Refusal fixture with nonzero Principled anisotropy. |
+| [`core/tests/fixtures/beauty-vulkan-isotropic.blend`](../core/tests/fixtures/beauty-vulkan-isotropic.blend) | Isotropic material and explicitly camera-visible constant World control. |
+| [`core/tests/fixtures/beauty-vulkan-world-camera-off.blend`](../core/tests/fixtures/beauty-vulkan-world-camera-off.blend) | Refusal fixture with Cycles World camera visibility disabled. |
 | [`core/tests/fixtures/beauty-world-camera.blend`](../core/tests/fixtures/beauty-world-camera.blend) | Camera-only directional gradient fixture. |
 | [`core/tests/fixtures/beauty-world-direct.blend`](../core/tests/fixtures/beauty-world-direct.blend) | Directional Background connected directly to World Output. |
 | [`core/tests/fixtures/beauty-world-lighting.blend`](../core/tests/fixtures/beauty-world-lighting.blend) | Lamp-free receiver lit by a directional World branch. |
@@ -406,6 +412,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_two_segment_bevel.py`](../core/tests/test_two_segment_bevel.py) | CLI regression checks: two segment bevel. |
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | CLI regression checks: video45. |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
+| [`core/tests/test_vulkan_blend_beauty.py`](../core/tests/test_vulkan_blend_beauty.py) | Checks Vulkan Beauty radiance, PNG output, and failure handling. |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | Verifies Vulkan `.blend` depth, scene units, cuts, first-opaque visibility, and failure cleanup. |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | Verifies Vulkan `.blend` object IDs, saved labels, shared meshes, first-opaque winners, trims, and failure cleanup. |
 | [`core/tests/test_vulkan_blend_normals.py`](../core/tests/test_vulkan_blend_normals.py) | Verifies Vulkan `.blend` signed winding normals, depth winners, saved motion and cuts, and atomic failure cleanup. |
@@ -419,6 +426,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |
+| [`core/tests/vulkan_beauty_witness.c`](../core/tests/vulkan_beauty_witness.c) | Observes Vulkan Beauty radiance before host tone mapping. |
 | [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | Test shim for Vulkan allocation limits and fence failures. |
 | [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | Injects wait failures after a real Vulkan submission to verify safe cleanup. |
 
@@ -436,6 +444,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | Check an unpacked Linux candidate in a minimal userland. |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | Exercise the candidate on a complete shot. |
 | [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay and saved Blender unlit Color stills and MP4; explains numeric and mode limits. |
+| [`docs/vulkan-beauty.md`](../docs/vulkan-beauty.md) | Documents the experimental saved Blender Vulkan Beauty route and its limits. |
 | [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | Build and test experimental Vulkan project finals; documents sequence limits, resume and software-only verification. |
 
 ## `examples/autumn`

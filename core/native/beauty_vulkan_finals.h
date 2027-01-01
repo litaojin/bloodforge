@@ -85,11 +85,13 @@ uint32_t bf_vk_finals_admit(uint64_t id,const double *a,size_t n,uint32_t w,uint
 static void vkf_xyz(float *out,V x) { out[0]=x.x; out[1]=x.y; out[2]=x.z; }
 #endif
 
-uint32_t bf_vk_finals_render(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
-                             uint32_t spp,uint32_t depth,uint8_t *rows,size_t size) {
+static uint32_t vkf_render_output(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
+                                  uint32_t spp,uint32_t depth,uint8_t *buffer,size_t size,int display) {
 #ifdef __linux__
-    if (!vkf_context || !bf_vk_finals_admit(id,a,n,w,h,spp,depth) || size!=(8+12ULL*w)*h) return 0;
+    if (!vkf_context || !bf_vk_finals_admit(id,a,n,w,h,spp,depth) ||
+        size!=(display?3ULL*w:(8+12ULL*w))*h) return 0;
     const Scene *s=(const Scene *)(uintptr_t)id;
+    if (display && s->nl) return 0;
     VkfTri *tris=calloc(s->nt,sizeof *tris);
     VkfNode *nodes=calloc(s->nn,sizeof *nodes);
     VkfMat *mats=calloc(s->nm,sizeof *mats);
@@ -123,21 +125,35 @@ uint32_t bf_vk_finals_render(uint64_t id,const double *a,size_t n,uint32_t w,uin
         ok=vkf_render_point && vkf_render_point(vkf_context,tris,s->nt,nodes,s->nn,mats,s->nm,&frame,&point,out);
     } else ok=vkf_render(vkf_context,tris,s->nt,nodes,s->nn,mats,s->nm,&frame,out);
     for (uint32_t y=0;ok && y<h;y++) {
-        uint8_t *row=rows+(size_t)y*(8+12*w);
-        le32(row,y); le32(row+4,12*w);
+        uint8_t *row=buffer+(size_t)y*(display?3*w:8+12*w);
+        if (!display) { le32(row,y); le32(row+4,12*w); }
         for (uint32_t x=0;x<w;x++) {
             const float *rgb=out[y*w+x].rgb;
             if (!isfinite(rgb[0]) || !isfinite(rgb[1]) || !isfinite(rgb[2])) { ok=0; break; }
-            le_float(row+8+4*x,rgb[2]);
-            le_float(row+8+4*(w+x),rgb[1]);
-            le_float(row+8+4*(2*w+x),rgb[0]);
+            if (display) {
+                for (uint32_t c=0;c<3;c++) row[3*x+c]=channel(rgb[c]);
+            } else {
+                le_float(row+8+4*x,rgb[2]);
+                le_float(row+8+4*(w+x),rgb[1]);
+                le_float(row+8+4*(2*w+x),rgb[0]);
+            }
         }
     }
 done:
     free(out); free(mats); free(nodes); free(tris);
     return ok;
 #else
-    (void)id; (void)a; (void)n; (void)w; (void)h; (void)spp; (void)depth; (void)rows; (void)size;
+    (void)id; (void)a; (void)n; (void)w; (void)h; (void)spp; (void)depth; (void)buffer; (void)size; (void)display;
     return 0;
 #endif
+}
+
+uint32_t bf_vk_finals_render(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
+                            uint32_t spp,uint32_t depth,uint8_t *rows,size_t size) {
+    return vkf_render_output(id,a,n,w,h,spp,depth,rows,size,0);
+}
+
+uint32_t bf_vk_beauty_render(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,
+                            uint32_t spp,uint32_t depth,uint8_t *rgb,size_t size) {
+    return vkf_render_output(id,a,n,w,h,spp,depth,rgb,size,1);
 }

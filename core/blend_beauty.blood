@@ -18,6 +18,7 @@ extern service BeautyCpu {
     fn vulkan_finals_close() = "bf_vk_finals_close";
     fn vulkan_finals_admit(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32) -> u32 = "bf_vk_finals_admit";
     fn vulkan_finals_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rows: [u8]) -> u32 = "bf_vk_finals_render";
+    fn vulkan_beauty_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rgb: [u8]) -> u32 = "bf_vk_beauty_render";
     fn create() -> u64 = "bf_beauty_new";
     fn create_video() -> u64 = "bf_beauty_new_video";
     fn create_finals(motion_limit: u32) -> u64 = "bf_beauty_new_finals";
@@ -118,6 +119,7 @@ priv struct BlendBeauty {
     constrained_objects: u64 = 0
     animated_objects: u64 = 0
     unsupported_world: bool = false
+    strict_vulkan_beauty: bool = false
 }
 
 priv fn cuda_uuid(value: str) -> bool {
@@ -164,6 +166,7 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
         if (project || flag != "--camera") && flag != "--width" && flag != "--height" && flag != "--time" &&
            flag != "--spp" && flag != "--depth" && flag != "--threads" && flag != "--output" &&
            !(project && finals && (flag == "--backend" || flag == "--device")) &&
+           !(!finals && flag == "--backend") &&
            !(flag == "--exposure" && !finals) && !(flag == "--end" && finals) {
             if project { fail StageError { reason: "unsupported project finals option: $flag" } }
             fail StageError { reason: "unsupported native .blend beauty option: $flag" }
@@ -177,6 +180,9 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
         }
         if value.is_empty() { fail StageError { reason: "missing value for $flag" } }
         if flag == "--backend" {
+            if !finals && value != "cpu" && value != "vulkan" && value != "vulkan-software" {
+                fail StageError { reason: "Beauty --backend expects cpu, vulkan or vulkan-software" }
+            }
             result.backend = match value {
                 "cpu" => .Cpu,
                 "cuda" => .Cuda,
@@ -213,6 +219,9 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
         }
         if flag == "--output" { result.preview.output = value.clone() }
     }
+    if !finals && finals_vulkan(result.backend) && seen.contains("--threads") {
+        fail StageError { reason: "Vulkan Beauty does not accept --threads" }
+    }
     if project {
         let cuda = result.backend is .Cuda
         if cuda && (!cuda_uuid(result.device) || seen.contains("--threads")) {
@@ -243,12 +252,12 @@ priv fn render_blend_beauty(path: str, options: BeautyOptions)
     let handle = BeautyCpu.create()
     if handle == 0 { fail StageError { reason: "unable to allocate beauty scene" } }
     defer BeautyCpu.destroy(handle)
-    render_blend_mode(data, options.preview, handle, options.tuning)?
+    render_blend_mode(data, options.preview, handle, options.tuning, options.backend)?
 }
 
 priv fn stage_blend_beauty(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } {
     if argv.len() < 3 {
-        std.sys.Stdio.eprintln("usage: bloodforge stage beauty FILE.blend [--camera NAME] [--width W] [--height H] [--spp N] [--depth N] [--threads 1..64 (default: auto)] [--exposure STOPS] -o OUT.png")
+        std.sys.Stdio.eprintln("usage: bloodforge stage beauty FILE.blend [--backend cpu|vulkan|vulkan-software] [--camera NAME] [--width W] [--height H] [--spp N] [--depth N] [--threads 1..64 (CPU only; default: auto)] [--exposure STOPS] -o OUT.png")
         return 2
     }
     let path = argv[2]

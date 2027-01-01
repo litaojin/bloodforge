@@ -204,7 +204,7 @@ priv fn blend_preview_scene(data: [u8], ctx: BlendContext) -> (BlendBlock, Blend
 }
 
 priv fn blend_preview_links(data: [u8], ctx: BlendContext, scene_block: BlendBlock, scene: BlendRecord,
-                            layer: Option<BlendRecord>) -> Vec<BlendLink> fails { StageError } {
+                            layer: Option<BlendRecord>, strict_beauty: bool = false) -> Vec<BlendLink> fails { StageError } {
     if ctx.blocks.version is .V45 {
         if layer is .Some(row) {
             let bases = blend_list(data, ctx.dna, row, "object_bases")?
@@ -213,7 +213,7 @@ priv fn blend_preview_links(data: [u8], ctx: BlendContext, scene_block: BlendBlo
     }
     let layers = if layer is .Some(row) { blend_list(data, ctx.dna, row, "layer_collections")? }
                  else { BlendList { first: 0, last: 0 } }
-    blend_collection_links(data, ctx, scene_block.owner, scene, layers, false)?
+    blend_collection_links(data, ctx, scene_block.owner, scene, layers, false, strict_beauty)?
 }
 
 priv fn blend_require_camera_less(data: [u8], ctx: BlendContext, owner: u64,
@@ -292,20 +292,22 @@ priv fn blend_snapshot_camera_world(data: [u8], ctx: BlendContext, cb: BlendBloc
     world
 }
 
-priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuning: BeautyTuning)
+priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuning: BeautyTuning, backend: FinalsBackend = .Cpu)
     needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
     let output = options.output
-    if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
+    let compute = finals_vulkan(backend)
+    if !compute && std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
     let ctx = blend_context(data, true)?
     let legacy = ctx.blocks.version is .V45
     let (scene_block, scene, layer) = blend_saved_scene(data, ctx)?
-    let links = blend_preview_links(data, ctx, scene_block, scene, layer)?
+    let links = blend_preview_links(data, ctx, scene_block, scene, layer, compute)?
     let camera_addr = blend_pointer(data, ctx.dna, scene, "camera")?
     let saved_camera: Option<(BlendBlock, BlendObject)> = if options.fixed_camera.is_some() {
         blend_require_camera_less(data, ctx, scene_block.owner, scene, camera_addr)?
         .None
     } else { .Some(blend_saved_snapshot_camera(data, ctx, links, camera_addr, options.camera)?) }
     let r = blend_embedded(ctx.dna, scene, "r", "RenderData")?
+    if compute { vulkan_beauty_scene(data, ctx, scene_block, scene, r, layer)? }
     let (width, height) = blend_snapshot_size(data, ctx.dna, r, options)?
     let trace = handle != 0 && !options.color
     if trace && width*height*tuning.spp*tuning.depth > 1000000000 {
@@ -317,6 +319,15 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let aspect = width.to_f64()*xasp/(height.to_f64()*yasp)
     let matrices: Map<u64, BlendWorld> = Map.new()
     let (camera, world, name) = if saved_camera is .Some((cb, object)) {
+        if compute {
+            vulkan_beauty_object(data, ctx, blend_record(ctx.dna, cb, "Object")?)?
+            let .Some(index) = object.data_block else { fail vulkan_beauty_error("requires local Camera data") }
+            let cam = blend_record(ctx.dna, ctx.blocks.rows[index], "Camera")?
+            let dof = blend_embedded(ctx.dna, cam, "dof", "CameraDOFSettings")?
+            if blend_pointer(data, ctx.dna, cam, "adt")? != 0 || (blend_integer(data, ctx.dna, dof, "flag")? & 1) != 0 {
+                fail vulkan_beauty_error("camera optics animation/drivers and depth of field are not supported")
+            }
+        }
         let optics = blend_snapshot_camera(data, ctx, object, aspect)?
         let pose = blend_snapshot_camera_world(data, ctx, cb, object, mut matrices)?
         (optics, move pose, object.name.clone())
@@ -352,7 +363,7 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
     let corner_limit = if fixed { BLEND_FIXED_FACE_CORNERS } else { BLEND_FACE_CORNERS }
     if legacy || fixed { raster.tessellation_left = .Some(BLEND_VIDEO_GEOMETRY_WORK) }
     let material_output = if options.color { blend_color_output(data, ctx.dna, r) } else { BlendOutputPolicy.Cycles }
-    let beauty = BlendBeauty { handle, material_output }
+    let beauty = BlendBeauty { handle, material_output, strict_vulkan_beauty: compute }
     let color_draw = StaticColorDraw { handle }
     let stats = BlendPreviewStats {}
     let preview_kind = if options.color { "color" } else if trace { "beauty" } else { "clay" }
@@ -377,8 +388,25 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
             continue
         }
         let object = blend_record(ctx.dna, b, "Object")?
-        if (blend_integer(data, ctx.dna, object, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 { continue }
+        let restrict = blend_integer(data, ctx.dna, object, "restrictflag")?
+        if (restrict & BLEND_OBJECT_HIDE_RENDER) != 0 {
+            if compute && blend_pointer(data, ctx.dna, object, "adt")? != 0 {
+                fail vulkan_beauty_error("object animation/drivers are not supported, even on a render-hidden object")
+            }
+            continue
+        }
         let kind = blend_integer(data, ctx.dna, object, "type")?
+        if compute {
+            vulkan_beauty_object(data, ctx, object)?
+            if kind == 1 && (restrict & 2040) != 0 {
+                fail vulkan_beauty_error("nondefault per-ray visibility, holdout and shadow catchers are not supported")
+            }
+            if kind != 0 && kind != 1 && kind != 10 && kind != 11 {
+                fail vulkan_beauty_error("only local static mesh geometry is supported")
+            }
+            // Refuse at the terminal gate, before device open, after checking material admission.
+            if kind == 10 { beauty.unsupported_lights += 1; continue }
+        }
         if trace {
             beauty_notes(data, ctx, object, mut beauty)
             if kind == 10 {
@@ -436,6 +464,12 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
         }
         let addr = blend_pointer(data, ctx.dna, object, "data")?
         let mesh = blend_id(data, ctx, addr, BLEND_ME, "mesh")?
+        if compute {
+            let mesh_row = blend_record(ctx.dna, mesh, "Mesh")?
+            if blend_pointer(data, ctx.dna, mesh_row, "key")? != 0 || (blend_pointer(data, ctx.dna, mesh_row, "adt") ?? 0) != 0 {
+                fail vulkan_beauty_error("mesh shape keys, animation and drivers are not supported")
+            }
+        }
         if mesh.code == BLEND_LINK_PLACEHOLDER {
             skipped_linked += 1
             if legacy {
@@ -498,6 +532,21 @@ priv fn render_blend_mode(data: [u8], options: PreviewOptions, handle: u64, tuni
             std.sys.Stdio.eprintln("bloodforge stage: Blender scene $scene_name, view layer $layer_name, saved frame $frame, subframe $subframe (authored state only)")
         }
         let sky = beauty_world(data, ctx, scene, mut beauty)?
+        if compute {
+            if beauty.unsupported_lights != 0 { fail vulkan_beauty_error("visible Blender light objects are not supported") }
+            if beauty.unsupported_world || sky.lighting.gradient || sky.camera.gradient {
+                fail vulkan_beauty_error("requires a supported constant World or no World")
+            }
+            if stats.omitted_faces != 0 || beauty.volumes != 0 || beauty.fallback_shaders != 0 || beauty.partial_shaders != 0 ||
+               beauty.fallback_colors != 0 || stats.bad_polys != 0 || beauty.degenerate_triangles != 0 || skipped_linked != 0 {
+                fail vulkan_beauty_error("requires opaque, untextured surfaces without shader/geometry fallbacks or omitted faces")
+            }
+            if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
+            let image = vulkan_beauty_image(handle, camera, world, width, height, tuning, sky, backend)?
+            publish_bytes(output, preview_png(image))?
+            std.sys.Stdio.eprintln("bloodforge stage: Blender Vulkan Beauty compute path trace ($name; saved frame $frame; $width x $height; ${tuning.spp} spp, depth ${tuning.depth}): ${stats.meshes} mesh objects, ${stats.triangles} triangles")
+            return
+        }
         let image = beauty_render(handle, camera, world, width, height, tuning, sky)?
         publish_bytes(output, preview_png(image))?
         std.sys.Stdio.eprintln("bloodforge stage: Blender native CPU BVH path trace ($name; saved frame $frame; $width x $height; ${tuning.spp} spp, depth ${tuning.depth}): ${stats.meshes} mesh objects, ${stats.triangles} triangles, ${beauty.degenerate_triangles} degenerate triangles, ${stats.bad_polys} degenerate/untessellated polygons, ${stats.unsupported} unsupported objects skipped")
