@@ -85,24 +85,35 @@ priv fn blend_video_sun_sample(data: [u8], ctx: BlendContext, object: BlendBlock
     if power > 1e12 { fail blend_video_error("$name: Sun energy/exposure is outside preview limits") }
     for c in rgb { if c < 0.0 || c > 1.0 { fail blend_video_error("$name: Sun linear RGB must be in [0, 1]") } }
     let world = blend_local_matrix(data, dna, ob)?
-    // Blender emits along local -Z; EGL takes the opposite, toward the source.
+    // Blender emits along local -Z; preview shaders take the opposite, toward the source.
     let m = world.rows
     let z = normalize([m[0][2], m[1][2], m[2][2], 0.0])?
     [z[0], z[1], z[2], power*rgb[0], power*rgb[1], power*rgb[2]]
 }
 
-priv fn blend_video_sun(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, mut admission: BlendVideoAdmission)
+priv fn blend_video_sun(data: [u8], ctx: BlendContext, links: Vec<BlendLink>, strict_lights: bool, mut admission: BlendVideoAdmission)
     -> Option<[f64; 6]> fails { StageError } {
     let selected: Option<(BlendBlock, BlendBlock)> = .None
     for link in links {
         let object = blend_id(data, ctx, link.address, BLEND_OB, "object")?
         let ob = blend_record(ctx.dna, object, "Object")?
         if blend_integer(data, ctx.dna, ob, "type")? != 10 { continue }
+        if strict_lights {
+            let hidden = (blend_integer(data, ctx.dna, ob, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0
+            if hidden && blend_pointer(data, ctx.dna, ob, "adt")? == 0 { continue }
+            blend_video_admission_object(mut admission, object)
+        }
         let address = blend_pointer(data, ctx.dna, ob, "data")?
-        if address == 0 { continue }
+        if address == 0 {
+            if strict_lights { fail blend_video_error("Vulkan lit Color supports no authored lights other than one eligible saved Sun") }
+            continue
+        }
         let lamp = blend_id(data, ctx, address, BLEND_LA, "light data")?
         let row = blend_record(ctx.dna, lamp, "Lamp")?
-        if blend_integer(data, ctx.dna, row, "type")? != 1 { continue }
+        if blend_integer(data, ctx.dna, row, "type")? != 1 {
+            if strict_lights { fail blend_video_error("Vulkan lit Color supports no authored lights other than one eligible saved Sun") }
+            continue
+        }
         if (blend_integer(data, ctx.dna, ob, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0 {
             // A saved hide_render value cannot establish a static omission if
             // the object has animation or drivers during the sampled interval.

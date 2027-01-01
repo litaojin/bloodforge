@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "preview_material.h"
+#include "preview_sun.h"
 
 typedef void *EH;
 typedef unsigned uint;
@@ -505,15 +506,9 @@ uint32_t bf_egl_triangle(uint64_t id,uint64_t scene,const double *a,size_t n,uin
 uint32_t bf_egl_sun(uint64_t id,const double *values,size_t n) {
     Egl *e=(Egl *)(uintptr_t)id;
     if (n!=6 || (e->uploaded && !e->authored_light)) return 0;
-    double length=hypot(hypot(values[0],values[1]),values[2]);
-    if (!(length>0 && isfinite(length))) return 0;
     double direction[3];
     float radiance[3];
-    for (int i=0;i<3;++i) {
-        if (!(values[3+i]>=0 && isfinite(values[3+i]))) return 0;
-        direction[i]=values[i]/length;
-        radiance[i]=(float)fmin(values[3+i],FLT_MAX/4);
-    }
+    if (!bf_preview_sun(values,direction,radiance)) return 0;
     if (!e->authored_light || memcmp(e->toward_light,direction,sizeof(direction)) ||
         memcmp(e->radiance,radiance,sizeof(radiance))) {
         memcpy(e->toward_light,direction,sizeof(direction));
@@ -551,17 +546,7 @@ static int light_projection(const Egl *e,float matrix[16]) {
     // Three perpendicular axes. Keep light-facing geometry nearest in Z.
     double axis[3][3]={{1,0,-LIGHT_X},{-LIGHT_X*LIGHT_Y,1+LIGHT_X*LIGHT_X,-LIGHT_Y},
                        {-LIGHT_X,-LIGHT_Y,-1}};
-    if (e->authored_light) {
-        double x=-e->toward_light[0], y=-e->toward_light[1], z=-e->toward_light[2];
-        axis[2][0]=x; axis[2][1]=y; axis[2][2]=z;
-        // Cross with a world axis that is not nearly parallel to the light.
-        const int use_y=fabs(y)<.9;
-        const double right[3]={use_y ? z : 0, use_y ? 0 : -z, use_y ? -x : y};
-        memcpy(axis[0],right,sizeof(right));
-        axis[1][0]=y*right[2]-z*right[1];
-        axis[1][1]=z*right[0]-x*right[2];
-        axis[1][2]=x*right[1]-y*right[0];
-    }
+    if (e->authored_light) bf_preview_sun_axes(e->toward_light,axis);
     for (int j=0;j<3;++j) {
         double lo=e->count ? DBL_MAX : -1,hi=e->count ? -DBL_MAX : 1;
         for (uint i=0;!e->model_count && i<e->count;++i) {
@@ -587,9 +572,7 @@ static int light_projection(const Egl *e,float matrix[16]) {
                 if (x>hi) hi=x;
             }
         }
-        const double inv=1/fmax((hi-lo)*.501, .00001);
-        for (int k=0;k<3;++k) matrix[4*k+j]=(float)(axis[j][k]*inv);
-        matrix[12+j]=(float)(-(hi+lo)*.5*inv);
+        bf_preview_sun_fit(axis[j],lo,hi,matrix,j);
     }
     matrix[3]=matrix[7]=matrix[11]=0;
     matrix[15]=1;

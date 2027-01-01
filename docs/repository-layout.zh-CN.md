@@ -95,9 +95,9 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/blend_video_camera45.blood`](../core/blend_video_camera45.blood) | 采样 4.5 相机姿态与光学参数。 |
 | [`core/blend_video_curve.blood`](../core/blend_video_curve.blood) | 准备曲线动画预览。 |
 | [`core/blend_video_preflight.blood`](../core/blend_video_preflight.blood) | 报告预览准入结果而不绘图。 |
-| [`core/blend_video_vulkan_lit.blood`](../core/blend_video_vulkan_lit.blood) | 为 Vulkan 光照视频准备符合准入的 Blender 场景。 |
-| [`core/blend_video_sun.blood`](../core/blend_video_sun.blood) | 读取保存的预览太阳光。 |
+| [`core/blend_video_sun.blood`](../core/blend_video_sun.blood) | 为 EGL 与 Vulkan 检查并读取保存的预览太阳光。 |
 | [`core/blend_video_tracks.blood`](../core/blend_video_tracks.blood) | 解析视频动画轨道。 |
+| [`core/blend_video_vulkan_lit.blood`](../core/blend_video_vulkan_lit.blood) | 为 Vulkan 光照视频准备符合准入的 Blender 场景。 |
 | [`core/blend_video_workers.blood`](../core/blend_video_workers.blood) | 调度双帧 CPU 预览。 |
 | [`core/finals_exr.blood`](../core/finals_exr.blood) | 编码线性 EXR 帧与元数据。 |
 | [`core/glb_read.blood`](../core/glb_read.blood) | 解析 GLB 容器、遍历活动场景并生成检查报告。 |
@@ -123,6 +123,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/mesh_bevel.c`](../core/native/mesh_bevel.c) | 生成倒角网格几何。 |
 | [`core/native/preview_egl.c`](../core/native/preview_egl.c) | 创建 EGL 上下文、上传几何并绘制光照与阴影。 |
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | 原生预览材质定义。 |
+| [`core/native/preview_sun.h`](../core/native/preview_sun.h) | EGL 与 Vulkan 共用的太阳光方向、辐亮度与世界空间阴影范围计算。 |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Linux 可选 Vulkan 白模光栅化、设备选择及 RGB 像素回读。 |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Vulkan 模块的版本化接口与状态码。 |
 | [`core/native/preview_vulkan_lit.h`](../core/native/preview_vulkan_lit.h) | 配置 Vulkan 方向光和阴影渲染。 |
@@ -238,7 +239,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/fixtures/author_video_bevel_texture.py`](../core/tests/fixtures/author_video_bevel_texture.py) | 生成 video bevel texture 测试场景。 |
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | 生成 video poly 测试场景。 |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | 生成 video quad 测试场景。 |
-| [`core/tests/fixtures/author_vulkan_blend_lit.py`](../core/tests/fixtures/author_vulkan_blend_lit.py) | 生成 Vulkan 光照预览和切镜测试场景。 |
+| [`core/tests/fixtures/author_vulkan_blend_lit.py`](../core/tests/fixtures/author_vulkan_blend_lit.py) | 生成 Vulkan 光照预览、保存的太阳光和切镜测试场景。 |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | 没有有效光源的测试场景。 |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | beauty decode exhausted 的 Blender 测试输入。 |
 | [`core/tests/fixtures/beauty-indirect.blend`](../core/tests/fixtures/beauty-indirect.blend) | 验证发光几何间接照明的测试场景。 |
@@ -412,8 +413,8 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | 命令行回归测试：video45。 |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | 验证 Vulkan `.blend` 深度、场景单位、切镜、首个不透明表面及失败清理。 |
-| [`core/tests/test_vulkan_blend_lit.py`](../core/tests/test_vulkan_blend_lit.py) | 验证 Vulkan `.blend` 方向光、阴影、切镜和失败清理。 |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | 验证 Vulkan `.blend` 物体 ID、保存的标签、共享网格、首个不透明表面、截取及失败清理。 |
+| [`core/tests/test_vulkan_blend_lit.py`](../core/tests/test_vulkan_blend_lit.py) | 验证 Vulkan `.blend` 内置光、保存的太阳光、EGL 对照、阴影、切镜和失败清理。 |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模 MP4 的动画、截取、时间戳、准入及失败清理。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | 检查 Vulkan 彩色静帧的材质、打包纹理 UV、遮挡、等待故障、禁止覆盖及 CPU 字节一致性。 |

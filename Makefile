@@ -42,7 +42,7 @@ vulkan-module:
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_shadow_vert -o "$(VULKAN_GEN)/lit_shadow_vert.h" core/native/shaders/lit_shadow.vert
 	# Keep the module and its Vulkan loader dependency resident if a submission must be quarantined.
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -shared $(VULKAN_CPPFLAGS) \
-		-I"$(VULKAN_GEN)" core/native/preview_vulkan.c -Wl,-z,defs,-z,nodelete $(VULKAN_LIBS) -o "$(VULKAN_OUT)/bloodforge-vulkan-v1.so.new"
+		-I"$(VULKAN_GEN)" core/native/preview_vulkan.c -Wl,-z,defs,-z,nodelete $(VULKAN_LIBS) -lm -o "$(VULKAN_OUT)/bloodforge-vulkan-v1.so.new"
 	mv "$(VULKAN_OUT)/bloodforge-vulkan-v1.so.new" "$(VULKAN_OUT)/bloodforge-vulkan-v1.so"
 
 # Independent optional finals module; do not couple it to the raster ABI.

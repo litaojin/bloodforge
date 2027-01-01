@@ -83,6 +83,10 @@ Strict hardware EGL was validated on NVIDIA GB10 and RTX 4090 on the [fixed Autu
 
 #### Blender 5.2 saved Sun / Blender 5.2 保存的太阳光
 
+The [bounded Vulkan lit MP4 route](vulkan-clay.md#saved-blender-lit-color-mp4-first-slice) also uses these Sun rules. Unlike EGL, it refuses other render-visible light types and keeps its static opaque base-mesh and solid-material limits.
+
+[受限的 Vulkan 光照 MP4 路径](vulkan-clay.md#saved-blender-lit-color-mp4-first-slice)也使用下列太阳光规则。与 EGL 不同，Vulkan 拒绝其他可见灯型，仍仅接受静态不透明基础网格和纯色材质。
+
 On Linux, Blender 5.2 raw and Zstandard `.blend` files can supply one saved Sun to `stage video --lit-color --backend egl|egl-software`. The Sun must be local and render-visible in the saved scene and view layer. Other light types remain ignored. With no visible Sun, the built-in preview light is unchanged. A Sun with zero energy still replaces the built-in light and contributes no direct light. Two or more visible Suns (even if they share light data or one has zero energy) are ambiguous and fail. A statically render-hidden Sun is ignored; one saved hidden but with Object animation or drivers is refused because it can become visible.
 
 Use an unparented Sun with no constraints or animation/drivers on the Object, light data or light shader. Set **Angle** to zero and keep **Cast Shadow**, **Normalize**, the default contribution factors and per-ray flags, and the stock white Emission → Light Output graph (unit strength, active `All` target). Color temperature, custom attenuation, shadow jitter, light/shadow linking, and nondefault light shaders are refused. `stage preflight` uses the same scene checks without opening EGL. An unsupported selected Sun is not replaced with the default light. Blender 4.5 lit videos, project inputs, CPU previews, still Beauty, data passes and finals keep their existing behavior.

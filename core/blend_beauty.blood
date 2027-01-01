@@ -8,7 +8,7 @@ extern service BeautyCpu {
     fn vulkan_ids_open(backend: u32, w: u32, h: u32, mut handle: [u64], mut info: [u8]) -> u32 = "bf_vulkan_ids_open";
     fn vulkan_normals_open(backend: u32, w: u32, h: u32, mut handle: [u64], mut info: [u8]) -> u32 = "bf_vulkan_normals_open";
     fn vulkan_color_open(backend: u32, w: u32, h: u32, scene: u64, images: [u32], mut handle: [u64], mut info: [u8]) -> u32 = "bf_vulkan_color_open";
-    fn vulkan_lit_open(backend: u32, width: u32, height: u32, vertices: [f32], mut handle: [u64], mut info: [u8]) -> u32 = "bf_vulkan_lit_open";
+    fn vulkan_lit_open(backend: u32, width: u32, height: u32, vertices: [f32], sun: [f64], mut handle: [u64], mut info: [u8]) -> u32 = "bf_vulkan_lit_open";
     fn vulkan_frame(handle: u64, vertices: [f32], mut rgb: [u8], mut info: [u8]) -> u32 = "bf_vulkan_frame";
     fn vulkan_close(handle: u64) = "bf_vulkan_close";
     fn vulkan_exit_if_quarantined() = "bf_vulkan_exit_if_quarantined";

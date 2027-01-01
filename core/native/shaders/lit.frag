@@ -4,6 +4,10 @@ layout(location=1) flat in vec3 albedo;
 layout(location=0) out vec4 color;
 layout(push_constant) uniform Matrices { mat4 camera; mat4 light; } pc;
 layout(set=0, binding=0) uniform sampler2D shadowDepth;
+layout(constant_id=0) const float sunR = 0.0;
+layout(constant_id=1) const float sunG = 0.0;
+layout(constant_id=2) const float sunB = 0.0;
+layout(constant_id=3) const bool savedSun = false;
 
 // Four depth comparisons with bilinear weights, equivalent to EGL's linear
 // shadow compare without requiring optional D32 linear-filter support.
@@ -30,6 +34,7 @@ void main() {
     vec3 base = mix(albedo / 12.92, pow((albedo + 0.055) / 1.055, vec3(2.4)),
                     greaterThan(albedo, vec3(0.04045)));
     vec3 lit = base * (0.39 + 0.61 * sun);
+    if (savedSun) lit = min(base * (0.39 + vec3(sunR, sunG, sunB) * sun), vec3(1.0));
     color = vec4(mix(12.92 * lit, 1.055 * pow(lit, vec3(1.0 / 2.4)) - 0.055,
                      greaterThan(lit, vec3(0.0031308))), 1.0);
 }

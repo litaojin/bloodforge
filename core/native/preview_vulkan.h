@@ -26,6 +26,7 @@
 /* Immutable world-space XYZ and RGB24-as-float. Open uploads and renders the
  * shadow map; draw takes a 16-float column-major GL-style camera matrix. */
 #define BF_VULKAN_LIT_SESSION_OPEN "bf_vulkan_lit_session_open_v1"
+#define BF_VULKAN_LIT_SUN_SESSION_OPEN "bf_vulkan_lit_sun_session_open_v1"
 #define BF_VULKAN_LIT_SESSION_DRAW "bf_vulkan_lit_session_draw_v1"
 #define BF_VULKAN_SESSION_DRAW "bf_vulkan_session_draw_v1"
 #define BF_VULKAN_SESSION_CLOSE "bf_vulkan_session_close_v1"
@@ -46,6 +47,10 @@ typedef uint32_t (*BfVulkanSessionOpen)(uint32_t backend, uint32_t width, uint32
     void **session, char *info);
 typedef uint32_t (*BfVulkanLitSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, void **session, char *info);
+/* Same as lit open, but with the six-double saved Sun packet: world-space
+ * XYZ toward source, then linear RGB radiance. Borrowed only during open. */
+typedef uint32_t (*BfVulkanLitSunSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
+    const float *vertices, uint64_t count, const double *sun, void **session, char *info);
 typedef uint32_t (*BfVulkanSessionDraw)(void *session, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, char *info);
 typedef void (*BfVulkanSessionClose)(void *session);
