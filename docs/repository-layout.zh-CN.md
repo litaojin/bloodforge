@@ -18,7 +18,7 @@ tools/            可选 Blender 交接工具及其测试
 ## 各部分如何协作
 
 1. 发布版程序从 [`core/main.blood`](../core/main.blood) 进入，可运行 `.bf` 脚本和分派原生 Stage 命令，不需要 Python。
-2. Stage 读取 `.blend`、`.bfs.json` 与 GLB。原生工程支持镜头表、审片、CPU 数据通道、CPU 或可选 CUDA 终稿。EGL 负责光照预览，FFmpeg 编码 MP4。Linux 源码构建可为 `.blend` 白模静帧显式启用 Vulkan。
+2. Stage 读取 `.blend`、`.bfs.json` 与 GLB。原生工程支持镜头表、审片、CPU 数据通道、CPU 或可选 CUDA 终稿。EGL 负责光照预览，FFmpeg 编码 MP4。Linux 源码构建可为 `.blend` 和原生工程的白模静帧显式启用 Vulkan，也可试用仅在 llvmpipe 上验证过、适用范围有限的 Vulkan 单帧工程终稿。
 3. 源码目录下的 [`bloodforge` 启动脚本](../bloodforge)将参数原样传给 `make` 生成的 `bin/bloodforge`。Python 仅用于测试、测试数据工具和单独运行的 Blender 交接工具。
 
 所有受支持的场景和渲染流程都不需要 `bpy`。
@@ -116,6 +116,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/beauty.c`](../core/native/beauty.c) | 进程内 CPU BVH 路径追踪器。 |
 | [`core/native/beauty_cuda.h`](../core/native/beauty_cuda.h) | 加载可选 CUDA 模块。 |
 | [`core/native/beauty_trace.h`](../core/native/beauty_trace.h) | CPU 和设备共用的追踪例程。 |
+| [`core/native/beauty_vulkan_finals.h`](../core/native/beauty_vulkan_finals.h) | 加载可选 Vulkan 终稿模块，记录模块标识供续跑校验。 |
 | [`core/native/cuda_abi.h`](../core/native/cuda_abi.h) | 带版本的 CUDA 模块接口。 |
 | [`core/native/finals.cu`](../core/native/finals.cu) | 工程追踪 CUDA 内核与设备检查。 |
 | [`core/native/mesh_bevel.c`](../core/native/mesh_bevel.c) | 生成倒角网格几何。 |
@@ -131,6 +132,7 @@ tools/            可选 Blender 交接工具及其测试
 |---|---|
 | [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | 输出平面灰度着色的 Vulkan 白模片元着色器。 |
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | 接收主机投影坐标及反向深度的 Vulkan 白模顶点着色器。 |
+| [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan 计算着色器：生成摄影机射线、遍历 BVH 并计算两次反弹的光传输。 |
 
 ## `core/native/vendor`
 
@@ -138,6 +140,13 @@ tools/            可选 Blender 交接工具及其测试
 |---|---|
 | [`core/native/vendor/README.md`](../core/native/vendor/README.md) | 解码器来源及本地内存限制修改。 |
 | [`core/native/vendor/stb_image.h`](../core/native/vendor/stb_image.h) | 随源码分发的 PNG/JPEG 解码器，内含上游许可证。 |
+
+## `core/native`（续）
+
+| 文件 | 用途 |
+|---|---|
+| [`core/native/vulkan_finals.c`](../core/native/vulkan_finals.c) | 可选 Linux Vulkan 终稿模块：选择设备、提交计算并读回浮点结果。 |
+| [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | 带版本的 Vulkan 终稿接口及主机与着色器的数据布局。 |
 
 ## `core`（续）
 
@@ -389,8 +398,10 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | 命令行回归测试：video45。 |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
+| [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | 检查软件 Vulkan 终稿的准入、EXR 读回、续跑和错误处理。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |
+| [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | 测试 Vulkan 内存分配上限和栅栏等待故障的注入模块。 |
 
 ## `docs`
 
@@ -406,6 +417,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | 在精简环境验证解包后的 Linux 候选程序。 |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | 验证候选程序的完整镜头输出。 |
 | [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧的构建、运行、数值范围和模式限制。 |
+| [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | 实验性 Vulkan 工程终稿的构建和测试说明，注明单帧限制及仅验证软件设备。 |
 
 ## `examples/autumn`
 

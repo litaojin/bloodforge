@@ -18,7 +18,7 @@ tools/            Optional Blender handoff and its tests
 ## How the pieces fit together
 
 1. The release executable starts in [`core/main.blood`](../core/main.blood). It runs `.bf` scripts and dispatches native Stage commands without Python.
-2. Stage reads `.blend`, `.bfs.json` and GLB. Native projects support shot lists, review, CPU data passes and CPU or optional CUDA finals. EGL handles lit previews; FFmpeg encodes MP4. Linux source builds can opt into Vulkan for `.blend` Clay stills.
+2. Stage reads `.blend`, `.bfs.json` and GLB. Native projects support shot lists, review, CPU data passes and CPU or optional CUDA finals. EGL handles lit previews; FFmpeg encodes MP4. Linux source builds can opt into Vulkan for `.blend` and project Clay stills, and for a narrow, experimental single-frame project finals route verified only on llvmpipe.
 3. The source-tree [`bloodforge` launcher](../bloodforge) forwards arguments to `bin/bloodforge` built by `make`. Python is used only for tests, fixture tooling, and the separately invoked Blender handoff.
 
 Supported scene and rendering workflows do not require `bpy`.
@@ -116,6 +116,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/beauty.c`](../core/native/beauty.c) | In-process CPU BVH path tracer. |
 | [`core/native/beauty_cuda.h`](../core/native/beauty_cuda.h) | Load the optional CUDA module. |
 | [`core/native/beauty_trace.h`](../core/native/beauty_trace.h) | Shared CPU and device tracing routines. |
+| [`core/native/beauty_vulkan_finals.h`](../core/native/beauty_vulkan_finals.h) | Load the optional Vulkan finals module and identify it for resume. |
 | [`core/native/cuda_abi.h`](../core/native/cuda_abi.h) | Versioned CUDA module interface. |
 | [`core/native/finals.cu`](../core/native/finals.cu) | CUDA project tracing kernels and device checks. |
 | [`core/native/mesh_bevel.c`](../core/native/mesh_bevel.c) | Generate beveled mesh geometry. |
@@ -131,6 +132,7 @@ Supported scene and rendering workflows do not require `bpy`.
 |---|---|
 | [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | Vulkan Clay fragment shader for flat grayscale output. |
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | Vulkan Clay vertex shader for host-projected positions and reverse depth. |
+| [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan compute shader for camera rays, BVH traversal, and two-bounce transport. |
 
 ## `core/native/vendor`
 
@@ -138,6 +140,13 @@ Supported scene and rendering workflows do not require `bpy`.
 |---|---|
 | [`core/native/vendor/README.md`](../core/native/vendor/README.md) | Decoder provenance and local memory-limit changes. |
 | [`core/native/vendor/stb_image.h`](../core/native/vendor/stb_image.h) | Vendored PNG/JPEG decoder with upstream license. |
+
+## `core/native` (continued)
+
+| File | Purpose |
+|---|---|
+| [`core/native/vulkan_finals.c`](../core/native/vulkan_finals.c) | Optional Linux Vulkan finals device selection, compute dispatch, and float readback. |
+| [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | Versioned Vulkan finals interface and host/shader data layout. |
 
 ## `core` (continued)
 
@@ -389,8 +398,10 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | CLI regression checks: video45. |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
+| [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | Checks software Vulkan finals admission, EXR readback, resume, and failure handling. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |
+| [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | Test shim for Vulkan allocation limits and fence failures. |
 
 ## `docs`
 
@@ -406,6 +417,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | Check an unpacked Linux candidate in a minimal userland. |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | Exercise the candidate on a complete shot. |
 | [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay stills; explains numeric and render-mode limits. |
+| [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | Build and test experimental Vulkan project finals; documents the single-frame limits and software-only verification. |
 
 ## `examples/autumn`
 

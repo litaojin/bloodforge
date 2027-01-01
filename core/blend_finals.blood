@@ -203,7 +203,12 @@ priv fn finals_trace(handle: u64, camera: [f64; 47], options: BeautyOptions)
     let bytes = (8+12*w)*h
     let rows = Vec.filled<u8>(bytes, 0)
     let tuning = options.tuning
-    if !options.device.is_empty() {
+    if finals_vulkan(options.backend) {
+        if BeautyCpu.vulkan_finals_render(handle, camera, w.to_u32(), h.to_u32(), tuning.spp.to_u32(), tuning.depth.to_u32(),
+                                          mut rows.items.slice_mut(0, bytes)) == 0 {
+            fail job_error(true, "Vulkan compute render failed; no CPU fallback")
+        }
+    } else if options.backend is .Cuda {
         if BeautyCpu.cuda_render(handle, camera, w.to_u32(), h.to_u32(), tuning.spp.to_u32(), tuning.depth.to_u32(),
                                  mut rows.items.slice_mut(0, bytes)) == 0 {
             fail job_error(true, "CUDA render failed; no CPU fallback")
@@ -372,7 +377,7 @@ priv fn render_finals(path: str, mut options: BeautyOptions)
 
 priv fn stage_finals(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } {
     if argv.len() < 3 {
-        std.sys.Stdio.eprintln("usage: bloodforge stage finals (FILE.blend | PROJECT.bfs.json --shots [--backend cpu | --backend cuda --device GPU-UUID]) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--spp N] [--depth N] [--threads N] (--probe | [--resume] -o DIRECTORY)")
+        std.sys.Stdio.eprintln("usage: bloodforge stage finals (FILE.blend | PROJECT.bfs.json --shots [--backend cpu | --backend cuda --device GPU-UUID | --backend vulkan | --backend vulkan-software]) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--spp N] [--depth N] [--threads N] (--probe | [--resume] -o DIRECTORY)")
         return 2
     }
     let path = argv[2]

@@ -5,6 +5,10 @@ extern service BeautyCpu {
     fn cuda_open(uuid: [u8], mut revision: [u8], lamps: u32) -> u32 = "bf_cuda_open";
     fn cuda_close() = "bf_cuda_close";
     fn cuda_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rows: [u8]) -> u32 = "bf_cuda_render";
+    fn vulkan_finals_open(software: u32, mut revision: [u8]) -> u32 = "bf_vk_finals_open";
+    fn vulkan_finals_close() = "bf_vk_finals_close";
+    fn vulkan_finals_admit(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32) -> u32 = "bf_vk_finals_admit";
+    fn vulkan_finals_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rows: [u8]) -> u32 = "bf_vk_finals_render";
     fn create() -> u64 = "bf_beauty_new";
     fn create_video() -> u64 = "bf_beauty_new_video";
     fn create_finals(motion_limit: u32) -> u64 = "bf_beauty_new_finals";
@@ -46,7 +50,20 @@ priv struct BeautyTuning {
     exposure: f64 = 0.0
 }
 
+@derive(Copy)
+priv enum FinalsBackend {
+    Cpu,
+    Cuda,
+    Vulkan,
+    VulkanSoftware,
+}
+
+priv fn finals_vulkan(backend: FinalsBackend) -> bool {
+    backend is .Vulkan || backend is .VulkanSoftware
+}
+
 priv struct BeautyOptions {
+    backend: FinalsBackend = .Cpu
     device: str = ""
     preview: PreviewOptions
     tuning: BeautyTuning
@@ -105,7 +122,6 @@ priv fn cuda_uuid(value: str) -> bool {
 }
 
 priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> BeautyOptions fails { StageError } {
-    let cuda = false
     let result = BeautyOptions { preview: PreviewOptions {}, tuning: BeautyTuning {} }
     let seen: Set<str> = Set.new()
     let i: u64 = 3
@@ -151,8 +167,13 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
         }
         if value.is_empty() { fail StageError { reason: "missing value for $flag" } }
         if flag == "--backend" {
-            if value != "cuda" && value != "cpu" { fail StageError { reason: "--backend expects cpu or cuda" } }
-            cuda = value == "cuda"
+            result.backend = match value {
+                "cpu" => .Cpu,
+                "cuda" => .Cuda,
+                "vulkan" => .Vulkan,
+                "vulkan-software" => .VulkanSoftware,
+                _ => fail StageError { reason: "--backend expects cpu, cuda, vulkan or vulkan-software" },
+            }
         }
         if flag == "--device" { result.device = value.clone() }
         if flag == "--camera" { result.preview.camera = value.clone() }
@@ -183,10 +204,14 @@ priv fn beauty_options(argv: Vec<str>, finals: bool, project: bool = false) -> B
         if flag == "--output" { result.preview.output = value.clone() }
     }
     if project {
+        let cuda = result.backend is .Cuda
         if cuda && (!cuda_uuid(result.device) || seen.contains("--threads")) {
             fail StageError { reason: "CUDA requires --device GPU-<full lowercase UUID> and no --threads" }
         }
         if !cuda && seen.contains("--device") { fail StageError { reason: "--device requires --backend cuda" } }
+        if finals_vulkan(result.backend) && seen.contains("--threads") {
+            fail StageError { reason: "Vulkan finals does not accept --threads" }
+        }
         if !result.preview.shots { fail StageError { reason: "project finals requires --shots" } }
         project_dimensions(mut result.preview, false)?
     }
