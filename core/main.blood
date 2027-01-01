@@ -349,8 +349,7 @@ priv fn parse_meshes(source: str, vertex_limit: u64) -> Scene fails { ScriptErro
     Scene { objects: move objects }
 }
 
-priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } {
-    let argv = std.os.args()
+priv fn run(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } {
     if argv.len() >= 2 && argv[0] == "stage" && argv[1] == "inspect" {
         return stage_inspect(argv)
     }
@@ -379,7 +378,7 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
         return stage_finals(argv)
     }
     if argv.len() != 1 {
-        std.sys.Stdio.eprintln("usage: bloodforge INPUT.bf | bloodforge stage <inspect|review|export|snapshot|video|preflight|beauty|finals> ...")
+        std.sys.Stdio.eprintln("usage: bloodforge INPUT.bf | bloodforge capabilities [--json] | bloodforge stage <inspect|review|export|snapshot|video|preflight|beauty|finals> ...")
         return 2
     }
     let path = argv[0]
@@ -410,5 +409,11 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proc
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, BeautyCpu, PreviewTextureRead, std.tasks.PoolTasks } { run() }
+    provide { std.sys.Host } {
+        let argv = std.os.args()
+        if argv.len() > 0 && argv[0] == "capabilities" {
+            provide { CapabilitiesNative } { return capabilities_cli(argv) }
+        }
+        provide { BeautyCpu, PreviewTextureRead, std.tasks.PoolTasks } { run(argv) }
+    }
 }

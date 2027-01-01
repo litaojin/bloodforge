@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "preview_egl.h"
 
 #ifdef __linux__
 #include <dlfcn.h>
@@ -332,16 +333,19 @@ static int has_extension(const char *list,const char *name) {
     return 0;
 }
 
-uint64_t bf_egl_open(uint32_t backend,uint32_t w,uint32_t h) {
+uint64_t bf_egl_open_with_status(uint32_t backend,uint32_t w,uint32_t h,BfEglOpenStatus *status) {
+    *status=BF_EGL_OPEN_FAILED;
     if ((backend!=1 && backend!=2) || !w || !h || w>8192 || h>8192) return 0;
     Egl *e=calloc(1,sizeof *e);
     if (!e) return 0;
     const char *failure="libEGL.so.1 or required EGL entry points unavailable";
+    *status=BF_EGL_OPEN_RUNTIME_UNAVAILABLE;
     e->lib=dlopen("libEGL.so.1",RTLD_NOW|RTLD_LOCAL);
     if (!e->lib) goto fail;
 #define LOAD_EGL(r,n,a) if (!(e->egl##n=(r (*)a)dlsym(e->lib,"egl" #n))) goto fail;
     EGL_API(LOAD_EGL)
 #undef LOAD_EGL
+    *status=BF_EGL_OPEN_DEVICE_UNAVAILABLE;
     uint (*devices)(int,EH *,int *)=(uint (*)(int,EH *,int *))e->eglGetProcAddress("eglQueryDevicesEXT");
     const char *(*query)(EH,int)=(const char *(*)(EH,int))e->eglGetProcAddress("eglQueryDeviceStringEXT");
     EH (*platform)(uint,void *,const int *)=(EH (*)(uint,void *,const int *))e->eglGetProcAddress("eglGetPlatformDisplayEXT");
@@ -400,11 +404,12 @@ uint64_t bf_egl_open(uint32_t backend,uint32_t w,uint32_t h) {
         if (e->glGetError()) goto next_device;
         failure="unable to allocate the EGL readback buffer";
         e->row=malloc((size_t)w*3);
-        if (!e->row) goto fail;
+        if (!e->row) { *status=BF_EGL_OPEN_FAILED; goto fail; }
         e->identity_len=snprintf(e->identity,sizeof e->identity,"%u/%d.%d/%s%c%s%c%s",
                                  backend,major,minor,version,0,renderer,0,node?node:"none");
         fprintf(stderr,"bloodforge stage: EGL %s %d.%d; OpenGL %s; renderer %s; DRM render node %s\n",
                 backend==1?"hardware":"software",major,minor,version,renderer,node?node:"none");
+        *status=BF_EGL_OPEN_OK;
         return (uintptr_t)e;
 next_device:
         release_display(e);
@@ -413,6 +418,11 @@ fail:
     fprintf(stderr,"bloodforge stage: %s\n",failure);
     bf_egl_close((uintptr_t)e);
     return 0;
+}
+
+uint64_t bf_egl_open(uint32_t backend,uint32_t w,uint32_t h) {
+    BfEglOpenStatus status;
+    return bf_egl_open_with_status(backend,w,h,&status);
 }
 
 static void *reserve(void *old,uint *capacity,uint size,uint limit,size_t stride) {
