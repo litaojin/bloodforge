@@ -37,6 +37,9 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
     viewport.pScissors = &rect;
     VkPipelineColorBlendStateCreateInfo blend = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
     VkGraphicsPipelineCreateInfo pipeline = *base;
+    VkPipelineVertexInputStateCreateInfo input = *base->pVertexInputState;
+    input.vertexAttributeDescriptionCount = 1; // Position only; preserve the camera stream stride.
+    pipeline.pVertexInputState = &input;
     pipeline.renderPass = s->shadow_pass;
     pipeline.stageCount = 1;
     pipeline.pStages = &stage;
@@ -48,9 +51,11 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE };
     VK(vkCreateSampler(d, &sampler, NULL, &s->shadow_sampler));
-    VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+    VkDescriptorPoolSize pool_sizes[] = {
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
+    };
     VkDescriptorPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &pool_size };
+        .maxSets = 1, .poolSizeCount = s->mode == RASTER_LIT_TEXTURE ? 2 : 1, .pPoolSizes = pool_sizes };
     VK(vkCreateDescriptorPool(d, &pool, NULL, &s->images_pool));
     VkDescriptorSetAllocateInfo set = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool = s->images_pool, .descriptorSetCount = 1, .pSetLayouts = &s->images_layout };
@@ -65,14 +70,14 @@ done:
     return result;
 }
 
-static int lit_shadow_projection(const float *verts, uint64_t count, const double *toward, float out[16])
+static int lit_shadow_projection(const float *verts, uint64_t count, uint32_t stride, const double *toward, float out[16])
 {
     // Fit against all world-space casters before any camera frustum is known.
     const double x = .36, y = -.25;
     double axes[3][3] = {{1, 0, -x}, {-x*y, 1+x*x, -y}, {-x, -y, -1}};
     if (toward) bf_preview_sun_axes(toward, axes);
     double lo[3] = {DBL_MAX, DBL_MAX, DBL_MAX}, hi[3] = {-DBL_MAX, -DBL_MAX, -DBL_MAX};
-    for (uint64_t i = 0; i < count; i += 4) {
+    for (uint64_t i = 0; i < count; i += stride) {
         const float *p = verts+i;
         if (!(p[3] >= 0 && p[3] <= 16777215 && p[3] == (uint32_t)p[3])) return 0;
         for (int k = 0; k < 3; ++k) if (!isfinite(p[k]) || fabsf(p[k]) > 1e12f) return 0;

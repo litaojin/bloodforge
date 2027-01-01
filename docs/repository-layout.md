@@ -146,6 +146,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | Projects geometry into the directional shadow map. |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | Writes the winning mesh ID into an unsigned integer attachment. |
 | [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | Passes the exact mesh definition ID alongside the clipped position and reversed depth. |
+| [`core/native/shaders/packed_images.glsl`](../core/native/shaders/packed_images.glsl) | Shared Vulkan packed-image atlas fetch and repeat-wrapped, linear-light bilinear filtering. |
 
 ## `core/native/vendor`
 

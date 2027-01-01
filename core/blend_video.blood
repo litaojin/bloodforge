@@ -678,7 +678,7 @@ priv fn blend_cache_video_topology(source: BlendVideoInput, item: BlendVideoObje
     }
     let uv_array: Option<MeshArray> = if !wants_uv { .None }
                                      else if generated is .Some(m) { m.uv }
-                                     else { blend_mesh_render_uv(data, ctx, mesh, a)? }
+                                     else { blend_mesh_render_uv(data, ctx, mesh, a, source.vulkan_lit)? }
     let slot_indices: Option<MeshArray> = if (masks_for_mesh.contains(true) && masks_for_mesh.len() > 1) ||
                                             color_slots.len() > 1 || data_slots.len() > 1 {
         if generated is .Some(m) { .Some(m.slots) }
@@ -741,7 +741,10 @@ priv fn blend_cache_video_topology(source: BlendVideoInput, item: BlendVideoObje
             }
         }
         let rgb = if color { BeautyCpu.base_rgb(beauty.handle, mat.plain, 0.0, 0.0) } else { 0 }
-        // CPU uses a material sampler; the Color shader indexes decoded images.
+        if source.vulkan_lit && mat.textured != 0 && uv_count == 0 {
+            fail blend_video_error("Vulkan lit Color packed texture requires a saved render UV layer")
+        }
+        // CPU and EGL use a material sampler; Vulkan indexes decoded images.
         let binding = if uv_count == 0 { 0 } else if beauty.preview_vulkan_color && mat.textured != 0 {
             let .Some(image) = beauty.material_images.lookup(mat.textured) else {
                 fail blend_video_error("missing decoded Color texture binding")
@@ -758,7 +761,10 @@ priv fn blend_cache_video_topology(source: BlendVideoInput, item: BlendVideoObje
                 corners[k] = corner.to_u32()
                 if textured != 0 {
                     for x in uv[corner] {
-                        if !std.f64.is_finite(x) || std.f64.abs(x) > 1e12 { textured = 0 }
+                        if !std.f64.is_finite(x) || std.f64.abs(x) > 1e12 {
+                            if source.vulkan_lit { fail blend_video_error("Vulkan lit Color saved render UV outside preview limits") }
+                            textured = 0
+                        }
                     }
                 }
             }
@@ -778,7 +784,8 @@ priv fn blend_prepare_video_geometry(move source: BlendVideoInput, color: bool, 
     -> Vec<BlendPreparedMesh> needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let masks: Map<u64, bool> = Map.new()
     let beauty = BlendBeauty { handle, material_output: source.material_output, preview_emission: source.ctx.blocks.version is .V45,
-                               workbench_diffuse: source.diffuse, preview_vulkan_color: vulkan_color }
+                               workbench_diffuse: source.diffuse, preview_vulkan_color: vulkan_color || source.vulkan_lit,
+                               strict_preview_texture: source.vulkan_lit }
     let prepared: Vec<BlendPreparedMesh> = []
     let bytes_left = BLEND_VIDEO_CACHE_BYTES
     let tessellation_left: Option<u64> = .Some(BLEND_VIDEO_GEOMETRY_WORK)

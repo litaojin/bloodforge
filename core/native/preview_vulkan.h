@@ -27,6 +27,7 @@
  * shadow map; draw takes a 16-float column-major GL-style camera matrix. */
 #define BF_VULKAN_LIT_SESSION_OPEN "bf_vulkan_lit_session_open_v1"
 #define BF_VULKAN_LIT_SUN_SESSION_OPEN "bf_vulkan_lit_sun_session_open_v1"
+#define BF_VULKAN_LIT_TEXTURE_SESSION_OPEN "bf_vulkan_lit_texture_session_open_v1"
 #define BF_VULKAN_LIT_SESSION_DRAW "bf_vulkan_lit_session_draw_v1"
 #define BF_VULKAN_SESSION_DRAW "bf_vulkan_session_draw_v1"
 #define BF_VULKAN_SESSION_CLOSE "bf_vulkan_session_close_v1"
@@ -34,6 +35,7 @@
 #define BF_VULKAN_MAX_FLOATS (1000000u * 3u * 4u)
 #define BF_VULKAN_COLOR_STRIDE 8u
 #define BF_VULKAN_NORMAL_STRIDE 6u
+#define BF_VULKAN_LIT_TEXTURE_STRIDE 7u
 #define BF_VULKAN_COLOR_MAX_FLOATS (1000000u * 3u * BF_VULKAN_COLOR_STRIDE)
 enum { BF_VK_OK = 0, BF_VK_MODULE_MISSING, BF_VK_NO_DEVICE, BF_VK_FAILED,
        BF_VK_MODULE_LOAD_FAILED, BF_VK_MODULE_BAD_ABI, BF_VK_MODULE_NO_SESSION, BF_VK_MODULE_NO_COLOR,
@@ -60,6 +62,11 @@ typedef void (*BfVulkanSessionClose)(void *session);
  * Sparse, 0-based image array; texels are top-first sRGB bytes. The module
  * copies all borrowed data before submitting any commands. */
 typedef struct { const uint8_t *rgb; uint32_t w, h; } BfVulkanColorImage;
+/* Lit vertex = existing XYZ/RGB24 followed by corner U/V and flat image ID
+ * (0 = solid). The optional Sun and sparse Color image table are borrowed. */
+typedef uint32_t (*BfVulkanLitTextureSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
+    const float *vertices, uint64_t count, const double *sun,
+    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info);
 /* The Color session copies immutable images on open, and uses the same draw
  * and close ABI as Clay. Future frames must only reference staged image IDs. */
 typedef uint32_t (*BfVulkanColorSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,

@@ -39,6 +39,8 @@ vulkan-module:
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_camera_normals_frag -o "$(VULKAN_GEN)/camera_normals_frag.h" core/native/shaders/camera_normals.frag
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_vert -o "$(VULKAN_GEN)/lit_vert.h" core/native/shaders/lit.vert
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_frag -o "$(VULKAN_GEN)/lit_frag.h" core/native/shaders/lit.frag
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 -DPACKED_TEXTURES=1 --vn bf_lit_texture_vert -o "$(VULKAN_GEN)/lit_texture_vert.h" core/native/shaders/lit.vert
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 -DPACKED_TEXTURES=1 --vn bf_lit_texture_frag -o "$(VULKAN_GEN)/lit_texture_frag.h" core/native/shaders/lit.frag
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_lit_shadow_vert -o "$(VULKAN_GEN)/lit_shadow_vert.h" core/native/shaders/lit_shadow.vert
 	# Keep the module and its Vulkan loader dependency resident if a submission must be quarantined.
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -shared $(VULKAN_CPPFLAGS) \

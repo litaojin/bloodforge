@@ -102,9 +102,15 @@ priv fn blend_uv_string(data: [u8], raw: BlendBlock) -> str fails { StageError }
 }
 
 priv fn blend_uv_array(data: [u8], ctx: BlendContext, mesh: BlendBlock, row: BlendRecord,
-                       attrs: Option<BlendBlock>, count: u64, corners: u64) -> Option<MeshArray> fails { StageError } {
+                       attrs: Option<BlendBlock>, count: u64, corners: u64, require_render: bool = false) -> Option<MeshArray> fails { StageError } {
     let .Some(rows) = attrs else { return .None }
     let name = blend_uv_name(data, ctx, mesh, row, "default_uv_map_attribute")?
+    // Strict lit admission does not guess from the editor-active layer or
+    // the first float2 attribute if the saved render binding is missing.
+    if require_render {
+        if name.is_empty() { return .None }
+        return blend_attribute(data, ctx, mesh, attrs, count, name, 3, 6, corners, 8)?
+    }
     let active = blend_uv_name(data, ctx, mesh, row, "active_uv_map_attribute")?
     let chosen = if !name.is_empty() { name.clone() } else { active.clone() }
     if !chosen.is_empty() { return blend_attribute(data, ctx, mesh, attrs, count, chosen, 3, 6, corners, 8)? }
@@ -322,10 +328,10 @@ priv fn blend_face_slots(data: [u8], ctx: BlendContext, mesh: BlendBlock, a: Ble
     } else { blend_attribute(data, ctx, mesh, a.attrs, a.attr_count, "material_index", 2, 3, a.nf, 4)? }
 }
 
-priv fn blend_mesh_render_uv(data: [u8], ctx: BlendContext, mesh: BlendBlock, a: BlendMeshArrays)
+priv fn blend_mesh_render_uv(data: [u8], ctx: BlendContext, mesh: BlendBlock, a: BlendMeshArrays, require_render: bool = false)
     -> Option<MeshArray> fails { StageError } {
     if ctx.blocks.version is .V45 { blend45_render_uv(data, ctx, mesh, a.row, a.nc)? }
-    else { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc)? }
+    else { blend_uv_array(data, ctx, mesh, a.row, a.attrs, a.attr_count, a.nc, require_render)? }
 }
 
 priv fn blend_draw_mesh(data: [u8], ctx: BlendContext, object: BlendBlock, mesh: BlendBlock, camera: PreviewCamera,
