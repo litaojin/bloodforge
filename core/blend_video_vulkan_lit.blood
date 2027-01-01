@@ -114,6 +114,7 @@ priv enum VulkanLitSource {
     Fixed,
     Sun([f64; 6]),
     Point([f64; 7]),
+    Mixed([f64; 6], [f64; 7]),
 }
 
 priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], light: VulkanLitSource, scene: u64, ids: [u32], project: bool, moving: bool = false) -> u64
@@ -121,7 +122,7 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], light: VulkanL
     let started = preview_timing_start(options.timings)
     let handles = Vec.filled<u64>(1, 0)
     let info = Vec.filled<u8>(320, 0)
-    let values: [f64; 7] = [0.0; 7]
+    let values: [f64; 13] = [0.0; 13]
     let count: u64 = match light {
         .Fixed => 0,
         .Sun(rgb) => {
@@ -129,8 +130,13 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], light: VulkanL
             6
         },
         .Point(packet) => {
-            values = packet
+            for i in 0..7 { values[i] = packet[i] }
             7
+        },
+        .Mixed(sun, point) => {
+            for i in 0..6 { values[i] = sun[i] }
+            for i in 0..7 { values[6+i] = point[i] }
+            13
         },
     }
     let tint: u32 = if project && !ids.is_empty() { 1 } else { 0 }
@@ -146,9 +152,13 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], light: VulkanL
     std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
     if project {
         let materials = if tint == 0 { "opaque solid materials only" } else { "opaque materials with projected base-color textures" }
-        let kind = if count == 7 { "point" } else { "directional" }
-        let motion = if count == 7 && moving { "project" } else { "static project" }
-        std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one $motion $kind light with world-space shadows; $materials")
+        if count == 13 {
+            std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one static project directional light and one static project point light with world-space shadows; $materials")
+        } else {
+            let kind = if count == 7 { "point" } else { "directional" }
+            let motion = if count == 7 && moving { "project" } else { "static project" }
+            std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one $motion $kind light with world-space shadows; $materials")
+        }
     } else if count == 6 {
         std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one saved Blender Sun with world-space shadows; no transparency shading")
     } else {

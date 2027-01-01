@@ -20,28 +20,29 @@ priv fn check_project_vulkan_lit_input_work(bytes: u64, frames: u64) fails { Sta
     }
 }
 
-priv fn project_vulkan_light(doc: std.json.DocNode, project: StageProject) -> (u64, bool, f64) fails { StageError } {
-    let index: Option<u64> = .None
-    let point = false
-    let range = 0.0
+priv fn project_vulkan_light(doc: std.json.DocNode, project: StageProject) -> ProjectEglLights fails { StageError } {
+    let lights = ProjectEglLights { sun: .None, point: .None, point_range: 0.0 }
     if doc.get("nodes") is .Some(rows) {
         let elems = rows.elems()
         while elems.next(rows) is .Some(row) {
             let .Some(light) = row.get("light") else { continue }
             let name = required_string(row, "name", "node")?
             let kind = required_string(light, "type", name)?
-            if index.is_some() || (kind != "directional" && kind != "point") {
-                fail StageError { reason: "project Vulkan lit Color requires one static directional light or one point light; no other lights" }
+            let .Some(index) = project.indices.lookup(name) else { fail StageError { reason: "light has no stage node" } }
+            if kind == "directional" && lights.sun.is_none() {
+                lights.sun = .Some(index)
+            } else if kind == "point" && lights.point.is_none() {
+                lights.point = .Some(index)
+                lights.point_range = number_or(light, "range", 0.0, name)?
+            } else {
+                fail StageError { reason: "project Vulkan lit Color requires one static directional light, one point light, or one of each (both static); no other lights" }
             }
-            index = project.indices.lookup(name)
-            point = kind == "point"
-            if point { range = number_or(light, "range", 0.0, name)? }
         }
     }
-    let .Some(i) = index else {
+    if lights.sun.is_none() && lights.point.is_none() {
         fail StageError { reason: "project Vulkan lit Color requires one static directional light or one point light" }
     }
-    (i, point, range)
+    lights
 }
 
 priv fn project_vulkan_animated_nodes(doc: std.json.DocNode, project: StageProject, stage: StageWorld) -> Set<u64>
@@ -90,17 +91,30 @@ priv fn project_vulkan_lit_point(matrix: StageMatrix, local: [f64; 3]) -> [f32; 
 
 priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject, time: f64, frames: u64, scene: u64)
     -> (ProjectVulkanLit, VulkanLitSource, Vec<u32>) needs { std.sys.Fs, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
-    let (index, point, range) = project_vulkan_light(doc, project)?
+    let lights = project_vulkan_light(doc, project)?
     let stage = project_preview_world(doc, project, time)?
     let moving = project_vulkan_animated_nodes(doc, project, stage)?
-    let moving_light = moving.contains(index)
-    let animated_radiance = stage.animated_lights.contains(index)
-    if !point && (moving_light || animated_radiance) {
-        fail StageError { reason: "project Vulkan lit Color requires one static directional light (including ancestors and radiance)" }
+    let point = lights.point.is_some()
+    let mixed = point && lights.sun.is_some()
+    let moving_light = false
+    let animated_radiance = false
+    let packet: [f64; 7] = [0.0; 7]
+    if lights.point is .Some(index) {
+        moving_light = moving.contains(index)
+        animated_radiance = stage.animated_lights.contains(index)
+        if mixed && (moving_light || animated_radiance) {
+            fail StageError { reason: "project Vulkan mixed lit Color requires static lights (including ancestors and radiance)" }
+        }
+        packet = project_point_packet(stage, index, lights.point_range)?
     }
-    let packet: [f64; 7] = if point { project_point_packet(stage, index, range)? } else { [0.0; 7] }
-    let light: VulkanLitSource = if point { .Point(packet) }
-                                  else { .Sun(project_directional_packet(stage, index)?) }
+    let light: VulkanLitSource = if lights.sun is .Some(index) {
+        if moving.contains(index) || stage.animated_lights.contains(index) {
+            let lane = if mixed { "mixed lit Color requires static lights" } else { "lit Color requires one static directional light" }
+            fail StageError { reason: "project Vulkan $lane (including ancestors and radiance)" }
+        }
+        let sun = project_directional_packet(stage, index)?
+        if mixed { .Mixed(sun, packet) } else { .Sun(sun) }
+    } else { .Point(packet) }
     let total: u64 = 0
     let animated = false
     let mesh_indices = Map.new<str, u64>()
@@ -114,9 +128,11 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
         }
     }
     if total == 0 { fail StageError { reason: "project Vulkan lit Color requires triangle geometry" } }
+    if mixed && animated { fail StageError { reason: "project Vulkan mixed lit Color requires static meshes (including ancestors)" } }
     // Reserve a six-face replay at open and at every possible changed pose.
     // Radiance tracks alone cannot change the cube; range is not trackable.
-    let draws = if point { frames + 6*(if animated || moving_light { frames } else { 1 }) }
+    let draws = if mixed { frames+7 }
+                else if point { frames + 6*(if animated || moving_light { frames } else { 1 }) }
                 else if animated { 2*frames } else { frames+1 }
     if total > 1000000 || total > BLEND_VIDEO_GEOMETRY_WORK/draws {
         fail StageError { reason: "project Vulkan lit Color video triangle work limit exceeded (includes shadow draw)" }
@@ -183,8 +199,10 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
         }
         if mobile { models.push(ProjectVulkanLitModel { index, start, matrix, corners: move corners }) }
     }
-    let dynamic_point: Option<(u64, [f64; 7])> = if point && frames > 1 && (animated || moving_light || animated_radiance) { .Some((index, packet)) }
-                                               else { .None }
+    let dynamic_point: Option<(u64, [f64; 7])> = .None
+    if !mixed && frames > 1 && (animated || moving_light || animated_radiance) && lights.point is .Some(index) {
+        dynamic_point = .Some((index, packet))
+    }
     (ProjectVulkanLit { vertices: move vertices, models: move models, stride, point: dynamic_point }, light, move ids)
 }
 

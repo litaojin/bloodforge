@@ -384,7 +384,7 @@ class VulkanProjectPointTests(unittest.TestCase):
         self.scene.touch()
         initial = set(self.root.iterdir())
         for feature, reason in (
-            ('range_track', 'light.range'), ('mixed', 'no other lights'), ('extra_point', 'no other lights'),
+            ('range_track', 'light.range'), ('three_lights', 'no other lights'), ('extra_point', 'no other lights'),
             ('texture', 'unable to decode project PNG/JPEG texture'), ('alpha', 'requires opaque materials'),
             ('uv', 'textured material needs uv_axes'), ('range', 'invalid light range'),
         ):
@@ -392,8 +392,10 @@ class VulkanProjectPointTests(unittest.TestCase):
                 self.project = json.loads(original)
                 if feature == 'range_track':
                     self.project['tracks'].append(dict(node='Sun', path='light.range', frames=[0], values=[5]))
-                elif feature in ('mixed', 'extra_point'):
-                    self.project['nodes'].append(dict(name='Other', light=dict(type='directional' if feature == 'mixed' else 'point')))
+                elif feature in ('three_lights', 'extra_point'):
+                    if feature == 'three_lights':
+                        self.project['nodes'].append(dict(name='Directional', light=dict(type='directional')))
+                    self.project['nodes'].append(dict(name='Other', light=dict(type='point')))
                 elif feature == 'texture':
                     self.project['textures']['Paint'] = 'bad.png'
                 elif feature == 'uv':
