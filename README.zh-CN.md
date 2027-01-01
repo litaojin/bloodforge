@@ -6,19 +6,18 @@ BloodForge 是面向视频制作的脚本式 3D 搭景和预演工具。几何�
 
 ## 让 Agent 安装
 
-[v0.10.0](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0) 预发布版面向 **Linux x86_64**。`bloodforge-v0.10.0-linux-x86_64.tar.gz` 仅含 `bloodforge`。不承诺提供 ARM 构建；旧包见 [v0.9.0](https://github.com/litaojin/bloodforge/releases/tag/v0.9.0)。不捆绑 FFmpeg。
+[v0.10.0 发布页](https://github.com/litaojin/bloodforge/releases/tag/v0.10.0)提供 **Linux x86_64、Linux ARM64 和 macOS ARM64** 原生 CLI 包。按发布页的平台表和安装代码操作，下载对应的校验文件。每个 CLI 包只含 `bloodforge`，不捆绑 FFmpeg。
 
 CPU 终稿无需 GPU。仅在试用**单卡工程终稿**时，才需按 `SHA256SUMS` 中对应文件名另行校验 `bloodforge-v0.10.0-linux-x86_64-cuda-sm89.tar.gz`，将唯一文件 `bloodforge-cuda-v1.so` 放在实际可执行文件旁，不覆盖已有文件。需要 NVIDIA SM 8.9、兼容驱动、NVML 和 CUDA 13 共享运行库。
 
-将提示词复制给能操作终端的 Agent，或参照[手动安装](pages/index.md#手动安装发布版)。
+将提示词复制给能操作终端的 Agent，或参照 [CLI 和 Hermes 安装说明](pages/index.md#手动安装发布版)。安装后可试做[《夜班》单镜重拍](pages/night-shift-retake.md)。
 
 ```text
-请从 https://github.com/litaojin/bloodforge 安装 BloodForge，并读取和加载产品技能 skills/bloodforge/SKILL.md。请实际安装，不要只列命令。
-
-1. 检测我的操作系统、系统版本和 CPU 架构，无需登录即可从官方 v0.10.0 发布页下载匹配的二进制压缩包和共用的 SHA256SUMS。如果该版本未发布、没有兼容构建或下载失败，停止并说明原因。不要索要凭证，也不要擅自换用其他版本。
-2. 用 SHA256SUMS 中与压缩包文件名完全匹配的条目校验后再解压，包内应只有 bloodforge。在用户可写位置安装，不用 sudo，未经允许不覆盖已有程序。使用发布的二进制，不用源码启动脚本。原生命令不需要 Python、Blender 或 Blood 编译器；只有 MP4 需要 PATH 上带 libx264 的 FFmpeg。Linux 光照彩色另需所选 EGL/OpenGL 驱动。
-3. 从包含这份 README 的仓库版本读取产品技能。按你的技能机制在当前配置中注册并加载它。不支持持久化技能时，在当前会话读取并遵循，并明确告诉我没有持久安装。
-4. 在与源码无关的目录用安装好的程序对 v0.10.0 标签下的公开夹具 `core/tests/fixtures/color.blend` 执行 `stage inspect`，确认返回场景 JSON。报告安装所用的发布标签、程序路径、技能状态和实际验证结果。然后按技能处理我指定的场景；若我还没提供场景，给一条可直接运行的命令。
+请从 https://github.com/litaojin/bloodforge/releases/tag/v0.10.0 安装 BloodForge。请实际安装，不要只列命令。
+1. 检测我的操作系统、版本和架构。以官方发布页的平台表为准，匿名下载匹配的 CLI 包及对应校验文件。不兼容或不可下载时说明原因，不索要凭证、不切换版本。
+2. 用对应校验文件中与压缩包文件名完全匹配的条目校验后再解压，包内应只有 bloodforge。在用户可写位置安装，不用 sudo，未经允许不覆盖已有程序。使用发布的二进制，不用源码启动脚本。原生命令不需要 Python、Blender 或 Blood 编译器；只有 MP4 需要 PATH 上带 libx264 的 FFmpeg。Linux 光照彩色另需所选 EGL/OpenGL 驱动。
+3. 读取产品技能 https://raw.githubusercontent.com/litaojin/bloodforge/main/skills/bloodforge/SKILL.md，确认它涵盖 v0.10.0。按你的技能机制在当前配置中注册并加载它。不支持持久化技能时，在当前会话读取并遵循，并明确告诉我没有持久安装。
+4. 下载 https://raw.githubusercontent.com/litaojin/bloodforge/v0.10.0/core/tests/fixtures/color.blend，在与源码无关的目录用安装好的程序执行 `stage inspect`，检查 JSON 的 `blender_version`、`scene` 和 `objects`。报告发布标签、程序路径、技能状态和实际验证结果。然后按技能处理我指定的场景；若我还没提供场景，给一条可直接运行的命令。
 ```
 
 ## v0.10.0 功能
