@@ -421,6 +421,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | Checks saved Vulkan Color PNG materials, packed UVs, occlusion, wait failures, no-clobber and CPU parity. |
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | Checks software Vulkan finals admission, EXR readback, resume, and failure handling. |
+| [`core/tests/test_vulkan_lit_update.py`](../core/tests/test_vulkan_lit_update.py) | Checks Vulkan shadow-update atomicity and failed-session reuse. |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | Checks Vulkan Stage depth values, coverage, frame clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
 | [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | Checks Stage Vulkan texture projection, tint, directional shadows, camera clocks and failure cleanup. |

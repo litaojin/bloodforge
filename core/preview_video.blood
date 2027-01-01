@@ -32,7 +32,8 @@ priv fn project_frame_time(first: u64, index: u64, fps: u64) -> f64 {
     (first + index).to_f64()/fps.to_f64()
 }
 
-priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u64, i: u64, mut state: BlendVideoRender, prepared: ProjectEgl)
+priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u64, i: u64, mut state: BlendVideoRender,
+                    prepared: ProjectEgl, mut project_lit: ProjectVulkanLit)
     -> PreviewFrame needs { BeautyCpu, PreviewTextureRead, std.sys.Stdio } fails { StageError } {
     match source {
         .Project { doc, project, first, cameras } => {
@@ -43,6 +44,7 @@ priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u6
             else if options.vulkan_lit {
                 let stage = project_preview_world(doc, project, time)?
                 let view = preview_view(stage.matrices[camera.index])?
+                project_vulkan_lit_update(mut project_lit, stage, state.vulkan, options, i)?
                 vulkan_lit_frame(state.vulkan, camera, view, options)?
             }
             else if state.vulkan != 0 {
@@ -197,16 +199,20 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         }
     }
     // Finish source preparation (also used by .blend preflight) before loading the module.
+    let project_lit = ProjectVulkanLit {}
     let vulkan = if options.vulkan_lit {
         match source {
             .Project { doc, project, first, .. } => {
                 let time = if first is .Some(start) { project_frame_time(start, 0, fps) } else { options.time }
                 let images = preview_video_materials(!project.textures.is_empty())?
                 defer BeautyCpu.destroy(images)
-                let (vertices, sun, ids) = project_vulkan_lit_prepare(doc, project, time, frames, images)?
+                let (lit, sun, ids) = project_vulkan_lit_prepare(doc, project, time, frames, images)?
                 // The atlas copies decoded RGB during open. Release the scene
                 // before FFmpeg starts; the Vulkan session owns the upload.
-                vulkan_lit_open(options, vertices.view_of(), .Some(sun), images, ids.view_of(), true)?
+                let moving = !lit.models.is_empty()
+                let session = vulkan_lit_open(options, lit.vertices.view_of(), .Some(sun), images, ids.view_of(), true, moving)?
+                if moving { project_lit = move lit }
+                session
             },
             .Blend(_) => {
                 let (vertices, ids) = vulkan_lit_vertices(state.prepared, frames, state.triangles_left)?
@@ -320,7 +326,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
                     first_scratch.with { mut scratch => scratch = BlendProjectionScratch {} }
                     second_scratch.with { mut scratch => scratch = BlendProjectionScratch {} }
                 }
-                video_frame(source, options, fps, i, mut state, prepared)?
+                video_frame(source, options, fps, i, mut state, prepared, mut project_lit)?
             }
         }) catch {
             StageError { reason } => {

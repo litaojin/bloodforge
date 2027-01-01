@@ -14,13 +14,20 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED, .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL };
     VkAttachmentReference ref = {0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass = { .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .pDepthStencilAttachment = &ref };
-    VkSubpassDependency dep = { .srcSubpass = 0, .dstSubpass = VK_SUBPASS_EXTERNAL,
-        .srcStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-        .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT };
+    const VkPipelineStageFlags tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    VkSubpassDependency deps[] = {
+        // A refresh discards the old depth contents, but must not transition
+        // or write them before a preceding camera pass is done sampling.
+        { .srcSubpass = VK_SUBPASS_EXTERNAL, .dstSubpass = 0,
+          .srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, .dstStageMask = tests,
+          .srcAccessMask = VK_ACCESS_SHADER_READ_BIT, .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT },
+        { .srcSubpass = 0, .dstSubpass = VK_SUBPASS_EXTERNAL,
+          .srcStageMask = tests, .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+          .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT },
+    };
     VkRenderPassCreateInfo pass = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
         .attachmentCount = 1, .pAttachments = &depth, .subpassCount = 1, .pSubpasses = &subpass,
-        .dependencyCount = 1, .pDependencies = &dep };
+        .dependencyCount = 2, .pDependencies = deps };
     VK(vkCreateRenderPass(d, &pass, NULL, &s->shadow_pass));
     VkFramebufferCreateInfo fb = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = s->shadow_pass,
         .attachmentCount = 1, .pAttachments = &s->shadow.view, .width = SHADOW_SIDE, .height = SHADOW_SIDE, .layers = 1 };
@@ -96,19 +103,19 @@ static int lit_shadow_projection(const float *verts, uint64_t count, uint32_t st
     return 1;
 }
 
-static void record_lit_shadow(const ClaySession *s)
+static void record_lit_shadow(const ClaySession *s, uint32_t vertex_count, const float light[16])
 {
     VkClearValue clear = {.depthStencil = {1, 0}};
     VkRenderPassBeginInfo drawing = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = s->shadow_pass, .framebuffer = s->shadow_fb,
         .renderArea = {{0, 0}, {SHADOW_SIDE, SHADOW_SIDE}}, .clearValueCount = 1, .pClearValues = &clear };
     vkCmdBeginRenderPass(s->cmd, &drawing, VK_SUBPASS_CONTENTS_INLINE);
-    if (s->lit_vertices) {
+    if (vertex_count) {
         const VkDeviceSize offset = 0;
         vkCmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->shadow_pipeline);
-        vkCmdPushConstants(s->cmd, s->layout, LIT_STAGES, 64, 64, s->light);
+        vkCmdPushConstants(s->cmd, s->layout, LIT_STAGES, 64, 64, light);
         vkCmdBindVertexBuffers(s->cmd, 0, 1, &s->vb.buffer, &offset);
-        vkCmdDraw(s->cmd, s->lit_vertices, 1, 0, 0);
+        vkCmdDraw(s->cmd, vertex_count, 1, 0, 0);
     }
     vkCmdEndRenderPass(s->cmd);
 }

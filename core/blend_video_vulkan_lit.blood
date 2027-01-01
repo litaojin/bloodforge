@@ -109,7 +109,7 @@ priv fn vulkan_lit_vertices(prepared: Vec<BlendPreparedMesh>, frames: u64, limit
     (move vertices, move ids)
 }
 
-priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f64; 6]>, scene: u64, ids: [u32], project: bool) -> u64
+priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f64; 6]>, scene: u64, ids: [u32], project: bool, moving: bool = false) -> u64
     needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let started = preview_timing_start(options.timings)
     let handles = Vec.filled<u64>(1, 0)
@@ -117,8 +117,9 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f
     let count: u64 = if sun.is_some() { 6 } else { 0 }
     let values = sun ?? [0.0; 6]
     let tint: u32 = if project && !ids.is_empty() { 1 } else { 0 }
+    let flags = tint + (if moving { 2 } else { 0 })
     let status = BeautyCpu.vulkan_lit_open(options.vulkan_backend, options.width.to_u32(), options.height.to_u32(), vertices, values[0..count], scene, ids,
-                                         tint, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+                                         flags, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
     preview_timing("vulkan_init", started, status == 0, .None)
     if tint != 0 && status == 13 {
         fail StageError { reason: "optional Vulkan module lacks the project lit Color texture session ABI; rebuild it with make vulkan" }
