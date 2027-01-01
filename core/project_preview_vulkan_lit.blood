@@ -128,7 +128,6 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
         let (base, texture) = project_vulkan_base(doc, bindings[i].material, mesh.color)?
         let image: u32 = 0
         if texture is .Some(key) {
-            if point { fail StageError { reason: "project Vulkan lit Color point light requires solid materials" } }
             image = images.lookup(key) ?? 0
             if image == 0 {
                 image = project_preview_texture(doc, project.base, key, scene)?

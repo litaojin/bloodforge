@@ -3,7 +3,7 @@
 static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateInfo *base)
 {
     VkDevice d = s->d;
-    const VkBool32 point = s->mode == RASTER_LIT_POINT;
+    const VkBool32 point = lit_point_mode(s->mode);
     const uint32_t layers = point ? POINT_SHADOW_FACES : 1;
     const uint32_t side = point ? POINT_SHADOW_SIDE : SHADOW_SIDE;
     VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE;
@@ -84,6 +84,8 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
         .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .compareEnable = point, .compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL };
     VK(vkCreateSampler(d, &sampler, NULL, &s->shadow_sampler));
+    // The depth view (2D or cube) consumes one sampler descriptor, not one
+    // per face. The packed Base Color atlas consumes a separate SSBO slot.
     VkDescriptorPoolSize pool_sizes[] = {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
     };

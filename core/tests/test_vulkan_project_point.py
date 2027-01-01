@@ -22,6 +22,8 @@ class VulkanProjectPointTests(unittest.TestCase):
     author_moving_caster = lit.VulkanProjectLitTests.author_moving_caster
     srgb = staticmethod(lit.VulkanProjectLitTests.srgb)
     linear = staticmethod(lit.VulkanProjectLitTests.linear)
+    paint_png = lit.VulkanProjectLitTests.paint_png
+    sample_tinted_png = lit.VulkanProjectLitTests.sample_tinted_png
 
     def setUp(self):
         lit.VulkanProjectLitTests.setUp(self)
@@ -75,14 +77,16 @@ class VulkanProjectPointTests(unittest.TestCase):
                 if not region.startswith('shadow'):
                     interior &= not self.hits_box(origin, world, .16)
                 for channel, color in enumerate(light['color']):
-                    expect = round(255*self.srgb(min(1, packed_base*(.39 + color*light['intensity']*weight))))
+                    base = packed_base if texture is None else texture(wx, wy, channel)
+                    expect = round(255*self.srgb(min(1, base*(.39 + color*light['intensity']*weight))))
                     self.assertAlmostEqual(raw[p+channel], expect, delta=2, msg=(cam_x, wx, wy, region, channel))
                     if interior:
-                        self.assertAlmostEqual(decoded[p+channel], expect, delta=20, msg=(cam_x, wx, wy, region, channel))
+                        self.assertAlmostEqual(decoded[p+channel], expect, delta=28 if texture else 20,
+                                               msg=(cam_x, wx, wy, region, channel))
         for key in ('shadow_x', 'shadow_z', 'lit') + (('outside',) if light.get('range') else ()):
             self.assertGreater(counts[key], 6, (cam_x, counts))
 
-    def point_render(self, *flags, output, cameras, backend='vulkan-software'):
+    def point_render(self, *flags, output, cameras, backend='vulkan-software', texture=None):
         result = self.run_video(*flags, output=output, backend=backend)
         self.assertEqual((result.returncode, result.stdout), (0, output+'\n'), result.stderr)
         if backend == 'vulkan-software':
@@ -110,8 +114,57 @@ class VulkanProjectPointTests(unittest.TestCase):
         self.assertEqual(len(rgb), STRIDE*len(cameras))
         self.assertEqual(len(decoded), len(rgb))
         for i, pose in enumerate(cameras):
-            self.check_light(rgb[i*STRIDE:(i+1)*STRIDE], decoded[i*STRIDE:(i+1)*STRIDE], pose)
+            self.check_light(rgb[i*STRIDE:(i+1)*STRIDE], decoded[i*STRIDE:(i+1)*STRIDE], pose, texture)
         return rgb
+
+    def author_texture(self):
+        texels = self.paint_png()
+        tint = [.42, .67, .82]
+        self.project['textures'] = dict(Paint='paint.png')
+        self.project['materials']['Gray'] = dict(texture='Paint', base_color=[*tint, 1])
+        self.project['nodes'][3]['uv_axes'] = 'xy'
+        # The Stage parent shifts the receiver after the projection is fitted.
+        self.project['nodes'][2]['translation'] = [.23, .13, -.2]
+        return texels, tint
+
+    def test_software_point_texture_tint_shadow_seam_and_clock(self):
+        self.use_software()
+        self.capture_rgb()
+        texels, tint = self.author_texture()
+
+        def sample(wx, wy, channel):
+            uvw = dict(x=(wx-.23+3)/6, y=(wy-.13+1.5)/3, z=1)
+            a, b = self.project['nodes'][3]['uv_axes']
+            return self.sample_tinted_png(texels, tint, uvw[a], uvw[b], channel)
+
+        args = ('--shots', '--time', '.25', '--end', '.75')
+        cameras = [.2, .3, -.9, -.9]
+        cut = self.point_render(*args, output='png.mp4', cameras=cameras, texture=sample)
+        full = self.point_render('--shots', output='full-png.mp4', cameras=[0, .1, *cameras, -.9, -.9], texture=sample)
+        self.assertEqual(cut, full[2*STRIDE:6*STRIDE])
+        self.point_render(*args, output='png-egl.mp4', cameras=cameras, texture=sample, backend='egl-software')
+        self.point_render('--camera', 'A', '--time', '.0625', '--end', '.3125', output='named-png.mp4',
+                          cameras=[.05, .15], texture=sample)
+
+        jpeg = self.root/'paint.jpg'
+        # Deliberately unlike PNG so accidentally sampling its atlas slot fails.
+        subprocess.run([FFMPEG, '-v', 'error', '-threads', '1', '-i', self.root/'paint.png',
+                        '-vf', 'negate', '-frames:v', '1', '-c:v', 'mjpeg', '-threads', '1', '-pix_fmt', 'yuvj444p',
+                        '-q:v', '2', '-update', '1', jpeg], check=True, timeout=30)
+        texels = subprocess.check_output([FFMPEG, '-v', 'error', '-threads', '1', '-i', jpeg,
+                                           '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], timeout=30)
+        self.assertEqual(len(texels), 27)
+        self.project['textures']['Jpeg'] = 'paint.jpg'
+        self.project['materials']['Gray']['texture'] = 'Jpeg'
+        self.project['materials']['Caster'] = dict(texture='Paint')
+        self.project['nodes'].append(dict(name='Cast', material='Caster', uv_axes='xy'))
+        self.project['nodes'][5]['light']['range'] = 3.75
+        for axes in ('xz', 'yz'):
+            self.project['nodes'][3]['uv_axes'] = axes
+            for backend in ('vulkan-software', 'egl-software'):
+                with self.subTest(axes=axes, backend=backend):
+                    self.point_render(*args, output=f'{axes}-{backend}.mp4', cameras=cameras,
+                                      texture=sample, backend=backend)
 
     def test_software_point_shadow_seam_range_and_cut(self):
         self.use_software()
@@ -169,7 +222,7 @@ class VulkanProjectPointTests(unittest.TestCase):
                         expected = round(255*self.srgb(base*(.39 + color*light['intensity']*weight)))
                         self.assertAlmostEqual(raw[pixel+channel], expected, delta=2)
 
-    def test_point_resources_and_late_pending_do_not_publish(self):
+    def check_point_resources_and_late_pending(self):
         self.use_software()
         (self.tools/'ffmpeg').symlink_to(FFMPEG)
         self.scene.touch()
@@ -202,15 +255,24 @@ class VulkanProjectPointTests(unittest.TestCase):
         self.assertEqual([r['frame'] for r in records(result, 'timing') if r['stage']=='encoder_write' and r['ok']], [0, 1])
         self.assertEqual(set(self.root.iterdir()), initial)
 
+    def test_point_resources_and_late_pending_do_not_publish(self):
+        self.check_point_resources_and_late_pending()
+
+    def test_point_texture_resources_and_late_pending_do_not_publish(self):
+        self.author_texture()
+        self.check_point_resources_and_late_pending()
+
     def test_point_admission_refuses_unsupported_scenes_without_opening_vulkan(self):
+        self.author_texture()
         original = json.dumps(self.project)
-        lit.VulkanProjectLitTests.paint_png(self)
+        (self.root/'bad.png').write_bytes(b'not an image')
         self.scene.touch()
         initial = set(self.root.iterdir())
         for feature, reason in (
             ('mesh', 'point light requires static meshes'), ('light', 'requires one static point light'),
             ('radiance', 'requires one static point light'), ('mixed', 'no other lights'),
-            ('texture', 'point light requires solid materials'), ('alpha', 'requires opaque materials'),
+            ('texture', 'unable to decode project PNG/JPEG texture'), ('alpha', 'requires opaque materials'),
+            ('uv', 'textured material needs uv_axes'), ('range', 'invalid light range'),
         ):
             with self.subTest(feature=feature):
                 self.project = json.loads(original)
@@ -223,9 +285,11 @@ class VulkanProjectPointTests(unittest.TestCase):
                 elif feature == 'mixed':
                     self.project['nodes'].append(dict(name='Other', light=dict(type='directional')))
                 elif feature == 'texture':
-                    self.project['textures'] = dict(Map='paint.png')
-                    self.project['materials']['Gray']['texture'] = 'Map'
-                    self.project['nodes'][3]['uv_axes'] = 'xy'
+                    self.project['textures']['Paint'] = 'bad.png'
+                elif feature == 'uv':
+                    del self.project['nodes'][3]['uv_axes']
+                elif feature == 'range':
+                    self.project['nodes'][5]['light']['range'] = -1
                 else:
                     self.project['materials']['Gray']['base_color'][3] = .5
                 result = self.run_video('--shots', '--end', '.125')
@@ -233,6 +297,56 @@ class VulkanProjectPointTests(unittest.TestCase):
                 self.assertIn(reason, result.stderr)
                 self.assertNotRegex(result.stderr, 'vulkan_init|encoder_start')
                 self.assertEqual(set(self.root.iterdir()), initial)
+
+    def test_point_texture_image_count_limit_does_not_publish(self):
+        lit.VulkanProjectLitTests.test_project_image_count_limit_does_not_publish(self)
+
+    def test_point_texture_validation(self):
+        if os.getenv('BLOODFORGE_TEST_VULKAN_VALIDATION') != '1':
+            self.skipTest('set BLOODFORGE_TEST_VULKAN_VALIDATION=1 with Khronos validation installed')
+        self.use_software()
+        self.author_texture()
+        (self.tools/'ffmpeg').symlink_to(FFMPEG)
+        for key in ('VK_LAYER_PATH', 'LD_LIBRARY_PATH'):
+            if key in os.environ:
+                self.env[key] = os.environ[key]
+        layer = 'VK_LAYER_KHRONOS_validation'
+        self.env.update(VK_INSTANCE_LAYERS=layer, VK_LOADER_DEBUG='error,layer')
+        result = self.run_video('--shots', '--end', '.125', output='validated.mp4')
+        log = result.stderr + '\n' + result.stdout
+        self.assertRegex(result.stderr, rf'Insert(?:ed)? device layer "?{layer}\b', log)
+        self.assertNotRegex(log, r'Validation Error|\(ERROR /|ERROR\s*\|', log)
+        self.assertEqual((result.returncode, result.stdout), (0, 'validated.mp4\n'), log)
+        self.assertIn('Vulkan software: llvmpipe', result.stderr)
+
+    def test_pr103_solid_parity_and_point_texture_abi_refusal(self):
+        self.use_software()
+        baseline = os.getenv('BLOODFORGE_TEST_PROJECT_POINT_TEXTURE_BASELINE')
+        if not baseline:
+            self.skipTest('set BLOODFORGE_TEST_PROJECT_POINT_TEXTURE_BASELINE to the PR103 CLI beside its module')
+        (self.tools/'ffmpeg').symlink_to(FFMPEG)
+        args = ('--shots', '--time', '.25', '--end', '.75')
+        for backend in ('vulkan-software', 'egl-software'):
+            with self.subTest(backend=backend):
+                old = self.run_video(*args, binary=baseline, backend=backend, output=f'{backend}-old.mp4')
+                new = self.run_video(*args, backend=backend, output=f'{backend}-new.mp4')
+                for result in (old, new):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('llvmpipe', result.stderr)
+                self.assertEqual((self.root/f'{backend}-old.mp4').read_bytes(),
+                                 (self.root/f'{backend}-new.mp4').read_bytes())
+        mixed = self.root/'old-module'
+        mixed.mkdir()
+        binary = mixed/'bloodforge'
+        shutil.copy2(BIN, binary)
+        shutil.copy2(Path(baseline).with_name('bloodforge-vulkan-v1.so'), mixed)
+        self.author_texture()
+        initial = set(self.root.iterdir())
+        result = self.run_video(*args, binary=binary)
+        self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+        self.assertIn('lacks the lit Color point shadow texture ABI', result.stderr)
+        self.assertNotRegex(result.stderr, r'encoder_start|Vulkan software')
+        self.assertEqual(set(self.root.iterdir()), initial)
 
     def test_earlier_module_refuses_point_without_fallback(self):
         self.use_software()
@@ -254,6 +368,7 @@ class VulkanProjectPointTests(unittest.TestCase):
 
     def test_triangle_budget_charges_all_six_cube_faces(self):
         self.use_software()
+        self.author_texture()
         self.env.update(VK_DRIVER_FILES='/nonexistent/icd.json', VK_ICD_FILENAMES='/nonexistent/icd.json')
         self.project.update(fps=25, duration=100)
         del self.project['shots']

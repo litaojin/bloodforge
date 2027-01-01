@@ -20,6 +20,7 @@
 #include "lit_texture_frag.h"
 #include "lit_shadow_vert.h"
 #include "lit_point_frag.h"
+#include "lit_point_texture_frag.h"
 #include "lit_point_shadow_vert.h"
 #include "lit_point_shadow_frag.h"
 #include <float.h>
@@ -175,16 +176,22 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
 #define VK(call) do { step = #call; result = (call); if (result != VK_SUCCESS) goto done; } while (0)
 
 typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH, RASTER_OBJECT_IDS, RASTER_CAMERA_NORMALS,
-               RASTER_LIT, RASTER_LIT_TEXTURE, RASTER_PROJECT_LIT_TEXTURE, RASTER_LIT_POINT } RasterMode;
+               RASTER_LIT, RASTER_LIT_TEXTURE, RASTER_PROJECT_LIT_TEXTURE, RASTER_LIT_POINT,
+               RASTER_LIT_POINT_TEXTURE } RasterMode;
+
+static VkBool32 lit_point_mode(RasterMode mode)
+{
+    return mode == RASTER_LIT_POINT || mode == RASTER_LIT_POINT_TEXTURE;
+}
 
 static VkBool32 lit_texture_mode(RasterMode mode)
 {
-    return mode == RASTER_LIT_TEXTURE || mode == RASTER_PROJECT_LIT_TEXTURE;
+    return mode == RASTER_LIT_TEXTURE || mode == RASTER_PROJECT_LIT_TEXTURE || mode == RASTER_LIT_POINT_TEXTURE;
 }
 
 static VkBool32 lit_mode(RasterMode mode)
 {
-    return mode == RASTER_LIT || mode == RASTER_LIT_POINT || lit_texture_mode(mode);
+    return mode == RASTER_LIT || lit_point_mode(mode) || lit_texture_mode(mode);
 }
 
 static const char *raster_name(RasterMode mode)
@@ -292,7 +299,7 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
 {
     const VkBool32 is_color = mode == RASTER_COLOR;
     const VkBool32 textured_lit = lit_texture_mode(mode);
-    const VkBool32 is_lit = lit_mode(mode), point = mode == RASTER_LIT_POINT;
+    const VkBool32 is_lit = lit_mode(mode), point = lit_point_mode(mode);
     const VkBool32 is_depth = mode == RASTER_LINEAR_DEPTH;
     const VkBool32 is_ids = mode == RASTER_OBJECT_IDS;
     const VkBool32 is_normals = mode == RASTER_CAMERA_NORMALS;
@@ -395,8 +402,8 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     shader.pCode = textured_lit ? bf_lit_texture_frag : is_lit ? bf_lit_frag : is_normals ? bf_camera_normals_frag : is_ids ? bf_object_ids_frag :
         is_depth ? bf_linear_depth_frag : is_color ? bf_color_frag : bf_clay_frag;
     if (point) {
-        shader.codeSize = sizeof(bf_lit_point_frag);
-        shader.pCode = bf_lit_point_frag;
+        shader.codeSize = textured_lit ? sizeof(bf_lit_point_texture_frag) : sizeof(bf_lit_point_frag);
+        shader.pCode = textured_lit ? bf_lit_point_texture_frag : bf_lit_point_frag;
     }
     VK(vkCreateShaderModule(d, &shader, NULL, &frag));
     VkPipelineShaderStageCreateInfo stages[] = {
@@ -686,7 +693,7 @@ static uint32_t upload_lit(ClaySession *s, const float *vertices, uint64_t count
     VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VK(vkBeginCommandBuffer(s->cmd, &begin));
-    if (s->mode == RASTER_LIT_POINT) record_point_shadow(s, vertex_count, light);
+    if (lit_point_mode(s->mode)) record_point_shadow(s, vertex_count, light);
     else record_lit_shadow(s, vertex_count, light);
     VK(vkEndCommandBuffer(s->cmd));
     const uint32_t status = submit_and_wait(s, timeout_ns, info);
@@ -701,6 +708,28 @@ done:
     return BF_VK_FAILED;
 }
 
+static VkBool32 lit_input_valid(const float *vertices, uint64_t count, uint32_t stride,
+    const double *toward, float *projection, const BfVulkanColorImage *images, uint32_t image_count, char *info)
+{
+    if (count > 1000000u * 3u * stride || count % (3 * stride) || (count && !vertices) ||
+        !lit_shadow_projection(vertices, count, stride, toward, projection)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color world geometry");
+        return VK_FALSE;
+    }
+    if (images) {
+        for (uint64_t i = 0; i < count; i += stride) {
+            const float id = vertices[i+6];
+            if (!isfinite(vertices[i+4]) || fabsf(vertices[i+4]) > 2e12f ||
+                !isfinite(vertices[i+5]) || fabsf(vertices[i+5]) > 2e12f ||
+                (id != 0 && (!(id >= 1 && id <= image_count) || id != (uint32_t)id || !images[(uint32_t)id-1].rgb))) {
+                snprintf(info, BF_VULKAN_INFO, "invalid lit Color corner UV or image ID");
+                return VK_FALSE;
+            }
+        }
+    }
+    return VK_TRUE;
+}
+
 static uint32_t lit_session_open(uint32_t backend, uint32_t w, uint32_t h,
     const float *vertices, uint64_t count, const double *sun,
     const BfVulkanColorImage *images, uint32_t image_count, RasterMode mode, void **session, char *info)
@@ -713,23 +742,8 @@ static uint32_t lit_session_open(uint32_t backend, uint32_t w, uint32_t h,
         snprintf(info, BF_VULKAN_INFO, "invalid saved Sun direction or radiance");
         return BF_VK_FAILED;
     }
-    const uint32_t stride = vertex_stride(mode);
-    if (count > 1000000u * 3u * stride || count % (3 * stride) || (count && !vertices) ||
-        !lit_shadow_projection(vertices, count, stride, sun ? toward : NULL, light)) {
-        snprintf(info, BF_VULKAN_INFO, "invalid lit Color world geometry");
+    if (!lit_input_valid(vertices, count, vertex_stride(mode), sun ? toward : NULL, light, images, image_count, info))
         return BF_VK_FAILED;
-    }
-    if (images) {
-        for (uint64_t i = 0; i < count; i += stride) {
-            const float id = vertices[i+6];
-            if (!isfinite(vertices[i+4]) || fabsf(vertices[i+4]) > 2e12f ||
-                !isfinite(vertices[i+5]) || fabsf(vertices[i+5]) > 2e12f ||
-                (id != 0 && (!(id >= 1 && id <= image_count) || id != (uint32_t)id || !images[(uint32_t)id-1].rgb))) {
-                snprintf(info, BF_VULKAN_INFO, "invalid lit Color corner UV or image ID");
-                return BF_VK_FAILED;
-            }
-        }
-    }
     void *raw = NULL;
     uint32_t status = session_open(backend, w, h, mode, sun ? radiance : NULL, &raw, info);
     if (status != BF_VK_OK) return status;
@@ -764,9 +778,9 @@ uint32_t bf_vulkan_lit_sun_session_open_v1(uint32_t backend, uint32_t w, uint32_
     return lit_session_open(backend, w, h, vertices, count, sun, NULL, 0, RASTER_LIT, session, info);
 }
 
-__attribute__((visibility("default")))
-uint32_t bf_vulkan_lit_point_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
-    const float *vertices, uint64_t count, const double *point, void **session, char *info)
+static uint32_t lit_point_session_open(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *point,
+    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
 {
     *session = NULL;
     if (!point || !(point[6] >= 0 && isfinite(point[6]))) goto bad_light;
@@ -780,22 +794,45 @@ uint32_t bf_vulkan_lit_point_session_open_v1(uint32_t backend, uint32_t w, uint3
     }
     light[3] = point[6] == 0 ? 0 : (float)fmin(fmax(point[6], FLT_MIN), FLT_MAX);
     light[7] = (float)point_shadow_near(light[3]);
-    if (!vertices || !count || count > BF_VULKAN_MAX_FLOATS || count % 12 ||
-        !lit_shadow_projection(vertices, count, 4, NULL, NULL)) {
+    if (!count) {
         snprintf(info, BF_VULKAN_INFO, "invalid lit Color world geometry");
         return BF_VK_FAILED;
     }
+    const RasterMode mode = images ? RASTER_LIT_POINT_TEXTURE : RASTER_LIT_POINT;
+    if (!lit_input_valid(vertices, count, vertex_stride(mode), NULL, NULL, images, image_count, info))
+        return BF_VK_FAILED;
     void *raw = NULL;
-    uint32_t status = session_open(backend, w, h, RASTER_LIT_POINT, NULL, &raw, info);
+    uint32_t status = session_open(backend, w, h, mode, NULL, &raw, info);
     if (status != BF_VK_OK) return status;
     ClaySession *s = raw;
-    status = upload_lit(s, vertices, count, light, LIT_REFRESH_WAIT_NS, info);
+    if (images) status = stage_color_images(s, images, image_count, info);
+    if (status == BF_VK_OK) status = upload_lit(s, vertices, count, light, LIT_REFRESH_WAIT_NS, info);
     if (status == BF_VK_OK) *session = s;
     else bf_vulkan_session_close_v1(s);
     return status;
 bad_light:
     snprintf(info, BF_VULKAN_INFO, "invalid project point light position, radiance or range");
     return BF_VK_FAILED;
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_point_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *point, void **session, char *info)
+{
+    return lit_point_session_open(backend, w, h, vertices, count, point, NULL, 0, session, info);
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_point_texture_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *point,
+    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
+{
+    if (!images || !image_count || image_count > BF_PREVIEW_TEXTURE_LIMIT) {
+        *session = NULL;
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color image table");
+        return BF_VK_FAILED;
+    }
+    return lit_point_session_open(backend, w, h, vertices, count, point, images, image_count, session, info);
 }
 
 static uint32_t lit_texture_session_open(uint32_t backend, uint32_t w, uint32_t h,
@@ -845,7 +882,7 @@ uint32_t bf_vulkan_lit_session_update_v1(void *session, const float *vertices, u
     }
     float light[16];
     const uint32_t stride = vertex_stride(s->mode);
-    if ((s->mode != RASTER_LIT && !lit_texture_mode(s->mode)) || !vertices || !count ||
+    if (!lit_mode(s->mode) || lit_point_mode(s->mode) || !vertices || !count ||
         count != (uint64_t)s->lit_vertices * stride || !s->vb.buffer ||
         !lit_shadow_projection(vertices, count, stride, s->saved_sun ? s->sun_toward : NULL, light)) {
         snprintf(info, BF_VULKAN_INFO, "invalid lit Color geometry update");
