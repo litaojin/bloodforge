@@ -12,7 +12,11 @@ struct Mat { vec4 base_rough; vec4 emission_metal; };
 layout(std430, binding=0) readonly buffer Tris { Tri tris[]; };
 layout(std430, binding=1) readonly buffer Nodes { Node nodes[]; };
 layout(std430, binding=2) readonly buffer SceneData {
+#ifdef BF_VKF_DIRECTIONAL
+    vec4 incident, directional_power;
+#else
     vec4 point_position_active, point_power;
+#endif
 #ifdef BF_VKF_TEXTURE
     uvec4 counts;
     Mat mats[512];
@@ -143,6 +147,22 @@ vec3 bsdf(vec3 n, vec3 wo, vec3 wi, vec3 base, float metal, float a2,
     return base*(1-fr)*((1-metal)/PI)+fr*(d*g/(4*nl*nv));
 }
 
+#ifdef BF_VKF_DIRECTIONAL
+vec3 directional_direct(vec3 pos, vec3 n, vec3 wo, vec3 base, float metal, float a2,
+                        float nv, inout uint shadows, inout bool invalid) {
+    vec3 wi=incident.xyz;
+    float nl=dot(n,wi);
+    if (nl<=0) return vec3(0);
+    Hit blocker;
+    ++shadows;
+    // Match CPU directional transport: no light position, no distance
+    // attenuation, and no camera or light distance cap on the shadow ray.
+    if (trace(Ray(pos,wi,0,FAR),true,blocker,invalid)) return vec3(0);
+    float unused;
+    vec3 f=bsdf(n,wo,wi,base,metal,a2,nv,nl,unused);
+    return (f*directional_power.xyz)*nl;
+}
+#else
 vec3 point_direct(vec3 pos, vec3 n, vec3 wo, vec3 base, float metal, float a2,
                   float nv, inout uint shadows, inout bool invalid) {
     vec3 delta=point_position_active.xyz-pos;
@@ -161,6 +181,7 @@ vec3 point_direct(vec3 pos, vec3 n, vec3 wo, vec3 base, float metal, float a2,
     vec3 f=bsdf(n,wo,wi,base,metal,a2,nv,nl,unused);
     return (f*point_power.xyz)*(nl*(1.0/d2));
 }
+#endif
 
 #ifdef BF_VKF_TEXTURE
 vec3 texel(uvec4 image, ivec2 p) {
@@ -227,8 +248,12 @@ vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes,
         float rough=m.base_rough.w, a2=rough*rough; a2*=a2;
         float metal=m.emission_metal.w;
         vec3 local_light=m.emission_metal.xyz;
+#ifdef BF_VKF_DIRECTIONAL
+        local_light+=directional_direct(pos,n,wo,base,metal,a2,nv,shadows,invalid);
+#else
         if (point_position_active.w!=0)
             local_light+=point_direct(pos,n,wo,base,metal,a2,nv,shadows,invalid);
+#endif
         total+=beta*local_light;
         float pick=draw(rng), az=2*PI*draw(rng), u=draw(rng);
         vec3 wi;
