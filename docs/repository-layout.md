@@ -406,6 +406,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | CLI regression checks: video45. |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | Verifies Vulkan `.blend` depth, scene units, cuts, first-opaque visibility, and failure cleanup. |
+| [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | Verifies Vulkan `.blend` object IDs, saved labels, shared meshes, first-opaque winners, trims, and failure cleanup. |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay MP4 motion, trim, timestamps, admission and cleanup. |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | Checks saved Vulkan Color PNG materials, packed UVs, occlusion, wait failures, no-clobber and CPU parity. |

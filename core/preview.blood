@@ -163,7 +163,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
                 "egl" => 1,
                 "egl-software" => 2,
                 _ => {
-                    let extra = if blend { ", or vulkan / vulkan-software for .blend Clay, Color or linear depth" }
+                    let extra = if blend { ", or vulkan / vulkan-software for .blend Clay, Color, linear depth or object IDs" }
                                 else { ", or vulkan / vulkan-software for project Clay" }
                     fail StageError { reason: "--backend must be egl or egl-software$extra" }
                 },
@@ -174,7 +174,8 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     if !options.shot_cache.is_empty() && (!options.shots || options.egl_backend != 1 || !options.color || options.data_pass != .Off) {
         fail StageError { reason: "--shot-cache requires --shots --lit-color --backend egl" }
     }
-    let vulkan_data = options.data_pass != .Off && (!blend || options.data_pass == .LinearDepth)
+    let blend_vulkan_data = options.data_pass == .LinearDepth || options.data_pass == .ObjectIds
+    let vulkan_data = options.data_pass != .Off && (!blend || blend_vulkan_data)
     if video && options.vulkan_backend != 0 && !vulkan_data {
         let clay = seen.contains("--clay")
         let color = blend && seen.contains("--color")
@@ -198,7 +199,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
             fail StageError { reason: "$flag is exclusive with --clay, --color, --layout and --lit-color" }
         }
         if options.egl_backend != 0 {
-            if blend && options.data_pass == .LinearDepth {
+            if blend && blend_vulkan_data {
                 fail StageError { reason: "$flag does not support EGL; omit --backend for CPU" }
             }
             fail StageError { reason: "$flag uses CPU raster only; omit --backend" }
@@ -429,7 +430,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color) --backend (vulkan | vulkan-software) [same trim/resolution options] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --linear-depth [--backend vulkan|vulkan-software] [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bdepth")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --camera-normals [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bnormals")
-            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --object-ids [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bids")
+            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --object-ids [--backend vulkan|vulkan-software] [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bids")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --camera NAME --lit-color --backend (egl | egl-software) [--timings] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --shots --lit-color --backend egl [--shot-cache DIR] [--timings] -o OUTPUT.mp4")
         } else {
