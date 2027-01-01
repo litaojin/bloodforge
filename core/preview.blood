@@ -163,8 +163,9 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
                 "egl" => 1,
                 "egl-software" => 2,
                 _ => {
-                    let extra = if blend { ", or vulkan / vulkan-software for .blend Clay or Color" }
-                                else { ", or vulkan / vulkan-software for project Clay" }
+                    let extra = if preflight { ", or vulkan / vulkan-software for .blend Clay or Color" }
+                                else if blend { ", or vulkan / vulkan-software for .blend Clay, Color or Layout" }
+                                else { ", or vulkan / vulkan-software for project Clay or Layout" }
                     fail StageError { reason: "--backend must be egl or egl-software$extra" }
                 },
             }
@@ -178,8 +179,11 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     if video && options.vulkan_backend != 0 && !vulkan_project_depth {
         let clay = seen.contains("--clay")
         let color = blend && seen.contains("--color")
-        if clay == color || seen.contains("--lit-color") || options.layout || options.data_pass != .Off {
-            let mode = if blend { ".blend --clay or --color" } else { "project --clay" }
+        let one_mode = if options.layout { !clay && !color } else { clay != color }
+        if !one_mode || seen.contains("--lit-color") || options.data_pass != .Off {
+            let mode = if preflight { ".blend --clay or --color" }
+                       else if blend { ".blend --clay, --color or --layout" }
+                       else { "project --clay or --layout" }
             fail StageError { reason: "Vulkan requires an explicit $mode video mode" }
         }
         if seen.contains("--cpu-frame-workers") { fail StageError { reason: "CPU frame workers do not apply to Vulkan" } }
@@ -415,14 +419,14 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
         let selection = if video { "(--camera NAME | --shots)" } else { "--camera NAME" }
         std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json $selection [--time SECONDS]$end [--width W] [--height H] $mode -o OUTPUT.$extension")
         if video {
-            std.sys.Stdio.eprintln("         project --clay video also accepts --backend (vulkan | vulkan-software) with the optional Linux module")
+            std.sys.Stdio.eprintln("         project --clay or --layout video also accepts --backend (vulkan | vulkan-software) with the optional Linux module")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --shots (--linear-depth | --camera-normals | --object-ids) [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.(bdepth|bnormals|bids)")
             std.sys.Stdio.eprintln("         project --shots --linear-depth also accepts --backend (vulkan | vulkan-software)")
             std.sys.Stdio.eprintln("       bloodforge stage preflight FILE.blend ((--clay | --color) [--backend vulkan|vulkan-software] | --lit-color --backend egl|egl-software) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--timings] [--extended-work] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("         CPU .blend video also accepts --cpu-frame-workers (1 | 2); default 1")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --lit-color --backend (egl | egl-software) [same video options]")
-            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color) --backend (vulkan | vulkan-software) [same trim/resolution options] -o OUTPUT.mp4")
+            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) --backend (vulkan | vulkan-software) [same trim/resolution options] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --linear-depth [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bdepth")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --camera-normals [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bnormals")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --object-ids [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bids")

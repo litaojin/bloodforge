@@ -42,6 +42,25 @@ Pass one comma-separated argument to `--fixed-camera`: `EYE_X,EYE_Y,EYE_Z,TARGET
 
 This option only works on native `.blend` `stage snapshot --clay` for static meshes, using the existing saved scene and authored geometry. It does not evaluate animation or automatically fit the model. The source file is never changed. Do not combine it with `--camera NAME`; a saved active camera, camera-bound marker, or local camera object in the scene makes the command refuse fixed framing. It also refuses scenes with linked object or collection members whose contents cannot be verified without opening external libraries. Fixed framing can tessellate mesh faces with up to 1024 corners within a snapshot-wide work limit. Omitting the option preserves the normal saved-camera path and the missing-camera error. Color, Beauty, video, and finals do not accept it.
 
+## Environment capabilities (source builds)
+
+```sh
+bin/bloodforge capabilities
+bin/bloodforge capabilities --json
+```
+
+No scene is needed. Native CPU stills, EXR finals and the three numeric passes do not need FFmpeg or a GPU. For MP4 readiness, the probe uses `ffmpeg` on `PATH` to encode one H.264 frame with `libx264` and decodes it to verify the result (three seconds total, no files or FFprobe). On Linux, separate bounded synthetic draws/dispatches and readbacks check strict EGL/OpenGL, Vulkan raster routes and Vulkan finals compute. Explicit software checks never satisfy hardware routes. The Vulkan compute probe checks the basic pipeline, not optional point-light or scene features. CUDA is listed but not probed.
+
+If `SIGINT` or `SIGTERM` interrupts the FFmpeg probe, BloodForge cleans up its owned FFmpeg process group before terminating by that signal, without emitting a report. Cleanup cannot run after `SIGKILL` and cannot reach helpers that deliberately leave the group.
+
+JSON v1 has `schema_version`, `backends`, `encoder`, and `modes`. Use backend `id` and mode `(id, backend)` as keys. Each mode includes `route`, `inputs` (`blend`, `project`, or `project-shots`), `output`, `status`, `reason`, `detail`, and `input_admission`. A mode's backend or encoder can block it; the checks remain separately visible. The Vulkan raster backend summary is the Clay still check; Color still, Clay video and Color video each check their own draw/session path. `ready` means built in or verified by the small probe; `unsupported` means an environment requirement was not met; `unverified` means the check was not run or could not establish readiness. Match `reason` for diagnostics, not descriptive `detail` or device names. Report generation exits 0 even if routes are unavailable; usage errors exit 2 without a report.
+
+The `.blend` Color MP4 rows (`color-video` with `vulkan-raster` or `vulkan-raster-software`) require two matching 8×8 draws and readbacks of a synthetic packed texture in one Color video session (four seconds per backend), plus the separate FFmpeg encode/decode check. An older module may pass Clay video and Color still but fail the Color video session ABI check; rebuild it with `make vulkan`. This checks the environment, not whether any particular saved scene is accepted or whether Vulkan is selected by default.
+
+For Vulkan finals, `finals-frame` reports the single-frame synthetic compute check. `finals-sequence` lists the [bounded native project route](../docs/vulkan-finals.md), but remains `unverified` (`not_probed`) even when the frame check is ready: this command does not exercise sequence admission, publication, or resume. Check the corresponding compute backend entry for prerequisite diagnostics. Software Vulkan results do not qualify hardware.
+
+All routes are `input-dependent`. This command does not open scenes, publish artifacts, create checkpoints, use a render cache, or change defaults or fallback. For **admission of a specific saved `.blend`** on an eligible preview route, use `stage preflight` with the intended mode and settings. Neither command guarantees that a full job fits its budgets or matches Blender.
+
 ## Video preflight and MP4
 
 Use the same mode, trim and dimensions for preflight and video. This fixture yields seven H.264 frames at 160×96 and 4 fps. Substitute `--clay` for `--color` in both commands to test clay. On Linux, lit Color uses `--lit-color --backend egl` (strict hardware, no fallback) or `--lit-color --backend egl-software` (explicit software). macOS has no EGL render path.
@@ -101,6 +120,7 @@ bloodforge stage finals examples/night-shift/night.bfs.json --shots --width 320 
 | Export GLB | `bloodforge stage export PROJECT.bfs.json -o OUT.glb` | GLB |
 | Run a parametric mesh script | `bloodforge INPUT.bf` | Mesh JSON on stdout |
 | Check video admission | `bloodforge stage preflight SCENE.blend --color` | JSON; no render |
+| Check the local render environment (source build) | `bloodforge capabilities [--json]` | Readiness report; no scene |
 | Export aligned data | `bloodforge stage video SCENE.blend --linear-depth -o OUT.bdepth` | Also `--camera-normals` and `--object-ids` |
 | Path-trace finals | `bloodforge stage finals SCENE.blend -o OUT_DIR` | Linear EXR sequence with checkpoint |
 

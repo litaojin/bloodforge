@@ -98,6 +98,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/blend_video_sun.blood`](../core/blend_video_sun.blood) | 读取保存的预览太阳光。 |
 | [`core/blend_video_tracks.blood`](../core/blend_video_tracks.blood) | 解析视频动画轨道。 |
 | [`core/blend_video_workers.blood`](../core/blend_video_workers.blood) | 调度双帧 CPU 预览。 |
+| [`core/capabilities.blood`](../core/capabilities.blood) | 无需场景的渲染方式清单、编码器检查和带版本的报告。 |
 | [`core/finals_exr.blood`](../core/finals_exr.blood) | 编码线性 EXR 帧与元数据。 |
 | [`core/glb_read.blood`](../core/glb_read.blood) | 解析 GLB 容器、遍历活动场景并生成检查报告。 |
 | [`core/glb_read.md`](../core/glb_read.md) | 原生 GLB 检查支持的子集及已知限制。 |
@@ -117,10 +118,13 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/beauty_cuda.h`](../core/native/beauty_cuda.h) | 加载可选 CUDA 模块。 |
 | [`core/native/beauty_trace.h`](../core/native/beauty_trace.h) | CPU 和设备共用的追踪例程。 |
 | [`core/native/beauty_vulkan_finals.h`](../core/native/beauty_vulkan_finals.h) | 加载可选 Vulkan 终稿模块，记录模块标识供续跑校验。 |
+| [`core/native/capabilities.c`](../core/native/capabilities.c) | 限时执行 EGL 和 Vulkan 微型验证，并在内存中回读结果。 |
+| [`core/native/capabilities.h`](../core/native/capabilities.h) | 原生环境探测的内部接口。 |
 | [`core/native/cuda_abi.h`](../core/native/cuda_abi.h) | 带版本的 CUDA 模块接口。 |
 | [`core/native/finals.cu`](../core/native/finals.cu) | 工程追踪 CUDA 内核与设备检查。 |
 | [`core/native/mesh_bevel.c`](../core/native/mesh_bevel.c) | 生成倒角网格几何。 |
 | [`core/native/preview_egl.c`](../core/native/preview_egl.c) | 创建 EGL 上下文、上传几何并绘制光照与阴影。 |
+| [`core/native/preview_egl.h`](../core/native/preview_egl.h) | EGL 渲染路径与后端诊断的内部接口。 |
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | 原生预览材质定义。 |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Linux 可选 Vulkan 白模光栅化、设备选择及 RGB 像素回读。 |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Vulkan 模块的版本化接口与状态码。 |
@@ -376,6 +380,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_blender52_moving_finals.py`](../core/tests/test_blender52_moving_finals.py) | 命令行回归测试：blender52 moving finals。 |
 | [`core/tests/test_blender52_moving_passes.py`](../core/tests/test_blender52_moving_passes.py) | 命令行回归测试：blender52 moving passes。 |
 | [`core/tests/test_blender_lts.py`](../core/tests/test_blender_lts.py) | 命令行回归测试：blender lts。 |
+| [`core/tests/test_capabilities.py`](../core/tests/test_capabilities.py) | 测试依赖缺失与真实软件驱动下的环境报告。 |
 | [`core/tests/test_core.py`](../core/tests/test_core.py) | 运行编译后的程序，检查面绕序、拓扑、变换和非法输入。 |
 | [`core/tests/test_events.py`](../core/tests/test_events.py) | 验证逐帧检查、事件驱动接触、裁剪时钟及非法引用拒绝。 |
 | [`core/tests/test_fixed_clay.py`](../core/tests/test_fixed_clay.py) | 验证白模固定构图、已有相机拒绝、裁剪与保存相机图像的逐字节一致性。 |
@@ -401,10 +406,11 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_two_segment_bevel.py`](../core/tests/test_two_segment_bevel.py) | 命令行回归测试：two segment bevel。 |
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | 命令行回归测试：video45。 |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
-| [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模 MP4 的动画、截取、时间戳、准入及失败清理。 |
+| [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模和彩色 MP4 的动画、截取、时间戳和准入，以及包括 Layout 在内的提交故障清理。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | 检查 Vulkan 彩色静帧的材质、打包纹理 UV、遮挡、等待故障、禁止覆盖及 CPU 字节一致性。 |
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | 检查软件 Vulkan 终稿的准入、EXR 读回、续跑和错误处理。 |
+| [`core/tests/test_vulkan_layout_video.py`](../core/tests/test_vulkan_layout_video.py) | 检查 Blender 存档和原生工程的 Vulkan Layout MP4：精确的 RGB 安全框、截取与切镜时间、拒绝行为及 CPU 字节一致性。 |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | 检查 Vulkan Stage 深度值、覆盖范围、帧时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
@@ -425,7 +431,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | 命令行回归测试：verify candidate shot。 |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | 在精简环境验证解包后的 Linux 候选程序。 |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | 验证候选程序的完整镜头输出。 |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模和 Blender 存档无光照彩色静帧、MP4 的构建、运行及限制。 |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模、Layout MP4 和 Blender 存档无光照彩色预览的构建、运行及限制。 |
 | [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | 实验性 Vulkan 工程终稿的构建和测试说明，注明序列限制、续渲及仅验证软件设备。 |
 
 ## `examples/autumn`

@@ -58,6 +58,8 @@ bin/bloodforge stage video examples/room/room.bfs.json --clay --camera Follow --
 
 在源码目录中执行 `make` 后，`sh bloodforge` 会将参数原样传给 `bin/bloodforge`。
 
+当前源码版的 `bin/bloodforge capabilities` 会报告此环境中已就绪的渲染方式。自动化可使用 [`--json`](pages/index.md#environment-capabilities-source-builds)；两种形式都不需要场景，也不会改变后端选择。
+
 ## 直接渲染 `.blend`
 
 ```sh
