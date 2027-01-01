@@ -16,6 +16,15 @@ import zlib
 import test_project_finals as project_finals
 from test_blend_finals import BIN, read_exr
 
+def exr_bytes_without_job(path):
+    # Full bytes except the fingerprint (which intentionally changes with
+    # loaded module bytes even if every scanline is identical).
+    _, _, _, tags = read_exr(path)
+    kind, job = tags['bfJob']
+    assert kind == 'string' and len(job) == 64
+    prefix = b'bfJob\0string\0' + struct.pack('<I', len(job))
+    return path.read_bytes().replace(prefix + job, prefix + bytes(len(job)), 1)
+
 
 @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_ICD'), 'opt in with a Mesa ICD manifest')
 class VulkanFinals(unittest.TestCase):
@@ -544,11 +553,15 @@ class VulkanFinals(unittest.TestCase):
         return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', w, h, 8, 2, 0, 0, 0))
                 + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + row for row in rows))) + chunk(b'IEND', b''))
 
-    def texture_fixture(self, point=True):
+    def write_texture_tile(self):
         texels = [(220, 38, 94), (80, 245, 42), (62, 126, 205),
                   (148, 110, 15), (17, 185, 248), (239, 60, 115)]
         texture = self.root / 'ink.png'
         texture.write_bytes(self.texture_png(3, 2, [bytes(sum(texels[i:i+3], ())) for i in (0, 3)]))
+        return texture, texels
+
+    def texture_fixture(self, point=True):
+        texture, texels = self.write_texture_tile()
         self.geom.write_text('box Wall 10 10 .5\nmove Wall 0 0 -4.25\n')
         self.project.update(nodes=[dict(name='A', camera=dict(yfov_degrees=90)),
                                    dict(name='Wall', material='paint', uv_axes='xy')],
@@ -561,6 +574,145 @@ class VulkanFinals(unittest.TestCase):
                                               light=dict(type='point', intensity=256)))
         self.scene.write_text(json.dumps(self.project))
         return texture, texels
+
+    def directional_texture_fixture(self):
+        self.directional_fixture()
+        # Reuse the asymmetric PNG triangle-corner UV fixture without moving
+        # the receiver or camera as the incident direction changes.
+        path, texels = self.write_texture_tile()
+        self.project['textures'] = {'ink': 'ink.png'}
+        self.geom.write_text('box Wall 10 10 .5\nmove Wall 0 0 -4.25\n')
+        self.project['nodes'][-1]['uv_axes'] = 'xy'
+        self.project['materials']['receiver'].update(base_color=[.8, .61, .37, 1], texture='ink')
+        self.scene.write_text(json.dumps(self.project))
+        return path, texels
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'), 'requires frozen pre-combined CLI and module')
+    def test_precombined_module_refuses_combined_route_before_device(self):
+        self.directional_texture_fixture()
+        exe = self.with_precombined_module()
+        dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
+        before = set(self.root.rglob('*'))
+        for flags in [('-o', self.out), ('--probe',)]:
+            p = self.run_cli(*flags, binary=exe, env=dead, code=1)
+            self.assertIn('adjacent module does not support project directional lights with textures', p.stderr)
+            self.assertNotIn('vkCreateInstance', p.stderr)
+            self.assertEqual(set(self.root.rglob('*')), before)
+
+    def with_precombined_module(self):
+        name = 'bloodforge-vulkan-finals-v1.so'
+        exe = self.root / 'bloodforge'
+        shutil.copy2(BIN, exe)
+        old = Path(os.environ['BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'])
+        shutil.copyfile(old.with_name(name), self.root / name)
+        return exe
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'), 'requires frozen pre-combined CLI and module')
+    def test_precombined_stage_abi_and_exr_bytes(self):
+        old = os.environ['BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE']
+        for kind in ('unlit', 'point', 'texture', 'texture-unlit', 'directional', 'combined-cpu'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                if kind == 'point':
+                    self.sequence_fixture(point=True)
+                    self.args += ['--end', '.125']
+                elif kind in ('texture', 'texture-unlit'):
+                    self.texture_fixture(point=(kind == 'texture'))
+                elif kind == 'directional':
+                    self.directional_fixture()
+                elif kind == 'combined-cpu':
+                    self.directional_texture_fixture()
+                backend = 'cpu' if kind == 'combined-cpu' else 'vulkan-software'
+                baseline = self.root / 'baseline'
+                self.run_cli('-o', baseline, binary=old, backend=backend)
+                names = sorted(p.name for p in baseline.glob('*.exr'))
+                self.assertTrue(names)
+                for i, exe in enumerate((BIN,) if backend == 'cpu' else (BIN, self.with_precombined_module())):
+                    job = self.root / f'job-{i}'
+                    self.run_cli('-o', job, binary=exe, backend=backend)
+                    self.assertEqual(sorted(p.name for p in job.glob('*.exr')), names)
+                    if backend == 'cpu' or (i == 1 and kind in ('unlit', 'point')):
+                        read = Path.read_bytes
+                        self.assertEqual((job / 'job.txt').read_bytes(), (baseline / 'job.txt').read_bytes())
+                    else:
+                        read = exr_bytes_without_job
+                    for name in names:
+                        self.assertEqual(hashlib.sha256(read(job / name)).digest(),
+                                         hashlib.sha256(read(baseline / name)).digest(), name)
+
+    def test_directional_png_hdr_uv_and_moving_shadow(self):
+        _, texels = self.directional_texture_fixture()
+        p = self.run_cli('-o', self.out)
+        self.assertIn('vulkan-software (CPU device) device=llvmpipe', p.stderr)
+        self.assertEqual(len(re.findall(r'completed compute/fence/readback .*shadows=[1-9][0-9]*', p.stderr)), 3)
+        self.assertIn('renderer=vulkan-software-stage-directional-texture-1:', (self.out / 'job.txt').read_text())
+        cpu = self.root / 'cpu'
+        self.run_cli('-o', cpu, backend='cpu')
+
+        def witness(job, i):
+            w, h, rgb, tags = read_exr(job / f'frame-{i:06}.exr')
+            self.assertEqual((w, h), (64, 64))
+            self.assertEqual(tags['bfSavedFrame'], ('int', struct.pack('<i', i+1)))
+            return rgb
+
+        def hash32(n):
+            n = ((n ^ (n >> 16)) * 0x7feb352d) & 0xffffffff
+            n = ((n ^ (n >> 15)) * 0x846ca68b) & 0xffffffff
+            return n ^ (n >> 16)
+
+        def unit(v):
+            length = math.sqrt(sum(a*a for a in v))
+            return [a / length for a in v]
+
+        def linear(byte):
+            x = byte / 255
+            return x / 12.92 if x <= .04045 else ((x + .055) / 1.055)**2.4
+
+        def expected(x, y, wi, power):
+            # Analytic intersection with z=-4 and known planar box mapping;
+            # independent wrapped sRGB decode, bilerp and roughness=1 GGX.
+            rng = hash32(y*64+x)
+            total = [0., 0., 0.]
+            step = 0x9e3779b9
+            for _ in range(4):
+                jx, jy = [(hash32((rng+i*step) & 0xffffffff) >> 8)/2**24 for i in (1, 2)]
+                rng = (rng+5*step) & 0xffffffff
+                sx, sy = 2*(x+jx)/64-1, 1-2*(y+jy)/64
+                tx, ty = (.5+.4*sx)*3-.5, (.5-.4*sy)*2-.5
+                ix, iy = math.floor(tx), math.floor(ty)
+                fx, fy = tx-ix, ty-iy
+                wo = unit((-sx, -sy, 1))
+                half = unit([a+b for a, b in zip(wo, wi)])
+                f = .04 + .96*(1-sum(a*b for a, b in zip(wo, half)))**5
+                for c, tint in enumerate((.8, .61, .37)):
+                    tex = sum(a*b*linear(texels[((iy+dy)%2)*3+(ix+dx)%3][c])
+                              for dx, a in enumerate((1-fx, fx)) for dy, b in enumerate((1-fy, fy)))
+                    total[c] += power[c]*wi[2]/(4*math.pi)*(tint*tex*(1-f)+f/((1+wo[2])*(1+wi[2])))
+            return total
+
+        for i, power in enumerate([(12, 6, 3), (12, 6, 3), (6, 12, 24)]):
+            device, ref = witness(self.out, i), witness(cpu, i)
+            self.assertGreater(max(map(max, device)), 1)
+            for x, y in [(0, 10), (15, 16), (31, 28), (43, 39), (63, 51)]:
+                at = y*64+x
+                target = expected(x, y, (.6 if i == 0 else -.6, 0, .8), power)
+                for got, want, host in zip(device[at], target, ref[at]):
+                    self.assertAlmostEqual(got, want, delta=6e-5, msg=(i, x, y))
+                    self.assertAlmostEqual(got, host, delta=6e-5, msg=(i, x, y))
+
+        # Behind the camera at z=96, beyond the lamp and camera far plane.
+        # From the center, opposite directions reach x=+/-75 there.
+        wall = self.geom.read_text()
+        self.project['nodes'].append(dict(name='Block', material='absorber'))
+        self.scene.write_text(json.dumps(self.project))
+        at = 32*64+32
+        for x, shadowed in [(75, (0,)), (-75, (1, 2))]:
+            self.geom.write_text(wall+f'box Block 2 2 .2\nmove Block {x} 0 96\n')
+            blocked = self.root / f'blocked-{x}'
+            self.run_cli('-o', blocked)
+            for i in (0, 1, 2):
+                want = (0, 0, 0) if i in shadowed else witness(self.out, i)[at]
+                self.assertEqual(witness(blocked, i)[at], want, (x, i))
 
     def test_textured_point_hdr_matches_independent_uv_and_brdf(self):
         _, texels = self.texture_fixture()
@@ -633,11 +785,41 @@ class VulkanFinals(unittest.TestCase):
             for want, got in zip(a[y*64+x], b[y*64+x]):
                 self.assertAlmostEqual(got, want, delta=2e-4, msg=(x, y))
 
+    def test_directional_jpeg_adds_indirect_to_lit_receiver(self):
+        self.directional_texture_fixture()
+        shutil.copyfile(Path(__file__).with_name('fixtures') / 'author-tile.jpg', self.root / 'tile.jpg')
+        self.project['textures']['jpeg'] = 'tile.jpg'
+        self.project['materials']['receiver']['texture'] = 'jpeg'  # second atlas entry
+        self.scene.write_text(json.dumps(self.project))
+        direct = self.root / 'direct'
+        self.run_cli('-o', direct)
+        self.project['finals_look']['environment_strength'] = 4
+        self.scene.write_text(json.dumps(self.project))
+        cpu = self.root / 'cpu'
+        self.run_cli('-o', cpu, backend='cpu')
+        p = self.run_cli('-o', self.out)
+        self.assertRegex(p.stderr, r'escapes=[1-9][0-9]* shadows=[1-9][0-9]*')
+        for i in (0, 1, 2):
+            name = f'frame-{i:06}.exr'
+            lit, host, direct_only = [read_exr(d / name)[2] for d in (self.out, cpu, direct)]
+            for x, y in [(9, 11), (22, 39), (31, 31), (53, 52)]:
+                at = y*64+x
+                self.assertGreater(max(lit[at]), max(direct_only[at])+.1)
+                for got, want in zip(lit[at], host[at]):
+                    self.assertAlmostEqual(got, want, delta=2e-4, msg=(i, x, y))
+
     def test_textured_resume_binds_asset_module_and_executable_bytes(self):
         texture, _ = self.texture_fixture()
+        self.assert_texture_resume_identity(texture)
+
+    def test_directional_texture_resume_binds_asset_module_and_executable_bytes(self):
+        texture, _ = self.directional_texture_fixture()
+        self.assert_texture_resume_identity(texture)
+
+    def assert_texture_resume_identity(self, texture):
         del self.args[-2:]
-        self.project['tracks'] = [dict(node='Wall', path='translation', frames=[0, 2],
-                                       values=[[0, 0, 0], [.8, .3, 0]])]
+        self.project['tracks'].append(dict(node='Wall', path='translation', frames=[0, 2],
+                                           values=[[0, 0, 0], [.8, .3, 0]]))
         self.scene.write_text(json.dumps(self.project))
         self.run_cli('--end', '.375', '-o', self.out)
         original = self.retained_files(self.out)
@@ -659,6 +841,9 @@ class VulkanFinals(unittest.TestCase):
         texture.write_bytes(self.texture_png(3, 2, [bytes([128, 91, 200]*3)]*2))
         refuse()
         texture.write_bytes(saved)
+        p = self.run_cli('--end', '.375', '--resume', '-o', self.out, backend='cpu', code=1)
+        self.assertIn('job mismatch', p.stderr)
+        self.assertEqual(self.retained_files(self.out), prefix)
         module = 'bloodforge-vulkan-finals-v1.so'
         # Trailing bytes do not change ELF loadable segments but must change identity.
         for changed in ('bloodforge', module):
@@ -778,12 +963,10 @@ class VulkanFinals(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_unsupported_directional_scenes_fail_before_device_or_job(self):
-        self.directional_fixture()
-        (self.root / 'unused.png').write_bytes(self.texture_png(1, 1, [bytes([90, 130, 240])]))
+        self.directional_texture_fixture()
         dead = dict(self.env, VK_ICD_FILENAMES=str(self.root / 'no-icd.json'))
         for nodes, extra, expected in [
-            ([dict(name='Point', light=dict(type='point', intensity=0))], {}, 'no textures or other lights'),
-            ([], {'textures': {'ink': 'unused.png'}}, 'no textures or other lights'),
+            ([dict(name='Point', light=dict(type='point', intensity=0))], {}, 'cannot be combined with other lights'),
             ([dict(name='Extra', light=dict(type='directional'))], {}, 'at most one directional light'),
             ([], {'finals_look': {'disk_radius': 1}}, 'does not support disk lights'),
         ]:
@@ -793,6 +976,20 @@ class VulkanFinals(unittest.TestCase):
                 self.assertIn(expected, p.stderr)
                 self.assertNotIn('Vulkan initialization failed', p.stderr)
                 self.assertFalse(self.out.exists())
+
+        scene = dict(self.project, textures={'ink': 'corrupt.png'})
+        (self.root / 'corrupt.png').write_bytes(b'not an image')
+        self.scene.write_text(json.dumps(scene))
+        p = self.run_cli('-o', self.out, env=dead, code=1)
+        self.assertIn('textures: cannot decode ink within finals limits', p.stderr)
+        self.assertNotIn('Vulkan initialization failed', p.stderr)
+        self.assertFalse(self.out.exists())
+
+        self.scene.write_text(json.dumps(self.project))
+        p = self.run_cli('-o', self.out, backend='vulkan', code=1)
+        self.assertIn('no Vulkan 1.1 hardware compute device', p.stderr)
+        self.assertIn('no CPU fallback', p.stderr)
+        self.assertFalse(self.out.exists())
 
         # Source frame 3 is not among probe frames 1, 2, 4, but is admitted.
         self.project['tracks'][1]['values'][-1] = 1e14

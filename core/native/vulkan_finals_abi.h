@@ -20,7 +20,7 @@ typedef struct { float p[3]; uint32_t m; float ab[4], ac[4]; } VkfTri;
 typedef struct { float lo[3]; uint32_t first; float hi[3]; uint32_t count, child[4]; } VkfNode;
 typedef struct { float base_rough[4], emission_metal[4]; } VkfMat;
 typedef struct { float position_active[4], power[4]; } VkfPoint;
-/* Separate solid directional pipeline; incident.xyz is the unit +Z axis
+/* Directional pipelines: incident.xyz is the unit +Z axis
  * of the evaluated lamp transform (toward the light). Both w lanes reserved. */
 typedef struct { float incident[4], power[4]; } VkfDirectional;
 typedef struct {
@@ -71,4 +71,9 @@ typedef int VkfRenderTextureV1(void *context, const VkfTexTri *, uint32_t, const
  * v1 entry points, contexts, and point/texture packets keep their semantics. */
 typedef int VkfRenderDirectionalV1(void *context, const VkfTri *, uint32_t, const VkfNode *, uint32_t,
                                    const VkfMat *, uint32_t, const VkfFrame *, const VkfDirectional *, VkfPixel *);
+/* Combined extension: the VkfOpenTextureV1 signature is reused, but the
+ * render symbol takes directional data instead of point data. The first 32
+ * bytes of the texture storage block carry VkfDirectional for this pipeline. */
+typedef int VkfRenderDirectionalTextureV1(void *context, const VkfTexTri *, uint32_t, const VkfNode *, uint32_t,
+                                          const VkfMat *, uint32_t, const VkfFrame *, const VkfDirectional *, VkfPixel *);
 #endif

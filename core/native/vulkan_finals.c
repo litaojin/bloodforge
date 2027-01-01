@@ -9,6 +9,7 @@
 #include "finals_comp.h"
 #include "finals_texture_comp.h"
 #include "finals_directional_comp.h"
+#include "finals_directional_texture_comp.h"
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error Vulkan finals v1 requires little endian
@@ -113,8 +114,8 @@ static int pipeline(Context *c) {
         .codeSize=c->texture_bytes?sizeof(bf_finals_texture_comp):sizeof(bf_finals_comp),
         .pCode=c->texture_bytes?bf_finals_texture_comp:bf_finals_comp};
     if (c->directional) {
-        sm.codeSize=sizeof(bf_finals_directional_comp);
-        sm.pCode=bf_finals_directional_comp;
+        sm.codeSize=c->texture_bytes?sizeof(bf_finals_directional_texture_comp):sizeof(bf_finals_directional_comp);
+        sm.pCode=c->texture_bytes?bf_finals_directional_texture_comp:bf_finals_directional_comp;
     }
     VkShaderModule shader;
     if (!VK(vkCreateShaderModule(c->device,&sm,NULL,&shader))) return 0;
@@ -244,8 +245,8 @@ EXPORT void *bf_vk_finals_open_directional_v1(uint32_t software,uint8_t revision
     return open_context(software,revision,0,1);
 }
 
-EXPORT void *bf_vk_finals_open_texture_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION],
-                                        const VkfImage *images,uint32_t nx,const float srgb[256]) {
+static void *open_textured(uint32_t software,uint8_t revision[BF_VKF_REVISION],
+                           const VkfImage *images,uint32_t nx,const float srgb[256],int directional) {
     if (!images || !srgb || !nx || nx>BF_VKF_TEXTURES) return NULL;
     uint32_t texels=0;
     for (uint32_t i=0;i<nx;i++) {
@@ -257,7 +258,7 @@ EXPORT void *bf_vk_finals_open_texture_v1(uint32_t software,uint8_t revision[BF_
         texels+=t->width*t->height;
     }
     for (uint32_t i=0;i<256;i++) if (!(srgb[i]>=0 && srgb[i]<=1)) return NULL;
-    Context *c=open_context(software,revision,offsetof(VkfTextureData,atlas)+texels*sizeof(uint32_t),0);
+    Context *c=open_context(software,revision,offsetof(VkfTextureData,atlas)+texels*sizeof(uint32_t),directional);
     if (!c) return NULL;
     VkfTextureData *data=c->buffers[2].map;
     memset(data,0,offsetof(VkfTextureData,atlas));
@@ -273,6 +274,16 @@ EXPORT void *bf_vk_finals_open_texture_v1(uint32_t software,uint8_t revision[BF_
         }
     }
     return c;
+}
+
+EXPORT void *bf_vk_finals_open_texture_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION],
+                                        const VkfImage *images,uint32_t nx,const float srgb[256]) {
+    return open_textured(software,revision,images,nx,srgb,0);
+}
+
+EXPORT void *bf_vk_finals_open_directional_texture_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION],
+                                                     const VkfImage *images,uint32_t nx,const float srgb[256]) {
+    return open_textured(software,revision,images,nx,srgb,1);
 }
 
 static int dispatch(Context *c,const VkfFrame *frame,uint32_t rows) {
@@ -385,13 +396,23 @@ EXPORT int bf_vk_finals_render_texture_v1(void *context,const VkfTexTri *tris,ui
     return (!point || point->position_active[3]==1) && render(context,tris,nt,nodes,nn,mats,nm,input,point,out,1,0);
 }
 
-EXPORT int bf_vk_finals_render_directional_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
-                                             const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfDirectional *light,
-                                             VkfPixel *out) {
+static int valid_directional(const VkfDirectional *light) {
     if (!light || light->incident[3]!=0 || light->power[3]!=0) return 0;
     for (unsigned i=0;i<3;i++) if (!isfinite(light->incident[i]) || !(light->power[i]>=0) ||
                                    !isfinite(light->power[i])) return 0;
     const float *n=light->incident;
     float len2=n[0]*n[0]+n[1]*n[1]+n[2]*n[2];
-    return fabsf(len2-1)<1e-5f && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,0,1);
+    return fabsf(len2-1)<1e-5f;
+}
+
+EXPORT int bf_vk_finals_render_directional_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
+                                             const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfDirectional *light,
+                                             VkfPixel *out) {
+    return valid_directional(light) && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,0,1);
+}
+
+EXPORT int bf_vk_finals_render_directional_texture_v1(void *context,const VkfTexTri *tris,uint32_t nt,
+                                                     const VkfNode *nodes,uint32_t nn,const VkfMat *mats,uint32_t nm,
+                                                     const VkfFrame *input,const VkfDirectional *light,VkfPixel *out) {
+    return valid_directional(light) && render(context,tris,nt,nodes,nn,mats,nm,input,light,out,1,1);
 }

@@ -12,6 +12,7 @@ import time
 import unittest
 
 from test_blend_finals import BIN, FIXTURES, read_exr
+from test_vulkan_finals import exr_bytes_without_job
 
 
 @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_ICD'), 'opt in with a Mesa ICD manifest')
@@ -44,6 +45,22 @@ class VulkanBlendFinals(unittest.TestCase):
             self.assertEqual(p.stdout, '')
         self.assertNotIn('Validation Error', p.stderr)
         return p
+
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'), 'requires frozen pre-combined CLI and module')
+    def test_precombined_blend_abi_and_exr_bytes(self):
+        old = Path(os.environ['BLOODFORGE_TEST_VULKAN_PRECOMBINED_CORE'])
+        reused = self.root / 'bloodforge'
+        shutil.copy2(BIN, reused)
+        module = 'bloodforge-vulkan-finals-v1.so'
+        shutil.copyfile(old.with_name(module), self.root / module)
+        baseline, candidate, compat = [self.root / name for name in ('baseline', 'candidate', 'compat')]
+        for exe, out in ((old, baseline), (BIN, candidate), (reused, compat)):
+            self.render('-o', out, core=exe, end='.125', width=64, height=64, spp=4)
+        self.assertEqual((compat / 'job.txt').read_bytes(), (baseline / 'job.txt').read_bytes())
+        for i in range(3):
+            name = f'frame-{i:06}.exr'
+            self.assertTrue((compat / name).read_bytes() == (baseline / name).read_bytes(), name)
+            self.assertTrue(exr_bytes_without_job(candidate / name) == exr_bytes_without_job(baseline / name), name)
 
     def test_saved_hdr_emitter_and_indirect_light_are_linear_exr(self):
         out = self.root / 'job'
