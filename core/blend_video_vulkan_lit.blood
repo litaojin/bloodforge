@@ -1,0 +1,113 @@
+namespace bloodforge
+
+// Admit only the exact direct-color graph the existing lit preview can read
+// without a material approximation. Slotless faces already use its default.
+priv fn blend_vulkan_lit_material(data: [u8], ctx: BlendContext, addr: u64) fails { StageError } {
+    let b = blend_id(data, ctx, addr, BLEND_MA, "material")?
+    let m = blend_record(ctx.dna, b, "Material")?
+    let name = blend_bevel_label(blend_id_name(data, ctx.dna, m, "MA")?)
+    let reason = "$name: Vulkan lit Color requires opaque solid materials (direct Principled Base Color or no slot)"
+    let .Some(tree_block) = blend_owned(ctx, b, blend_pointer(data, ctx.dna, m, "nodetree")?) else {
+        fail blend_video_error(reason)
+    }
+    let tree = blend_record(ctx.dna, tree_block, "bNodeTree")?
+    let graph = blend_graph(data, ctx, b, tree)?
+    let nodes = blend_links(data, ctx, blend_list(data, ctx.dna, tree, "nodes")?, b.index, "bNode", "", false)?
+    let output = blend_graph_output(data, ctx, b, tree, "ShaderNodeOutputMaterial", .All)?
+    if nodes.len() != 2 || graph.links.len() != 1 || output == 0 || blend_integer(data, ctx.dna, m, "use_nodes")? == 0 {
+        fail blend_video_error(reason)
+    }
+    let .Some(edge) = blend_graph_edge(data, ctx, graph, output, "Surface")? else { fail blend_video_error(reason) }
+    let .Some(node) = blend_graph_source(data, ctx, graph, output, "Surface")? else { fail blend_video_error(reason) }
+    if !beauty_node(data, ctx, node, "ShaderNodeBsdfPrincipled")? || !beauty_output_socket(data, ctx, graph, edge, "BSDF")? {
+        fail blend_video_error(reason)
+    }
+    let terminal = blend_record(ctx.dna, blend_owned_required(ctx, b, output, "material output")?, "bNode")?
+    if blend_integer(data, ctx.dna, terminal, "custom1")? != 0 { fail blend_video_error(reason) }
+    let ports = beauty_ports(data, ctx, graph, node)?
+    if beauty_scalar(data, ctx, graph, ports, "Alpha", -1.0)? != 1.0 { fail blend_video_error(reason) }
+    for field in ["Transmission Weight", "Coat Weight", "Subsurface Weight", "Sheen Weight", "Metallic", "Emission Strength", "Thin Film Thickness"] {
+        if beauty_scalar(data, ctx, graph, ports, field, 0.0)? != 0.0 { fail blend_video_error(reason) }
+    }
+    for c in beauty_color(data, ctx, graph, ports, "Base Color", [-1.0; 3])? {
+        if !std.f64.is_finite(c) || c < 0.0 || c > 1.0 { fail blend_video_error(reason) }
+    }
+}
+
+priv fn vulkan_lit_matrix(optics: PreviewCamera, view: StageMatrix) -> [f32; 16] fails { StageError } {
+    // Same projection as EGL; the vertex shader flips Y for top-first Vulkan
+    // output and remaps GL clip Z to [0,w]. This is not the numeric-pass packet.
+    let out: [f32; 16] = [0.0; 16]
+    let span = optics.far - optics.near
+    for i in 0..4 {
+        let z = view.rows[2][i]
+        let col = [(view.rows[0][i]-optics.shift_x*z)/optics.half_x,
+                   (view.rows[1][i]-optics.shift_y*z)/optics.half_y,
+                   (1.0+2.0*optics.near/span)*z-(if i == 3 { 2.0*optics.near*(optics.far/span) } else { 0.0 }), z]
+        for j in 0..4 {
+            if !std.f64.is_finite(col[j]) || std.f64.abs(col[j]) > 1e20 {
+                fail blend_video_error("Vulkan lit Color camera matrix outside preview limits")
+            }
+            out[4*i+j] = col[j].to_f32()
+        }
+    }
+    out
+}
+
+priv fn vulkan_lit_vertices(prepared: Vec<BlendPreparedMesh>, frames: u64, limit: u64) -> Vec<f32> fails { StageError } {
+    let total: u64 = 0
+    for mesh in prepared { total += mesh.triangles.len() }
+    // Charge the complete caster pass in addition to each camera draw. Align
+    // the one-time upload limit with the native ABI's 1M triangles.
+    if total > 1000000 || total > limit/(frames+1) {
+        fail blend_video_error("Vulkan lit Color video triangle work limit exceeded (includes shadow draw)")
+    }
+    let vertices = Vec.with_capacity<f32>(total*12)
+    for mesh in prepared {
+        if !mesh.poses.is_empty() || mesh.shape.is_some() || !mesh.tint.is_empty() {
+            fail blend_video_error("Vulkan lit Color requires static meshes")
+        }
+        let world = Vec.with_capacity<[f32; 3]>(mesh.positions.len())
+        for p in mesh.positions {
+            let q = preview_vertex(mesh.matrix, [p[0], p[1], p[2]])?
+            for i in 0..3 {
+                if std.f64.abs(q[i]) > 1e12 { fail blend_video_error("Vulkan lit Color world position outside preview limits") }
+            }
+            world.push([q[0].to_f32(), q[1].to_f32(), q[2].to_f32()])
+        }
+        for tri in mesh.triangles {
+            if tri.textured != 0 { fail blend_video_error("Vulkan lit Color requires opaque solid materials") }
+            for corner in tri.vertices {
+                for p in world[corner.to_u64()] { vertices.push(p) }
+                vertices.push(tri.rgb.to_f32())
+            }
+        }
+    }
+    move vertices
+}
+
+priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32]) -> u64
+    needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    let started = preview_timing_start(options.timings)
+    let handles = Vec.filled<u64>(1, 0)
+    let info = Vec.filled<u8>(320, 0)
+    let status = BeautyCpu.vulkan_lit_open(options.vulkan_backend, options.width.to_u32(), options.height.to_u32(), vertices,
+                                         mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+    preview_timing("vulkan_init", started, status == 0, .None)
+    let device = vulkan_result(status, options.vulkan_backend, info.view_of(), "lit Color")?
+    let kind = if options.vulkan_backend == 2 { "software" } else { "hardware" }
+    std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
+    std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses a fixed world-space light with shadows; no authored lighting or transparency shading")
+    handles[0]
+}
+
+priv fn vulkan_lit_frame(session: u64, optics: PreviewCamera, view: StageMatrix, options: PreviewOptions)
+    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
+    let matrix = vulkan_lit_matrix(optics, view)?
+    let size = options.width*options.height*3
+    let rgb = Vec.filled<u8>(size, 0)
+    let info = Vec.filled<u8>(320, 0)
+    let status = BeautyCpu.vulkan_frame(session, matrix, mut rgb.items.slice_mut(0, size), mut info.items.slice_mut(0, 320))
+    let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), "lit Color")?
+    PreviewFrame { width: options.width, height: options.height, rgb: move rgb }
+}

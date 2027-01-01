@@ -1,4 +1,4 @@
-# Experimental Vulkan Clay, unlit Color, Stage depth and IDs (Linux source builds)
+# Experimental Vulkan previews and numeric passes (Linux source builds)
 
 `bloodforge stage snapshot ... --clay` uses the CPU by default. Add `--backend vulkan` to request a discrete or integrated Vulkan GPU, or `--backend vulkan-software` to request a Vulkan CPU device explicitly. Neither mode falls back. For `.blend`, the existing saved-frame camera options, including the camera-less `--fixed-camera` route, still apply. For `.bfs.json`, `--camera NAME` is required and `--time` samples the project's hierarchy and tracks in seconds, not its shot list. The public CPU package does not need the module, Vulkan headers, a shader compiler, a Vulkan loader or a driver.
 
@@ -66,6 +66,24 @@ One session per clip retains the selected device, pipeline, attachments, command
 Saved MP4 retains the CPU limits: even dimensions up to 8,192 per axis and 16 Mi pixels per frame, 1,800 frames and 400 million output pixels per clip, a 384 MiB prepared-geometry cache, and 20 million source triangles per frame. The default clip limits are 30 million projections, 30 million source triangles and 150 million scanline samples; `--extended-work` raises these three to 300 million, 300 million and 6 billion respectively, not the 150-million per-frame scanline limit.
 
 Vulkan additionally caps each submission at 1,000,000 clipped triangles: 48 MB Clay or 96 MB Color per vertex copy, plus up to 24 MB of temporary host depths when rescaling, and Color's store of at most 256 decoded images and 32 Mi texels (96 MiB RGB plus padding and metadata). Device allocation/format restrictions, D32 representability and float32 edge/UV differences still apply; a CPU-admitted scene is not guaranteed to render on Vulkan. Preflight reports the selected backend and scene admission only; it does not load the module, check graphics or draw-time limits, or spawn FFmpeg.
+
+## Saved Blender lit Color MP4 (first slice)
+
+```sh
+bin/bloodforge stage preflight scene.blend --lit-color --backend vulkan-software --time .25 --end 1
+bin/bloodforge stage video scene.blend --lit-color --backend vulkan-software \
+  --time .25 --end 1 --timings -o lit.mp4
+```
+
+The Vulkan slice admits Blender 5.2 raw or Zstandard saves with local, unparented static base meshes, the saved perspective camera timeline (including cuts), and opaque solid materials: a slotless default or a direct Principled Base Color through an All-target Material Output. The only light is the same fixed world-space directional light as the built-in EGL preview. Render-visible authored lights (including a saved Sun), mesh or material animation, textures and unsupported material graphs, shape keys, modifiers, curves and other unsupported geometry are rejected rather than ignored or sent to another backend. This is preview lighting, not Blender shading, World lighting, or color management. Use the existing EGL route for its broader admitted inputs.
+
+Vulkan renders one camera-independent 2048² D32 shadow map from the full static caster stream, then reuses that depth image and vertex buffer for every camera draw. The lit fragment shader evaluates a two-sided geometric cosine and four-tap shadow comparison in world space. It applies the EGL ambient and directional weights (0.39 and 0.61) in linear light before returning sRGB. The host does not shade or rasterize pixels. `vulkan_init` includes completed shadow setup; `vulkan_render` includes completed camera draw and RGB readback. The existing saved clock, encoder and no-clobber MP4 publisher are unchanged. The one-million-triangle upload cap and the clip submission budget include the whole mesh stream; the latter charges the shadow draw as well as the movie frames.
+
+This route uses perspective clip coordinates and forward D32, not the reverse reciprocal-depth packet used by Clay and the aligned numeric passes. Shadow depth and interpolation can differ from EGL's D24/linear comparison, especially at edges, grazing angles, and very close depth ties. The ordinary CPU and EGL choices remain unchanged. `vulkan` requests hardware strictly; `vulkan-software` requests a Vulkan CPU device strictly. There is no `auto` or fallback. Preflight checks the input lane and CPU-side budgets, not the device, driver, encoder or output destination.
+
+For the public fixture, set `BLENDER52_LTS`, `BLOODFORGE_CORE` and the llvmpipe ICD as above and run `python3 -m unittest discover -s core/tests -p test_vulkan_blend_lit.py -v`. It uses explicit software EGL as a separate reference and checks decoded H.264 against Blender-reopened receiver landmarks. Set `VULKAN_CPPFLAGS` to enable the pending-shadow wait fault test. No physical GPU is qualified by this gate.
+
+**Remaining under #69:** saved Sun and its policy checks, packed materials/UVs and broader material admission, dynamic caster transforms/visibility/deformation, broader Blender save/geometry coverage, project lit mode (including authored point shadows), and physical-device validation. The pinned source build uses the existing optional raster module; standalone packaging still needs these same shaders in the embedded build list and sampled-image/push-constant calls in the lazily loaded Vulkan dispatch, with no companion module or shader files in the shipped product.
 
 ## Native project Clay MP4
 

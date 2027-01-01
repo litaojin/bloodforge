@@ -251,6 +251,44 @@ uint32_t bf_vulkan_color_open(uint32_t backend, uint32_t width, uint32_t height,
 #endif
 }
 
+uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
+    const float *vertices, uint64_t count, uint64_t *handle, uint64_t handles, uint8_t *info, uint64_t info_size)
+{
+#ifdef __linux__
+    if (handles != 1 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
+    *handle = 0;
+    void *module = NULL;
+    uint32_t status = open_module(&module);
+    if (status != BF_VK_OK) return status;
+    BfVulkanLitSessionOpen open = (BfVulkanLitSessionOpen)dlsym(module, BF_VULKAN_LIT_SESSION_OPEN);
+    BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_LIT_SESSION_DRAW);
+    BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
+    if (!open || !draw || !close) {
+        dlclose(module);
+        return BF_VK_MODULE_NO_LIT_SESSION;
+    }
+    LoadedRasterSession *loaded = malloc(sizeof(*loaded));
+    if (!loaded) {
+        dlclose(module);
+        snprintf((char *)info, BF_VULKAN_INFO, "unable to allocate a loaded lit Color session");
+        return BF_VK_FAILED;
+    }
+    *loaded = (LoadedRasterSession){ .module = module, .draw = draw, .close = close };
+    status = open(backend, width, height, vertices, count, &loaded->session, (char *)info);
+    if (status != BF_VK_OK) {
+        free(loaded);
+        release_module(module, status);
+        return status;
+    }
+    *handle = (uint64_t)(uintptr_t)loaded;
+    return BF_VK_OK;
+#else
+    (void)backend; (void)width; (void)height; (void)vertices; (void)count;
+    (void)handle; (void)handles; (void)info; (void)info_size;
+    return BF_VK_MODULE_MISSING;
+#endif
+}
+
 uint32_t bf_vulkan_frame(uint64_t handle, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, uint8_t *info, uint64_t info_size)
 {

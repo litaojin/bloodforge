@@ -35,6 +35,7 @@ priv struct BlendVideoInput {
     omitted_fonts: u64 = 0
     allow_folded_quad: bool = false
     reject_folded_quad: bool = false
+    vulkan_lit: bool = false
 }
 
 priv struct BlendVideoTimeline {
@@ -320,6 +321,13 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         if ob.code == BLEND_LINK_PLACEHOLDER { fail blend_video_error("linked visible objects are not supported") }
         let row = blend_record(ctx.dna, ob, "Object")?
         let kind = blend_integer(data, ctx.dna, row, "type")?
+        if options.vulkan_lit && kind == 10 {
+            let hidden = (blend_integer(data, ctx.dna, row, "restrictflag")? & BLEND_OBJECT_HIDE_RENDER) != 0
+            // A saved hidden light with an action/driver can become visible.
+            if !hidden || blend_pointer(data, ctx.dna, row, "adt")? != 0 {
+                fail blend_video_error("Vulkan lit Color supports only the built-in directional light; remove authored lights or select EGL")
+            }
+        }
         // A saved render-hidden object may be visible on other frames.
         let object_action = if !legacy && (kind == 10 || kind == 11 || (kind == 0 && parent_preview)) { false }
                             else { blend_pointer(data, ctx.dna, row, "adt")? != 0 }
@@ -387,6 +395,12 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
         if kind != 1 {
             if allow_preview_geometry { fail blend_video_error("unsupported geometry type; expected a static mesh or round 3D POLY curve") }
             fail blend_video_error("only static mesh geometry is supported")
+        }
+        // Only the ordinary opaque camera/caster visibility policy is admitted.
+        // Blender 5.2 DNA_object_types: ray visibility, holdout, shadow catcher.
+        if options.vulkan_lit && (blend_integer(data, ctx.dna, row, "restrictflag")? & 2040) != 0 {
+            let name = blend_bevel_label(blend_id_name(data, ctx.dna, row, "OB")?)
+            fail blend_video_error("$name: Vulkan lit Color does not support mesh per-ray visibility, holdout or shadow catcher settings")
         }
         let stack = blend_list(data, ctx.dna, row, "modifiers")?
         if location_track && !legacy_finals && stack.first != 0 {
@@ -473,7 +487,10 @@ priv fn blend_video_objects(data: [u8], ctx: BlendContext, links: Vec<BlendLink>
                         continue
                     }
                 }
-                if materials.insert(addr) { blend_video_material_static(data, ctx, addr)? }
+                if materials.insert(addr) {
+                    blend_video_material_static(data, ctx, addr)?
+                    if options.vulkan_lit { blend_vulkan_lit_material(data, ctx, addr)? }
+                }
             }
         }
         let bevel: Option<BlendBevel> = .None
@@ -725,6 +742,7 @@ priv fn blend_cache_video_topology(source: BlendVideoInput, item: BlendVideoObje
                 fail blend_video_error("object \"$name\", face $i: folded quad requires preview-only tessellation; triangulate it before exporting moving data passes")
             }
             if !folded {
+                if source.vulkan_lit { fail blend_video_error("Vulkan lit Color cannot tessellate mesh face $i") }
                 if item.morph { fail blend_video_error("cannot tessellate shape key Basis face $i") }
                 continue
             }
@@ -919,6 +937,7 @@ priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i
         }
         return egl_preview_frame(state.egl, camera, view, options.width, options.height)?
     }
+    if options.vulkan_lit { return vulkan_lit_frame(state.vulkan, camera, view, options)? }
     let raster = blend_video_raster(camera, view, options, i, mut state)?
     if state.vulkan != 0 { return vulkan_video_frame(move raster, state.vulkan, options)? }
     move raster.frame
@@ -946,6 +965,9 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
     -> (BlendVideoInput, BlendVideoTimeline, u64, u64) needs { std.sys.Stdio } fails { StageError } {
     if !options.camera.is_empty() { fail blend_video_error("uses the saved active camera or timeline cameras; omit --camera") }
     let ctx = blend_context(data, finals || !options.layout)?
+    if options.vulkan_lit && !(ctx.blocks.version is .V52) {
+        fail blend_video_error("Vulkan lit Color currently requires a Blender 5.2 save; select EGL for other supported saves")
+    }
     if !ctx.index.linked.is_empty() { fail blend_video_error("linked Blender IDs are not supported") }
     let dna = ctx.dna
     let (scene_block, scene, links) = blend_preview_scene(data, ctx)?
@@ -1017,7 +1039,7 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
             fail err
         }
     }
-    let extended_geometry = !finals && options.data_pass == .Off && !options.layout
+    let extended_geometry = !finals && options.data_pass == .Off && !options.layout && !options.vulkan_lit
     let fonts: u64 = 0
     let material_output = if options.color || options.data_pass != .Off { blend_color_output(data, dna, r) } else { BlendOutputPolicy.Clay }
     let meters_per_unit = if options.data_pass == .LinearDepth { blend_depth_unit_scale(data, dna, scene)? } else { 1.0 }
@@ -1055,8 +1077,14 @@ priv fn prepare_blend_video(move data: Vec<u8>, mut options: PreviewOptions, mut
     }
     let input = BlendVideoInput { first: first_frame, frames, object_color, diffuse, data: move data, ctx: move ctx,
                                   objects: move objects, material_output, egl_sun, omitted_fonts: fonts,
-                                  allow_folded_quad: extended_geometry, reject_folded_quad }
+                                  allow_folded_quad: extended_geometry, reject_folded_quad, vulkan_lit: options.vulkan_lit }
     let timeline = BlendVideoTimeline { cameras: move cameras, cuts: move cuts, first_frame, meters_per_unit, pixel_aspect: xasp/yasp }
+    if options.vulkan_lit {
+        for i in 0..frames {
+            let (camera, view) = blend_video_pose(timeline, i)?
+            let _ = vulkan_lit_matrix(camera, view)?
+        }
+    }
     (move input, move timeline, fps.to_u64(), frames)
 }
 
@@ -1078,7 +1106,7 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
         return
     }
     let camera_label = if timeline.cameras.len() == 1 { timeline.cameras[0].name.clone() } else { "timeline cameras" }
-    let mode = if options.egl_backend != 0 { "lit-color" } else if options.color { "color" } else { "clay" }
+    let mode = if options.egl_backend != 0 || options.vulkan_lit { "lit-color" } else if options.color { "color" } else { "clay" }
     let width = options.width
     let height = options.height
     let curves: u64 = 0
@@ -1094,7 +1122,7 @@ priv fn render_blend_video(move data: Vec<u8>, move options: PreviewOptions)
     let source = PreviewVideoSource.Blend(move timeline)
     publish_preview_video(source, .Some(move input), options, fps, frames)?
     std.sys.Stdio.eprintln("bloodforge stage: Blender native $mode camera preview ($camera_label; $frames frames at $fps fps; $width x $height; $geometry)")
-    if options.egl_backend == 0 {
+    if options.egl_backend == 0 && !options.vulkan_lit {
         std.sys.Stdio.eprintln("bloodforge stage: saved camera timeline, native raster only; no Blender lighting, shader evaluation, compositing or depth of field")
     }
 }

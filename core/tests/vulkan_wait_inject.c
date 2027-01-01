@@ -199,6 +199,7 @@ WATCH_DESTROY(vkDestroyDescriptorSetLayout, VkDescriptorSetLayout)
 WATCH_DESTROY(vkDestroyFramebuffer, VkFramebuffer)
 WATCH_DESTROY(vkDestroyRenderPass, VkRenderPass)
 WATCH_DESTROY(vkDestroyImageView, VkImageView)
+WATCH_DESTROY(vkDestroySampler, VkSampler)
 WATCH_DESTROY(vkDestroyImage, VkImage)
 WATCH_DESTROY(vkFreeMemory, VkDeviceMemory)
 
