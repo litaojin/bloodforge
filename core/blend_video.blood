@@ -74,6 +74,7 @@ priv struct BlendCameraMarker {
 priv struct BlendVideoRender {
     handle: u64
     egl: u64 = 0
+    vulkan: u64 = 0
     tracks: Vec<BlendEglTrack> = []
     morphs: Vec<BlendMorphRun> = []
     tints: Vec<BlendEglTint> = []
@@ -869,11 +870,6 @@ priv fn blend_video_draw_frame(i: u64, camera: PreviewCamera, view: StageMatrix,
     }
 }
 
-priv fn blend_video_work(raster: PreviewRaster, i: u64, complete: bool) needs { std.sys.Stdio } {
-    if !raster.measure { return }
-    std.sys.Stdio.eprintln("bloodforge raster: {\"frame\":$i,\"complete\":$complete,\"bbox_pixels\":${raster.bounding_samples},\"candidate_work\":${raster.samples},\"covered\":${raster.covered},\"depth_writes\":${raster.depth_writes},\"submitted\":${raster.submitted},\"outside\":${raster.outside},\"clipped\":${raster.clipped},\"fully_inside\":${raster.fully_inside},\"trivial_outside\":${raster.trivial_outside},\"clip_planes\":${raster.clip_planes},\"inside_screen_vertices\":${raster.inside_screen_vertices}}")
-}
-
 priv fn blend_video_optics(camera: BlendVideoCamera, i: u64) -> PreviewCamera {
     let optics = camera.optics
     if !camera.focal.is_empty() {
@@ -917,19 +913,22 @@ priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i
         return egl_preview_frame(state.egl, camera, view, options.width, options.height)?
     }
     let raster = blend_video_raster(camera, view, options, i, mut state)?
+    if state.vulkan != 0 { return vulkan_video_frame(move raster, state.vulkan, options.vulkan_backend)? }
     move raster.frame
 }
 
 priv fn blend_video_raster(camera: PreviewCamera, view: StageMatrix, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
     -> PreviewRaster needs { PreviewTextureRead, std.sys.Stdio } fails { StageError } {
-    let raster = video_raster_buffers(options, state.candidates_left)
+    let raster = if state.vulkan != 0 {
+        vulkan_video_raster(options, camera, state.candidates_left)
+    } else { video_raster_buffers(options, state.candidates_left) }
     blend_video_draw_frame(i, camera, view, options.color, mut state, mut raster) catch {
         err => {
-            blend_video_work(raster, i, false)
+            preview_raster_work(raster, i, false)
             fail err
         }
     }
-    blend_video_work(raster, i, true)
+    preview_raster_work(raster, i, true)
     state.candidates_left -= raster.samples
     move raster
 }

@@ -1,5 +1,12 @@
 namespace bloodforge
 
+priv fn vulkan_video_raster(options: PreviewOptions, camera: PreviewCamera, remaining: u64) -> PreviewRaster {
+    PreviewRaster { frame: PreviewFrame { width: options.width, height: options.height, rgb: [] },
+                    depth: [], vulkan: true, vulkan_video: true, measure: options.timings,
+                    sample_limit: std.num.min(PREVIEW_CANDIDATE_PIXELS, remaining),
+                    vulkan_scale_depth: camera.near / camera.far < std.f32.MIN_POSITIVE.to_f64() }
+}
+
 priv fn vulkan_normalize_depth(mut raster: PreviewRaster) fails { StageError } {
     if raster.vulkan_precise_depths.is_empty() { return }
     let low: f64 = 1.0
@@ -35,9 +42,14 @@ priv fn vulkan_clay_frame(move raster: PreviewRaster, backend: u32) -> (PreviewF
     let info = Vec.filled<u8>(320, 0)
     let status = BeautyCpu.vulkan_clay(backend, width.to_u32(), height.to_u32(), raster.vulkan_vertices.view_of(),
                                       mut rgb.items.slice_mut(0, size), mut info.items.slice_mut(0, 320))
+    let detail = vulkan_result(status, backend, info.view_of())?
+    (PreviewFrame { width, height, rgb: move rgb }, move detail)
+}
+
+priv fn vulkan_result(status: u32, backend: u32, info: [u8]) -> str fails { StageError } {
     let end: u64 = 0
     while end < info.len() && info[end] != 0 { end += 1 }
-    let detail = std.text.from_utf8_lossy(info.view_of()[0..end])
+    let detail = std.text.from_utf8_lossy(info[0..end])
     if status == 1 {
         fail StageError { reason: "optional Vulkan module unavailable; build with make vulkan on Linux and install it beside bloodforge" }
     }
@@ -51,6 +63,38 @@ priv fn vulkan_clay_frame(move raster: PreviewRaster, backend: u32) -> (PreviewF
     if status == 5 {
         fail StageError { reason: "optional Vulkan module lacks the required draw ABI (bf_vulkan_draw_v1); rebuild it with make vulkan" }
     }
+    if status == 6 {
+        fail StageError { reason: "optional Vulkan module lacks the Clay video session ABI; rebuild it with make vulkan" }
+    }
     if status != 0 { fail StageError { reason: "Vulkan Clay render failed: $detail (no fallback)" } }
-    (PreviewFrame { width, height, rgb: move rgb }, move detail)
+    move detail
+}
+
+priv fn vulkan_video_open(options: PreviewOptions) -> u64
+    needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    let backend = options.vulkan_backend
+    let started = preview_timing_start(options.timings)
+    let handles = Vec.filled<u64>(1, 0)
+    let info = Vec.filled<u8>(320, 0)
+    let status = BeautyCpu.vulkan_open(backend, options.width.to_u32(), options.height.to_u32(),
+                                      mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+    preview_timing("vulkan_init", started, status == 0, .None)
+    let device = vulkan_result(status, backend, info.view_of())?
+    let kind = if backend == 2 { "software" } else { "hardware" }
+    std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
+    handles[0]
+}
+
+priv fn vulkan_video_frame(move raster: PreviewRaster, session: u64, backend: u32) -> PreviewFrame
+    needs { BeautyCpu } fails { StageError } {
+    vulkan_normalize_depth(mut raster)?
+    let width = raster.frame.width
+    let height = raster.frame.height
+    let size = width*height*3
+    let rgb = Vec.filled<u8>(size, 0)
+    let info = Vec.filled<u8>(320, 0)
+    let status = BeautyCpu.vulkan_frame(session, raster.vulkan_vertices.view_of(),
+                                       mut rgb.items.slice_mut(0, size), mut info.items.slice_mut(0, 320))
+    let _ = vulkan_result(status, backend, info.view_of())?
+    PreviewFrame { width, height, rgb: move rgb }
 }

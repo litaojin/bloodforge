@@ -31,6 +31,7 @@ priv struct PreviewRaster {
     frame: PreviewFrame
     depth: Vec<f64>
     vulkan: bool = false
+    vulkan_video: bool = false
     vulkan_vertices: Vec<f32> = []
     vulkan_scale_depth: bool = false
     vulkan_precise_depths: Vec<f64> = []
@@ -51,6 +52,11 @@ priv struct PreviewRaster {
     clip_planes: u64 = 0
     sample_limit: u64 = PREVIEW_CANDIDATE_PIXELS
     tessellation_left: Option<u64> = .None
+}
+
+priv fn preview_raster_work(raster: PreviewRaster, i: u64, complete: bool) needs { std.sys.Stdio } {
+    if !raster.measure { return }
+    std.sys.Stdio.eprintln("bloodforge raster: {\"frame\":$i,\"complete\":$complete,\"bbox_pixels\":${raster.bounding_samples},\"candidate_work\":${raster.samples},\"covered\":${raster.covered},\"depth_writes\":${raster.depth_writes},\"submitted\":${raster.submitted},\"outside\":${raster.outside},\"clipped\":${raster.clipped},\"fully_inside\":${raster.fully_inside},\"trivial_outside\":${raster.trivial_outside},\"clip_planes\":${raster.clip_planes},\"inside_screen_vertices\":${raster.inside_screen_vertices}}")
 }
 
 priv fn preview_dot(a: [f64; 4], b: [f64; 4]) -> f64 {
@@ -185,7 +191,10 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     let narrow_span = columns >= 16 && columns * rows >= 256
     if !narrow_span {
         raster.samples += columns * rows
-        if raster.samples > raster.sample_limit { fail StageError { reason: "preview raster work limit exceeded" } }
+        if raster.samples > raster.sample_limit {
+            fail StageError { reason: if raster.vulkan_video { "Vulkan Clay video raster work limit exceeded" }
+                                      else { "preview raster work limit exceeded" } }
+        }
     }
     let sign = if area < 0.0 { -1.0 } else { 1.0 }
     let magnitude = std.f64.abs(area)
@@ -227,7 +236,10 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
             lo = std.num.clamp(left, x0.to_f64(), x1.to_f64()).to_u64()
             hi = std.num.clamp(right, lo.to_f64(), x1.to_f64()).to_u64()
             raster.samples += std.num.max(1, hi-lo)
-            if raster.samples > raster.sample_limit { fail StageError { reason: "preview raster work limit exceeded" } }
+            if raster.samples > raster.sample_limit {
+                fail StageError { reason: if raster.vulkan_video { "Vulkan Clay video raster work limit exceeded" }
+                                          else { "preview raster work limit exceeded" } }
+            }
         }
         if vulkan { continue }
         for x in lo..hi {
@@ -268,7 +280,8 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
         // The ABI stages all vertices in one contiguous Vulkan buffer. This
         // allocation cap is independent of the shared raster work budget.
         if raster.vulkan_vertices.len() >= PREVIEW_VULKAN_MAX_FLOATS {
-            fail StageError { reason: "Vulkan Clay snapshot vertex storage limit exceeded; use CPU Clay" }
+            let route = if raster.vulkan_video { "video" } else { "snapshot" }
+            fail StageError { reason: "Vulkan Clay $route vertex storage limit exceeded; use CPU Clay" }
         }
         let gray = (paint.rgb & 255).to_f64() / 255.0
         for p in [a, b, c] {

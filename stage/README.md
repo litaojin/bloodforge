@@ -57,6 +57,8 @@ For video choose either a single-camera override (ignores any validated cuts) or
 
 Run `bin/bloodforge stage video COPY/room.bfs.json --clay --shots --time 1 --end 3 -o out/walk.mp4` for just the second shot; omit both trims for the edit. The ordered list must cover `[0, duration × fps)` exactly once with nonempty integer ranges, existing camera names and unique IDs (`[A-Za-z_][A-Za-z0-9_-]*`). Duration and both trims in seconds must land on frames. Frame 24 samples all tracks at one second even when it opens the output. The list controls native preview, project numeric passes, project finals and camera selection for frozen GLB export.
 
+Project Clay video defaults to CPU. On Linux source builds, add `--backend vulkan` or `--backend vulkan-software` with either camera selection to use the [optional Vulkan module](../docs/vulkan-clay.md#native-project-clay-mp4), without fallback. Cuts, trims and no-clobber publication are unchanged.
+
 `--clay` previews geometry and samples camera and object animation with uniform face shading. On Linux, project video also supports experimental `--lit-color --backend egl` or explicitly selected `egl-software`. It uploads mesh geometry and textures once, then samples the same camera and parent-child animation as clay. It uses the first authored directional light and first authored point light in node order (linear RGB color × intensity), plus a fixed ambient term. The directional light emits along local −Z and its world-space shadow map redraws when mesh transforms or its direction change. When neither light is present, the built-in directional light is used. Additional directionals, additional points and spots are reported and skipped; transparency, metallic and roughness shading are not evaluated. `--timings` includes transform sampling, any shadow redraw, draw and readback in each `egl_render` frame; input, preparation, static upload and encoding are measured separately.
 
 The point light samples its world position, uses inverse-square falloff with a 0.1 m minimum distance and fades smoothly to zero at its optional `range` in metres. Its six 512×512 depth faces occupy 6 MiB of texture storage and redraw when mesh transforms or the sampled point position change, not when only the camera or directional light moves. Opaque occluders block only the point contribution, leaving ambient and directional lighting intact. These are hard preview shadows: casters inside the near plane are clipped, and depth bias can hide fine contact shadows far from the light. A point-shadow redraw can submit geometry once per cube face; this work is not charged to the existing camera-pass triangle limit. This does not change `.blend` lighting or either backend's explicit selection.
@@ -245,6 +247,7 @@ bloodforge stage snapshot /path/to/scene.blend --clay --width 800 -o clay.png
 bloodforge stage snapshot /path/to/scene.blend --color --width 800 -o color.png
 bloodforge stage beauty /path/to/scene.blend --width 800 --spp 24 -o beauty.png
 bloodforge stage video /path/to/animated.blend --color --width 640 -o preview.mp4
+bloodforge stage video /path/to/animated.blend --clay --backend vulkan-software --width 640 -o clay.mp4
 bloodforge stage video /path/to/animated.blend --lit-color --backend egl --width 640 -o lit.mp4
 bloodforge stage preflight /path/to/animated.blend --color --width 640
 ```
@@ -281,18 +284,18 @@ For CPU `.blend` video (`--clay`, `--color`, or `--layout`), `--cpu-frame-worker
 
 ### Blender video preflight (source builds)
 
-Use `stage preflight FILE.blend` with `--clay`, `--color`, or `--lit-color --backend egl|egl-software` to check **scene admission** before starting a preview. Pass the same `--time`, `--end`, `--width`, and `--height` you plan to render. These select the same saved camera(s), clip interval, and resolution as `stage video`, including its refusal of `--camera`. `--extended-work` and the applicable `--cpu-frame-workers` are accepted as in video, but affect only later rendering. There is no `-o`, `--timings`, Layout, data pass, project file, or finals preflight. `stage inspect` is still an inventory and its JSON is unchanged.
+Use `stage preflight FILE.blend` with `--clay` (CPU by default, or explicit `--backend vulkan|vulkan-software`), `--color`, or `--lit-color --backend egl|egl-software` to check **scene admission** before starting a preview. Pass the same `--time`, `--end`, `--width`, and `--height` you plan to render. These select the same saved camera(s), clip interval, and resolution as `stage video`, including its refusal of `--camera`. `--extended-work` and the applicable `--cpu-frame-workers` are accepted as in video, but affect only later rendering. There is no `-o`, `--timings`, Layout, data pass, project file, or finals preflight. `stage inspect` is still an inventory and its JSON is unchanged.
 
 Preflight reads and decompresses the `.blend` and runs the selected mode's native saved-scene checks: timing and frame/pixel limits, camera cuts and supported animation in the selected interval, visible object and material admission, and CPU-side geometry preparation (including mesh/curve conversion, supported modifiers, tessellation, and applicable packed-material decoding). It can do substantial CPU work. It reports the **first confirmed blocker**. Existing warnings about supported fallbacks or omissions can appear on stderr without causing a refusal.
 
-This command creates no destination, renders no frames, opens no graphics context or device, and starts no encoder. Admission does **not** check EGL staging/upload limits, draw-time work limits, hardware/driver availability, FFmpeg/libx264, output publication, or whether the picture matches Blender. Normal rendering can still fail at those later stages or show approximations and omissions. A lit admission does not imply that a Linux EGL backend is usable on the current machine.
+This command creates no destination, renders no frames, opens no graphics context or device, and starts no encoder. Admission does **not** check graphics staging/upload limits, draw-time work limits, hardware/driver availability, FFmpeg/libx264, output publication, or whether the picture matches Blender. Normal rendering can still fail at those later stages or show approximations and omissions. Admission does not imply that the requested EGL or Vulkan backend is usable on the current machine.
 
 Stdout is one JSON object followed by a newline on admission (exit **0**) or an input/scene refusal (exit **1**):
 
 | Field | Meaning |
 | --- | --- |
 | `schema_version` | `1` |
-| `mode`, `backend` | `clay`, `color`, or `lit-color`; `cpu`, `egl`, or `egl-software` |
+| `mode`, `backend` | `clay`, `color`, or `lit-color`; `cpu`, `egl`, `egl-software`, `vulkan`, or `vulkan-software` |
 | `admitted` | Boolean scene admission result |
 | `diagnostic` | Human-readable reason for refusal, or `null`; do not match on its exact wording |
 | `context` | `null` or an object with `object`, `action`, `modifier` (each a saved name or `null` if unknown); control characters in names are displayed as escape sequences |
