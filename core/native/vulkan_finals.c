@@ -4,8 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <float.h>
+#include <math.h>
 #include "vulkan_finals_abi.h"
 #include "finals_comp.h"
+#include "finals_texture_comp.h"
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error Vulkan finals v1 requires little endian
@@ -31,6 +33,7 @@ typedef struct {
     VkPipelineLayout layout;
     VkPipeline pipeline;
     Buffer buffers[4];
+    size_t texture_bytes;
 } Context;
 
 static int checked(VkResult r,const char *call) {
@@ -105,7 +108,8 @@ static int pipeline(Context *c) {
         .setLayoutCount=1,.pSetLayouts=&c->set_layout,.pushConstantRangeCount=1,.pPushConstantRanges=&push};
     if (!VK(vkCreatePipelineLayout(c->device,&pl,NULL,&c->layout))) return 0;
     VkShaderModuleCreateInfo sm={.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize=sizeof(bf_finals_comp),.pCode=bf_finals_comp};
+        .codeSize=c->texture_bytes?sizeof(bf_finals_texture_comp):sizeof(bf_finals_comp),
+        .pCode=c->texture_bytes?bf_finals_texture_comp:bf_finals_comp};
     VkShaderModule shader;
     if (!VK(vkCreateShaderModule(c->device,&sm,NULL,&shader))) return 0;
     VkComputePipelineCreateInfo cp={.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,.layout=c->layout,
@@ -141,9 +145,10 @@ static void to_hex(char out[33],const uint8_t uuid[16]) {
     out[32]=0;
 }
 
-EXPORT void *bf_vk_finals_open_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION]) {
+static Context *open_context(uint32_t software,uint8_t revision[BF_VKF_REVISION],size_t texture_bytes) {
     Context *c=calloc(1,sizeof *c);
     if (!c) return NULL;
+    c->texture_bytes=texture_bytes;
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.pApplicationName="BloodForge finals",
         .apiVersion=VK_API_VERSION_1_1};
     VkInstanceCreateInfo ic={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
@@ -173,8 +178,9 @@ EXPORT void *bf_vk_finals_open_v1(uint32_t software,uint8_t revision[BF_VKF_REVI
     vkGetPhysicalDeviceProperties2(chosen,&props);
     const VkPhysicalDeviceProperties *p=&props.properties;
     const VkPhysicalDeviceLimits *l=&p->limits;
-    const VkDeviceSize capacity[4]={sizeof(VkfTri)*BF_VKF_TRIS,sizeof(VkfNode)*BF_VKF_NODES,
-        sizeof(VkfPoint)+sizeof(VkfMat)*BF_VKF_MATS,sizeof(VkfPixel)*BF_VKF_SIDE*BF_VKF_TILE_ROWS};
+    const VkDeviceSize capacity[4]={BF_VKF_TRIS*(texture_bytes?sizeof(VkfTexTri):sizeof(VkfTri)),
+        sizeof(VkfNode)*BF_VKF_NODES,texture_bytes?texture_bytes:sizeof(VkfPoint)+sizeof(VkfMat)*BF_VKF_MATS,
+        sizeof(VkfPixel)*BF_VKF_SIDE*BF_VKF_TILE_ROWS};
     if (l->maxPushConstantsSize<sizeof(VkfFrame) || l->maxPerStageDescriptorStorageBuffers<4 ||
         l->maxDescriptorSetStorageBuffers<4 || l->maxPerStageResources<4 || l->maxBoundDescriptorSets<1 ||
         l->maxMemoryAllocationCount<4 || l->maxComputeWorkGroupInvocations<64 ||
@@ -223,6 +229,41 @@ failed:
     return NULL;
 }
 
+EXPORT void *bf_vk_finals_open_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION]) {
+    return open_context(software,revision,0);
+}
+
+EXPORT void *bf_vk_finals_open_texture_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION],
+                                        const VkfImage *images,uint32_t nx,const float srgb[256]) {
+    if (!images || !srgb || !nx || nx>BF_VKF_TEXTURES) return NULL;
+    uint32_t texels=0;
+    for (uint32_t i=0;i<nx;i++) {
+        const VkfImage *t=&images[i];
+        if (!t->rgb || !t->width || !t->height || t->height>(BF_VKF_TEXELS-texels)/t->width) {
+            fprintf(stderr,"Vulkan finals: invalid image or texture atlas limit exceeded\n");
+            return NULL;
+        }
+        texels+=t->width*t->height;
+    }
+    for (uint32_t i=0;i<256;i++) if (!(srgb[i]>=0 && srgb[i]<=1)) return NULL;
+    Context *c=open_context(software,revision,offsetof(VkfTextureData,atlas)+texels*sizeof(uint32_t));
+    if (!c) return NULL;
+    VkfTextureData *data=c->buffers[2].map;
+    memset(data,0,offsetof(VkfTextureData,atlas));
+    data->counts[1]=nx;
+    memcpy(data->srgb,srgb,sizeof data->srgb);
+    uint32_t offset=0;
+    for (uint32_t i=0;i<nx;i++) {
+        const VkfImage *t=&images[i];
+        data->images[i][0]=offset; data->images[i][1]=t->width; data->images[i][2]=t->height;
+        for (uint32_t j=0;j<t->width*t->height;j++) {
+            const uint8_t *p=t->rgb+3*j;
+            data->atlas[offset++]=p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16);
+        }
+    }
+    return c;
+}
+
 static int dispatch(Context *c,const VkfFrame *frame,uint32_t rows) {
     if (!VK(vkResetCommandPool(c->device,c->commands,0)) || !VK(vkResetFences(c->device,1,&c->fence))) return 0;
     VkCommandBufferBeginInfo begin={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -251,19 +292,34 @@ static int dispatch(Context *c,const VkfFrame *frame,uint32_t rows) {
     return 0;
 }
 
-static int render(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
-                  const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfPoint *point,VkfPixel *out) {
+static int render(void *context,const void *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
+                  const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfPoint *point,VkfPixel *out,
+                  int textured) {
     Context *c=context;
     const uint32_t w=input->dims[0], h=input->dims[1], spp=input->dims[2];
-    if (!nt || nt>BF_VKF_TRIS || !nn || nn>BF_VKF_NODES || !nm || nm>BF_VKF_MATS ||
+    if (textured!=!!c->texture_bytes || !nt || nt>BF_VKF_TRIS || !nn || nn>BF_VKF_NODES || !nm || nm>BF_VKF_MATS ||
         !w || w>BF_VKF_SIDE || !h || h>BF_VKF_SIDE || !spp || spp>BF_VKF_SPP) return 0;
-    const size_t bytes[4]={nt*sizeof *tris,nn*sizeof *nodes,sizeof(VkfPoint)+nm*sizeof *mats,w*BF_VKF_TILE_ROWS*sizeof *out};
+    const size_t bytes[4]={nt*(textured?sizeof(VkfTexTri):sizeof(VkfTri)),nn*sizeof *nodes,
+        textured?c->texture_bytes:sizeof(VkfPoint)+nm*sizeof *mats,w*BF_VKF_TILE_ROWS*sizeof *out};
+    uint8_t *scene_data=c->buffers[2].map;
+    if (textured) {
+        VkfTextureData *data=(VkfTextureData *)scene_data;
+        const VkfTexTri *uv=tris;
+        for (uint32_t i=0;i<nt;i++) {
+            uint32_t m=uv[i].tri.m;
+            if ((m&65535u)>=nm || (m>>16)>data->counts[1]) return 0;
+            if (m>>16) {
+                if (!isfinite(uv[i].tri.ab[3]) || !isfinite(uv[i].tri.ac[3])) return 0;
+                for (unsigned j=0;j<4;j++) if (!isfinite(uv[i].uv_tail[j])) return 0;
+            }
+        }
+        data->counts[0]=nm;
+        memcpy(data->mats,mats,nm*sizeof *mats);
+    } else memcpy(scene_data+sizeof(VkfPoint),mats,nm*sizeof *mats);
     memcpy(c->buffers[0].map,tris,bytes[0]);
     memcpy(c->buffers[1].map,nodes,bytes[1]);
-    uint8_t *scene_data=c->buffers[2].map;
     if (point) memcpy(scene_data,point,sizeof *point);
     else memset(scene_data,0,sizeof(VkfPoint));
-    memcpy(scene_data+sizeof(VkfPoint),mats,nm*sizeof *mats);
     VkDescriptorBufferInfo buffers[4];
     VkWriteDescriptorSet write[4];
     for (uint32_t i=0;i<4;i++) {
@@ -302,11 +358,17 @@ static int render(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *no
 
 EXPORT int bf_vk_finals_render_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
                                  const VkfMat *mats,uint32_t nm,const VkfFrame *input,VkfPixel *out) {
-    return render(context,tris,nt,nodes,nn,mats,nm,input,NULL,out);
+    return render(context,tris,nt,nodes,nn,mats,nm,input,NULL,out,0);
 }
 
 EXPORT int bf_vk_finals_render_point_v1(void *context,const VkfTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
                                        const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfPoint *point,
                                        VkfPixel *out) {
-    return point && point->position_active[3]==1 && render(context,tris,nt,nodes,nn,mats,nm,input,point,out);
+    return point && point->position_active[3]==1 && render(context,tris,nt,nodes,nn,mats,nm,input,point,out,0);
+}
+
+EXPORT int bf_vk_finals_render_texture_v1(void *context,const VkfTexTri *tris,uint32_t nt,const VkfNode *nodes,uint32_t nn,
+                                         const VkfMat *mats,uint32_t nm,const VkfFrame *input,const VkfPoint *point,
+                                         VkfPixel *out) {
+    return (!point || point->position_active[3]==1) && render(context,tris,nt,nodes,nn,mats,nm,input,point,out,1);
 }

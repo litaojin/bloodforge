@@ -21,6 +21,7 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice devic
     real(device,props);
     const char *fault=getenv("BF_TEST_VKF_FAULT");
     if (fault && !strcmp(fault,"limit")) props->properties.limits.maxStorageBufferRange=1024;
+    if (fault && !strcmp(fault,"atlas-range")) props->properties.limits.maxStorageBufferRange=512*1024;
     if (fault && !strcmp(fault,"allocation")) {
         for (VkBaseOutStructure *p=props->pNext;p;p=p->pNext) {
             if (p->sType==VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES)
