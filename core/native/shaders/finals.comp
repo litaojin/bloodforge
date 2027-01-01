@@ -17,6 +17,8 @@ layout(std430, binding=2) readonly buffer SceneData {
 #endif
 #ifdef BF_VKF_DIRECTIONAL
     vec4 incident, directional_power;
+#elif defined(BF_VKF_DISK)
+    vec4 disk_center_area, disk_incident, disk_power, disk_u, disk_v;
 #else
     vec4 point_position_active, point_power;
 #endif
@@ -166,7 +168,32 @@ vec3 directional_direct(vec3 pos, vec3 n, vec3 wo, vec3 base, float metal, float
     return (f*directional_power.xyz)*nl;
 }
 #endif
-#ifndef BF_VKF_DIRECTIONAL
+#ifdef BF_VKF_DISK
+vec3 disk_direct(vec3 pos, vec3 n, vec3 wo, vec3 base, float metal, float a2,
+                 float nv, inout uint rng, inout uint shadows, inout bool invalid) {
+    // Match the CPU light draws, including on back-facing or zero-power hits.
+    float u=draw(rng), v=draw(rng);
+    float r=.5*sqrt(u), az=2*PI*v;
+    precise float x=.5+r*cos(az), y=.5+r*sin(az);
+    precise vec3 q=disk_center_area.xyz+(disk_u.xyz*(x-.5)+disk_v.xyz*(y-.5));
+    vec3 delta=q-pos;
+    float d2=dot(delta,delta);
+    if (d2<1e-12) return vec3(0);
+    float d=sqrt(d2);
+    vec3 wi=delta*(1.0/d);
+    float nl=dot(n,wi), cos_light=dot(disk_incident.xyz,wi);
+    if (nl<=0 || cos_light<=0) return vec3(0);
+    Hit blocker;
+    ++shadows;
+    if (trace(Ray(pos,wi,0,d),true,blocker,invalid)) return vec3(0);
+    float unused;
+    vec3 f=bsdf(n,wo,wi,base,metal,a2,nv,nl,unused);
+    // Uniform area PDF = 1/area; convert to inverse solid-angle PDF
+    // using the emitter cosine and the sampled point's squared distance.
+    float inverse_pdf=(1.0/d2)*(cos_light*disk_center_area.w);
+    return (f*disk_power.xyz)*(nl*inverse_pdf);
+}
+#elif !defined(BF_VKF_DIRECTIONAL)
 vec3 point_direct(vec3 pos, vec3 n, vec3 wo, vec3 base, float metal, float a2,
                   float nv, inout uint shadows, inout bool invalid) {
     vec3 delta=point_position_active.xyz-pos;
@@ -252,7 +279,9 @@ vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes,
         float rough=m.base_rough.w, a2=rough*rough; a2*=a2;
         float metal=m.emission_metal.w;
         vec3 local_light=m.emission_metal.xyz;
-#ifndef BF_VKF_DIRECTIONAL
+#ifdef BF_VKF_DISK
+        local_light+=disk_direct(pos,n,wo,base,metal,a2,nv,rng,shadows,invalid);
+#elif !defined(BF_VKF_DIRECTIONAL)
         if (point_position_active.w!=0)
             local_light+=point_direct(pos,n,wo,base,metal,a2,nv,shadows,invalid);
 #endif

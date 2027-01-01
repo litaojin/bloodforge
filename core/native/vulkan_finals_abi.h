@@ -26,6 +26,9 @@ typedef struct { float incident[4], power[4]; } VkfDirectional;
 /* Mixed extension: prepend a directional record to the point scene block
  * (solid or textured). Legacy layouts and descriptor bindings are unchanged. */
 typedef struct { VkfDirectional directional; VkfPoint point; } VkfMixed;
+/* Analytic disk: center and area, unit +Z (toward light), normalized emitted
+ * RGB, and two full-diameter world-space spans. Other w lanes are reserved. */
+typedef struct { float center_area[4], incident[4], power[4], span_u[4], span_v[4]; } VkfDisk;
 typedef struct {
     float eye[4], right[4], up[4], forward[4], film[4], env_exposure[4], bg[4];
     uint32_t dims[4]; /* width, height, spp, tile start|end<<16 */
@@ -50,6 +53,8 @@ _Static_assert(sizeof(VkfMat)==32 && offsetof(VkfMat,emission_metal)==16, "mater
 _Static_assert(sizeof(VkfPoint)==32 && offsetof(VkfPoint,power)==16, "point layout");
 _Static_assert(sizeof(VkfDirectional)==32 && offsetof(VkfDirectional,power)==16, "directional layout");
 _Static_assert(sizeof(VkfMixed)==64 && offsetof(VkfMixed,point)==32, "mixed light layout");
+_Static_assert(sizeof(VkfDisk)==80 && offsetof(VkfDisk,incident)==16 && offsetof(VkfDisk,power)==32 &&
+               offsetof(VkfDisk,span_u)==48 && offsetof(VkfDisk,span_v)==64, "disk light layout");
 _Static_assert(sizeof(VkfFrame)==128 && offsetof(VkfFrame,film)==64 && offsetof(VkfFrame,dims)==112, "push layout");
 _Static_assert(sizeof(VkfPixel)==16 && offsetof(VkfPixel,stats)==12, "output layout");
 _Static_assert(sizeof(VkfTexTri)==64 && offsetof(VkfTexTri,uv_tail)==48, "texture triangle layout");
@@ -86,4 +91,7 @@ typedef int VkfRenderMixedV1(void *context, const VkfTri *, uint32_t, const VkfN
                              const VkfMat *, uint32_t, const VkfFrame *, const VkfMixed *, VkfPixel *);
 typedef int VkfRenderMixedTextureV1(void *context, const VkfTexTri *, uint32_t, const VkfNode *, uint32_t,
                                     const VkfMat *, uint32_t, const VkfFrame *, const VkfMixed *, VkfPixel *);
+/* Disk uses a separate open/render pair and the existing single-light stats. */
+typedef int VkfRenderDiskV1(void *context, const VkfTri *, uint32_t, const VkfNode *, uint32_t,
+                            const VkfMat *, uint32_t, const VkfFrame *, const VkfDisk *, VkfPixel *);
 #endif
