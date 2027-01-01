@@ -253,7 +253,7 @@ uint32_t bf_vulkan_color_open(uint32_t backend, uint32_t width, uint32_t height,
 
 uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, const double *sun, uint64_t sun_count,
-    uint64_t scene, const uint32_t *ids, uint64_t id_count,
+    uint64_t scene, const uint32_t *ids, uint64_t id_count, uint32_t tint,
     uint64_t *handle, uint64_t handles, uint8_t *info, uint64_t info_size)
 {
 #ifdef __linux__
@@ -283,7 +283,8 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
     if (status != BF_VK_OK) return status;
     BfVulkanLitSessionOpen open = (id_count || sun_count) ? NULL : (BfVulkanLitSessionOpen)dlsym(module, BF_VULKAN_LIT_SESSION_OPEN);
     BfVulkanLitSunSessionOpen open_sun = (!id_count && sun_count) ? (BfVulkanLitSunSessionOpen)dlsym(module, BF_VULKAN_LIT_SUN_SESSION_OPEN) : NULL;
-    BfVulkanLitTextureSessionOpen open_texture = id_count ? (BfVulkanLitTextureSessionOpen)dlsym(module, BF_VULKAN_LIT_TEXTURE_SESSION_OPEN) : NULL;
+    BfVulkanLitTextureSessionOpen open_texture = id_count ? (BfVulkanLitTextureSessionOpen)dlsym(module,
+        tint ? BF_VULKAN_PROJECT_LIT_TEXTURE_SESSION_OPEN : BF_VULKAN_LIT_TEXTURE_SESSION_OPEN) : NULL;
     BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_LIT_SESSION_DRAW);
     BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
     if ((!open && !open_sun && !open_texture) || !draw || !close) {
@@ -311,7 +312,7 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
 #else
     (void)backend; (void)width; (void)height; (void)vertices; (void)count;
     (void)sun; (void)sun_count;
-    (void)scene; (void)ids; (void)id_count;
+    (void)scene; (void)ids; (void)id_count; (void)tint;
     (void)handle; (void)handles; (void)info; (void)info_size;
     return BF_VK_MODULE_MISSING;
 #endif

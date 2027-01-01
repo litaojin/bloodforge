@@ -116,14 +116,19 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f
     let info = Vec.filled<u8>(320, 0)
     let count: u64 = if sun.is_some() { 6 } else { 0 }
     let values = sun ?? [0.0; 6]
+    let tint: u32 = if project && !ids.is_empty() { 1 } else { 0 }
     let status = BeautyCpu.vulkan_lit_open(options.vulkan_backend, options.width.to_u32(), options.height.to_u32(), vertices, values[0..count], scene, ids,
-                                         mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+                                         tint, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
     preview_timing("vulkan_init", started, status == 0, .None)
+    if tint != 0 && status == 13 {
+        fail StageError { reason: "optional Vulkan module lacks the project lit Color texture session ABI; rebuild it with make vulkan" }
+    }
     let device = vulkan_result(status, options.vulkan_backend, info.view_of(), "lit Color")?
     let kind = if options.vulkan_backend == 2 { "software" } else { "hardware" }
     std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
     if project {
-        std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one static project directional light with world-space shadows; opaque solid materials only")
+        let materials = if tint == 0 { "opaque solid materials only" } else { "opaque materials with projected base-color textures" }
+        std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one static project directional light with world-space shadows; $materials")
     } else if sun.is_some() {
         std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one saved Blender Sun with world-space shadows; no transparency shading")
     } else {

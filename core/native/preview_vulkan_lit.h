@@ -55,7 +55,7 @@ static VkResult setup_lit_shadow(ClaySession *s, const VkGraphicsPipelineCreateI
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
     };
     VkDescriptorPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 1, .poolSizeCount = s->mode == RASTER_LIT_TEXTURE ? 2 : 1, .pPoolSizes = pool_sizes };
+        .maxSets = 1, .poolSizeCount = lit_texture_mode(s->mode) ? 2 : 1, .pPoolSizes = pool_sizes };
     VK(vkCreateDescriptorPool(d, &pool, NULL, &s->images_pool));
     VkDescriptorSetAllocateInfo set = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool = s->images_pool, .descriptorSetCount = 1, .pSetLayouts = &s->images_layout };
