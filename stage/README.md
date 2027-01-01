@@ -191,7 +191,7 @@ bloodforge stage review edit.bfs.json --notes notes.json --format ass --debug > 
 
 ## Project numeric passes (source build)
 
-Use one CPU pass per command. These exports follow `--shots`, not a camera override. For all 144 frames of Night Shift:
+Select one pass per command. CPU is the default for all three. These exports follow `--shots`, not a camera override. For all 144 frames of Night Shift:
 
 ```sh
 mkdir -p out
@@ -207,11 +207,13 @@ Add `--time 1 --end 3` to each for scene frames 24–71. Both endpoints are fram
 - `.bnormals`: winding-defined unit triangle normals in camera axes (right, up, backward), not face-forwarded. Both float passes store little-endian PFM frames bottom row first.
 - `.bids`: raw top-first little-endian uint32 frames. `objects` maps consecutive IDs from 1 to `.bf` mesh names in definition order, including invisible meshes. Cuts and trims preserve IDs; reordering geometry can change them.
 
+For project `--shots --linear-depth` only, Linux source builds can also select `--backend vulkan` (discrete or integrated GPU) or `--backend vulkan-software` (Vulkan CPU device). Neither falls back. The v1 manifest and clocks are unchanged. Vulkan raster edges and very close depth winners can differ from CPU. See the [Vulkan build and limits](../docs/vulkan-clay.md#native-project-linear-depth).
+
 Use new output paths. The writer checks close before atomic no-clobber publication; handled errors remove staging. No FFmpeg, EGL, preview modes, workers, timings, extended work or resume. Active cameras must be rigid in world space (no inherited scale or shear). Dimensions are 32–1920 each, default 640×360. Each command is limited to 1,800 frames, 400 million output pixels and a 512 MiB complete file. Input limits: 4 MiB project, 1 MiB geometry, one million vertices, 1,024 bytes per exported label. Across selected frames: 512 MiB project bytes × frames, five million node/key samples, 30 million projected vertices and 30 million triangles (20 million per frame), 150 million raster candidates. Shorten the trim or simplify the scene if refused.
 
 **工程数值通道**：以上三条命令分别输出《夜班》整片；各加 `--time 1 --end 3` 可取第 24–71 帧。起止秒数须对齐整帧，不含结束帧。`frames` 记录片内 `index`、从零开始的工程帧 `source_frame`、镜头 `shot` 和机位 `camera`。沿用 CPU 白模的事件时钟、层级、裁剪与深度判定，网格视为不透明。深度为相机 −Z 轴向米数（每工程单位一米），法线按三角形绕序，轴向右、上、后；两者为自底向上的小端浮点 PFM。ID 为自顶向下的小端 uint32，`objects` 按 `.bf` 定义顺序从 1 编号，切镜与裁剪不重排。各通道背景均为零。
 
-必须用 `--shots`，每次只选一个通道。机位世界变换不得缩放或剪切；无需编码器，不混用预览、后端、并行、计时或扩展预算选项。每轴 32–1920，默认 640×360；每次最多 1,800 帧、4 亿像素、512 MiB。工程及几何文件分别限 4 和 1 MiB，最多百万顶点，导出名称每项最多 1,024 字节。裁剪范围内工程字节数乘帧数不超过 512 MiB，节点和键采样最多 500 万，顶点投影及三角形各 3,000 万（单帧三角形最多 2,000 万），光栅候选量 1.5 亿。超限则拒绝，成功关闭才发布，不覆盖旧文件。
+必须用 `--shots`，每次只选一个通道。机位世界变换不得缩放或剪切；无需编码器，不混用预览、并行、计时或扩展预算选项。默认使用 CPU；仅 Linux 源码构建的工程 `--linear-depth` 可显式选用 `--backend vulkan` 或 `--backend vulkan-software`，不自动回退。每轴 32–1920，默认 640×360；每次最多 1,800 帧、4 亿像素、512 MiB。工程及几何文件分别限 4 和 1 MiB，最多百万顶点，导出名称每项最多 1,024 字节。裁剪范围内工程字节数乘帧数不超过 512 MiB，节点和键采样最多 500 万，顶点投影及三角形各 3,000 万（单帧三角形最多 2,000 万），光栅候选量 1.5 亿。超限则拒绝，成功关闭才发布，不覆盖旧文件。
 
 ## Night Shift
 

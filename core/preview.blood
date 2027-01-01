@@ -175,7 +175,8 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     if !options.shot_cache.is_empty() && (!options.shots || options.egl_backend != 1 || !options.color || options.data_pass != .Off) {
         fail StageError { reason: "--shot-cache requires --shots --lit-color --backend egl" }
     }
-    if video && options.vulkan_backend != 0 {
+    let vulkan_project_depth = !blend && options.data_pass == .LinearDepth
+    if video && options.vulkan_backend != 0 && !vulkan_project_depth {
         let clay = seen.contains("--clay")
         let color = blend && seen.contains("--color")
         let one_mode = if options.layout { !clay && !color } else { clay != color }
@@ -420,6 +421,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
         if video {
             std.sys.Stdio.eprintln("         project --clay or --layout video also accepts --backend (vulkan | vulkan-software) with the optional Linux module")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --shots (--linear-depth | --camera-normals | --object-ids) [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.(bdepth|bnormals|bids)")
+            std.sys.Stdio.eprintln("         project --shots --linear-depth also accepts --backend (vulkan | vulkan-software)")
             std.sys.Stdio.eprintln("       bloodforge stage preflight FILE.blend ((--clay | --color) [--backend vulkan|vulkan-software] | --lit-color --backend egl|egl-software) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--timings] [--extended-work] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("         CPU .blend video also accepts --cpu-frame-workers (1 | 2); default 1")

@@ -1,0 +1,72 @@
+namespace bloodforge
+
+priv fn vulkan_project_depth_open(options: PreviewOptions) -> u64
+    needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    let handles = Vec.filled<u64>(1, 0)
+    let info = Vec.filled<u8>(320, 0)
+    let backend = options.vulkan_backend
+    let status = BeautyCpu.vulkan_depth_open(backend, options.width.to_u32(), options.height.to_u32(),
+                                           mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+    let device = vulkan_result(status, backend, info.view_of(), "linear depth")?
+    let kind = if backend == 2 { "software" } else { "hardware" }
+    std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
+    handles[0]
+}
+
+priv fn vulkan_project_depth_raster(options: PreviewOptions, remaining: u64) -> PreviewRaster {
+    // Reuse f64 camera-space clipping and the candidate-work charge only.
+    // No CPU image or ownership buffer exists on this path.
+    PreviewRaster { frame: PreviewFrame { width: options.width, height: options.height, rgb: [] },
+                    depth: [], vulkan: true, vulkan_video: true, vulkan_linear_depth: true,
+                    sample_limit: remaining, vulkan_scale_depth: true }
+}
+
+priv fn prepare_vulkan_project_depth(mut raster: PreviewRaster, camera: PreviewCamera) fails { StageError } {
+    if raster.vulkan_precise_depths.is_empty() { return }
+    let low = camera.far
+    let high = camera.near
+    for inv in raster.vulkan_precise_depths {
+        let meters = camera.near / inv
+        low = std.num.min(low, meters)
+        high = std.num.max(high, meters)
+    }
+    let normal = std.f32.MIN_POSITIVE.to_f64()
+    let max_meters = std.f32.MAX.to_f64()
+    if low < normal || high > max_meters {
+        fail StageError { reason: "Vulkan linear depth requires normal binary32 vertex distances; omit --backend to use CPU" }
+    }
+    // Use a power-of-two numerator near the closest submitted vertex, not
+    // the camera near plane. This avoids losing relative precision because
+    // of unused optics range and keeps vertex device depth in (0, 1].
+    let numerator: f64 = 1.0
+    while numerator > low { numerator *= 0.5 }
+    while numerator*2.0 <= low { numerator *= 2.0 }
+    if numerator / high < normal {
+        fail StageError { reason: "Vulkan linear depth range cannot be represented with normal D32 depths; omit --backend to use CPU" }
+    }
+    for i in 0..raster.vulkan_precise_depths.len() {
+        raster.vulkan_vertices[4*i+2] = (numerator / (camera.near / raster.vulkan_precise_depths[i])).to_f32()
+        raster.vulkan_vertices[4*i+3] = numerator.to_f32()
+    }
+    raster.vulkan_precise_depths = []
+}
+
+priv fn write_vulkan_project_depth(staging: std.sys.AtomicFile, layout: DataLayout, options: PreviewOptions,
+                                   move raster: PreviewRaster, camera: PreviewCamera, session: u64)
+    needs { BeautyCpu, std.sys.Fs } fails { StageError, std.sys.IoError } {
+    prepare_vulkan_project_depth(mut raster, camera)?
+    let stride = options.width*4
+    let size = stride*options.height
+    let bytes = Vec.filled<u8>(size, 0)
+    let info = Vec.filled<u8>(320, 0)
+    let status = BeautyCpu.vulkan_frame(session, raster.vulkan_vertices.view_of(),
+                                       mut bytes.items.slice_mut(0, size), mut info.items.slice_mut(0, 320))
+    let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), "linear depth")?
+    std.sys.AtomicFile.write_all(staging, layout.pfm.view_of())?
+    // Vulkan ABI provides top-first little-endian binary32. PFM is bottom-first.
+    let pixels = bytes.view_of()
+    for j in 0..options.height {
+        let at = (options.height-1-j)*stride
+        std.sys.AtomicFile.write_all(staging, pixels[at..(at+stride)])?
+    }
+}

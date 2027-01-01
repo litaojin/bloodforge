@@ -34,6 +34,7 @@ priv struct PreviewRaster {
     vulkan: bool = false
     vulkan_video: bool = false
     vulkan_color: bool = false
+    vulkan_linear_depth: bool = false
     vulkan_vertices: Vec<f32> = []
     vulkan_scale_depth: bool = false
     vulkan_precise_depths: Vec<f64> = []
@@ -189,7 +190,8 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     let columns = x1 - x0
     let rows = y1 - y0
     let vulkan = raster.vulkan
-    let limit_error = if raster.vulkan_video && raster.vulkan_color { "Vulkan Color video raster work limit exceeded" }
+    let limit_error = if raster.vulkan_linear_depth { "project data: Vulkan linear depth raster work limit exceeded" }
+                      else if raster.vulkan_video && raster.vulkan_color { "Vulkan Color video raster work limit exceeded" }
                       else if raster.vulkan_video { "Vulkan Clay video raster work limit exceeded" }
                       else { "preview raster work limit exceeded" }
     if raster.measure { raster.bounding_samples += columns * rows }
@@ -308,7 +310,8 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
         // allocation cap is independent of the shared raster work budget.
         if raster.vulkan_vertices.len() >= PREVIEW_VULKAN_MAX_FLOATS {
             let route = if raster.vulkan_video { "video" } else { "snapshot" }
-            fail StageError { reason: "Vulkan Clay $route vertex storage limit exceeded; use CPU Clay" }
+            let mode = if raster.vulkan_linear_depth { "linear depth" } else { "Clay" }
+            fail StageError { reason: "Vulkan $mode $route vertex storage limit exceeded; use CPU $mode" }
         }
         let gray = (paint.rgb & 255).to_f64() / 255.0
         for p in [a, b, c] {

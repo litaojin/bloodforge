@@ -139,6 +139,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/shaders/color.frag`](../core/native/shaders/color.frag) | Vulkan unlit Color fragment shader for wrapped, linear-light packed texture filtering and RGB output. |
 | [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan unlit Color vertex shader carrying reverse depth and perspective UV terms. |
 | [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan compute shader for camera rays, BVH traversal, and two-bounce transport. |
+| [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | Writes Vulkan camera-axis linear depth in metres. |
 
 ## `core/native/vendor`
 
@@ -165,6 +166,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/preview_video.blood`](../core/preview_video.blood) | Samples the timeline and streams RGB frames to FFmpeg for H.264 MP4. |
 | [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | Normalizes extreme reciprocal depths and hands Clay triangles to the optional Vulkan module. |
 | [`core/project_data.blood`](../core/project_data.blood) | Prepare shot-list manifests and data budgets. |
+| [`core/project_depth_vulkan.blood`](../core/project_depth_vulkan.blood) | Adapts native Stage shot-list frames to Vulkan linear-depth output. |
 | [`core/project_finals.blood`](../core/project_finals.blood) | Bake shot geometry for CPU or CUDA finals. |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | Prepare project poses and lights for EGL. |
 | [`core/shot_cache.blood`](../core/shot_cache.blood) | Key and verify reusable shot RGB records. |
@@ -409,6 +411,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | Checks saved Vulkan Color PNG materials, packed UVs, occlusion, wait failures, no-clobber and CPU parity. |
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | Checks software Vulkan finals admission, EXR readback, resume, and failure handling. |
 | [`core/tests/test_vulkan_layout_video.py`](../core/tests/test_vulkan_layout_video.py) | Checks saved and project Vulkan Layout MP4, exact safe-frame RGB, trim and cut clocks, refusals and CPU parity. |
+| [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | Checks Vulkan Stage depth values, coverage, frame clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |
