@@ -141,7 +141,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan unlit Color vertex shader carrying reverse depth and perspective UV terms. |
 | [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan compute shader for camera rays, BVH traversal, and two-bounce transport. |
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | Writes Vulkan camera-axis linear depth in metres. |
-| [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | Shades Vulkan lit preview pixels using the directional shadow map. |
+| [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | Shades Vulkan lit previews with directional shadows and optional base-color textures (tinted for Stage). |
 | [`core/native/shaders/lit.vert`](../core/native/shaders/lit.vert) | Projects Vulkan lit preview vertices for the camera pass. |
 | [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | Projects geometry into the directional shadow map. |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | Writes the winning mesh ID into an unsigned integer attachment. |
@@ -176,7 +176,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | Adapts native Stage shot-list frames to Vulkan depth and object ID outputs. |
 | [`core/project_finals.blood`](../core/project_finals.blood) | Bake shot geometry for CPU or CUDA finals. |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | Prepare project poses and lights for EGL. |
-| [`core/project_preview_vulkan_lit.blood`](../core/project_preview_vulkan_lit.blood) | Prepare eligible Stage projects for Vulkan directional lit video. |
+| [`core/project_preview_vulkan_lit.blood`](../core/project_preview_vulkan_lit.blood) | Prepares eligible Stage geometry, projected UVs, materials and static directional light for Vulkan lit video. |
 | [`core/shot_cache.blood`](../core/shot_cache.blood) | Key and verify reusable shot RGB records. |
 | [`core/stage_attach.blood`](../core/stage_attach.blood) | Bake rigid attachment tracks. |
 | [`core/stage_contact.blood`](../core/stage_contact.blood) | Measure object landing against a support. |
@@ -423,7 +423,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | Checks software Vulkan finals admission, EXR readback, resume, and failure handling. |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | Checks Vulkan Stage depth values, coverage, frame clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
-| [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | Checks Stage Vulkan directional lighting, shadows, camera clocks, and failure cleanup. |
+| [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | Checks Stage Vulkan texture projection, tint, directional shadows, camera clocks and failure cleanup. |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | Checks Vulkan camera-space winding normals, trim/cut parity, ABI and late-fault cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |

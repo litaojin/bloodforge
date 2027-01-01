@@ -28,6 +28,8 @@
 #define BF_VULKAN_LIT_SESSION_OPEN "bf_vulkan_lit_session_open_v1"
 #define BF_VULKAN_LIT_SUN_SESSION_OPEN "bf_vulkan_lit_sun_session_open_v1"
 #define BF_VULKAN_LIT_TEXTURE_SESSION_OPEN "bf_vulkan_lit_texture_session_open_v1"
+/* Same texture ABI, but RGB24 on textured corners is a tint, not ignored. */
+#define BF_VULKAN_PROJECT_LIT_TEXTURE_SESSION_OPEN "bf_vulkan_project_lit_texture_session_open_v1"
 #define BF_VULKAN_LIT_SESSION_DRAW "bf_vulkan_lit_session_draw_v1"
 #define BF_VULKAN_SESSION_DRAW "bf_vulkan_session_draw_v1"
 #define BF_VULKAN_SESSION_CLOSE "bf_vulkan_session_close_v1"

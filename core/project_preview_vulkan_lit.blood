@@ -47,21 +47,22 @@ priv fn project_vulkan_animated_nodes(doc: std.json.DocNode, project: StageProje
     move moving
 }
 
-priv fn project_vulkan_solid_base(doc: std.json.DocNode, material: Option<str>, implicit: [f64; 3])
-    -> [f64; 3] fails { StageError } {
-    let .Some(name) = material else { return implicit }
+priv fn project_vulkan_base(doc: std.json.DocNode, material: Option<str>, implicit: [f64; 3])
+    -> ([f64; 3], Option<str>) fails { StageError } {
+    let .Some(name) = material else { return (implicit, .None) }
     let .Some(materials) = doc.get("materials") else { fail StageError { reason: "missing project materials" } }
     let .Some(row) = materials.get(name) else { fail StageError { reason: "unknown material: $name" } }
+    let texture = optional_string(row, "texture", name)?
     if row.get("base_color") is .Some(value) {
         let rgba = vector(value, 4, name)?
-        if rgba[3] != 1.0 { fail StageError { reason: "project Vulkan lit Color requires opaque solid materials" } }
-        return [rgba[0], rgba[1], rgba[2]]
+        if rgba[3] != 1.0 { fail StageError { reason: "$name: project Vulkan lit Color requires opaque materials (base_color alpha must be 1)" } }
+        return ([rgba[0], rgba[1], rgba[2]], move texture)
     }
-    [1.0; 3]
+    ([1.0; 3], move texture)
 }
 
-priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject, time: f64, frames: u64)
-    -> (Vec<f32>, [f64; 6]) needs { PreviewTextureRead } fails { StageError } {
+priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject, time: f64, frames: u64, scene: u64)
+    -> (Vec<f32>, [f64; 6], Vec<u32>) needs { std.sys.Fs, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
     let sun = project_vulkan_directional(doc, project)?
     let stage = project_preview_world(doc, project, time)?
     let moving = project_vulkan_animated_nodes(doc, project, stage)?
@@ -85,28 +86,62 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
         fail StageError { reason: "project Vulkan lit Color video triangle work limit exceeded (includes shadow draw)" }
     }
     let bindings = glb_mesh_bindings(doc, project.meshes, mesh_indices)?
-    let vertices = Vec.with_capacity<f32>(total*12)
+    let images = Map.new<str, u32>()
+    let ids: Vec<u32> = []
+    let paints = Vec.filled<PreviewPaint>(objects.len(), PreviewPaint { rgb: 0, textured: 0 })
+    for i in 0..objects.len() {
+        let mesh = objects[i]
+        if mesh.faces.is_empty() { continue }
+        let (base, texture) = project_vulkan_base(doc, bindings[i].material, mesh.color)?
+        let image: u32 = 0
+        if texture is .Some(key) {
+            image = images.lookup(key) ?? 0
+            if image == 0 {
+                image = project_preview_texture(doc, project.base, key, scene)?
+                images.insert(key.clone(), image)
+                ids.push(image)
+            }
+        }
+        // Match EGL's packed sRGB albedo/tint. Decoding and shading happen in
+        // the fragment shader, not in the geometry or image preparation.
+        paints[i] = PreviewPaint { rgb: PreviewTextureRead.linear_rgb(base), textured: image }
+    }
+    let textured = !ids.is_empty()
+    let vertices = Vec.with_capacity<f32>(total*(if textured { 21 } else { 12 }))
     for i in 0..objects.len() {
         let mesh = objects[i]
         if mesh.faces.is_empty() { continue }
         let .Some(index) = project.indices.lookup(mesh.name) else { fail StageError { reason: "mesh has no stage node" } }
-        // Use the same solid albedo encoding as EGL; shading stays on device.
-        let color = PreviewTextureRead.linear_rgb(project_vulkan_solid_base(doc, bindings[i].material, mesh.color)?).to_f32()
+        let paint = paints[i]
         let transform = basis(mesh)
         let points = Vec.with_capacity<[f32; 3]>(mesh.vertices.len())
+        let uv_points = Vec.with_capacity<[f64; 3]>(if paint.textured != 0 { mesh.vertices.len() } else { 0 })
         for p in mesh.vertices {
-            let q = preview_vertex(stage.matrices[index], world(transform, mesh.translation, p))?
+            let local = world(transform, mesh.translation, p)
+            let q = preview_vertex(stage.matrices[index], local)?
             for component in q {
                 if std.f64.abs(component) > 1e12 { fail StageError { reason: "project Vulkan lit Color world position outside preview limits" } }
             }
             points.push([q[0].to_f32(), q[1].to_f32(), q[2].to_f32()])
+            if paint.textured != 0 { uv_points.push(local) }
         }
+        // Same planar bounds as EGL: after .bf transforms, before Stage poses.
+        let projection: Option<StageUvProjection> = if paint.textured != 0 {
+            let .Some(axes) = bindings[i].uv_axes else { fail StageError { reason: "textured material needs uv_axes" } }
+            .Some(stage_uv_projection(uv_points, axes)?)
+        } else { .None }
         for face in mesh.faces {
             for corner in face {
                 for p in points[corner] { vertices.push(p) }
-                vertices.push(color)
+                vertices.push(paint.rgb.to_f32())
+                if textured {
+                    let uv: [f64; 2] = if projection.is_some() { project_egl_uv(uv_points[corner], projection) } else { [0.0; 2] }
+                    vertices.push(uv[0].to_f32())
+                    vertices.push(uv[1].to_f32())
+                    vertices.push(paint.textured.to_f32())
+                }
             }
         }
     }
-    (move vertices, project_directional_packet(stage, sun)?)
+    (move vertices, project_directional_packet(stage, sun)?, move ids)
 }

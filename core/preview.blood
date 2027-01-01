@@ -359,9 +359,6 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
     preview_timing("input", start, true, .None)
     let start_project = preview_timing_start(options.timings)
     let doc = parsed.root()
-    if options.vulkan_lit && doc.get("textures") is .Some(textures) && textures.is_object() && textures.len() != 0 {
-        fail StageError { reason: "project Vulkan lit Color does not support textures" }
-    }
     let project = load_stage_inputs(doc, path, bounded)?
     if !options.shot_cache.is_empty() && !project.textures.is_empty() {
         fail StageError { reason: "--shot-cache does not support external textures" }

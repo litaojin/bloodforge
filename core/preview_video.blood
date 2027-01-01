@@ -201,8 +201,12 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         match source {
             .Project { doc, project, first, .. } => {
                 let time = if first is .Some(start) { project_frame_time(start, 0, fps) } else { options.time }
-                let (vertices, sun) = project_vulkan_lit_prepare(doc, project, time, frames)?
-                vulkan_lit_open(options, vertices.view_of(), .Some(sun), 0, [], true)?
+                let images = preview_video_materials(!project.textures.is_empty())?
+                defer BeautyCpu.destroy(images)
+                let (vertices, sun, ids) = project_vulkan_lit_prepare(doc, project, time, frames, images)?
+                // The atlas copies decoded RGB during open. Release the scene
+                // before FFmpeg starts; the Vulkan session owns the upload.
+                vulkan_lit_open(options, vertices.view_of(), .Some(sun), images, ids.view_of(), true)?
             },
             .Blend(_) => {
                 let (vertices, ids) = vulkan_lit_vertices(state.prepared, frames, state.triangles_left)?

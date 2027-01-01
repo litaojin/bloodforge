@@ -158,18 +158,23 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
 #define VK(call) do { step = #call; result = (call); if (result != VK_SUCCESS) goto done; } while (0)
 
 typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH, RASTER_OBJECT_IDS, RASTER_CAMERA_NORMALS,
-               RASTER_LIT, RASTER_LIT_TEXTURE } RasterMode;
+               RASTER_LIT, RASTER_LIT_TEXTURE, RASTER_PROJECT_LIT_TEXTURE } RasterMode;
+
+static VkBool32 lit_texture_mode(RasterMode mode)
+{
+    return mode == RASTER_LIT_TEXTURE || mode == RASTER_PROJECT_LIT_TEXTURE;
+}
 
 static const char *raster_name(RasterMode mode)
 {
-    return (mode == RASTER_LIT || mode == RASTER_LIT_TEXTURE) ? "lit Color" : mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" :
+    return (mode == RASTER_LIT || lit_texture_mode(mode)) ? "lit Color" : mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" :
         mode == RASTER_OBJECT_IDS ? "object IDs" : mode == RASTER_CAMERA_NORMALS ? "camera normals" : "Clay";
 }
 
 static uint32_t vertex_stride(RasterMode mode)
 {
     return mode == RASTER_COLOR ? BF_VULKAN_COLOR_STRIDE :
-        mode == RASTER_LIT_TEXTURE ? BF_VULKAN_LIT_TEXTURE_STRIDE :
+        lit_texture_mode(mode) ? BF_VULKAN_LIT_TEXTURE_STRIDE :
         mode == RASTER_CAMERA_NORMALS ? BF_VULKAN_NORMAL_STRIDE : 4;
 }
 
@@ -257,7 +262,7 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     const float *sun_radiance, void **session, char *info)
 {
     const VkBool32 is_color = mode == RASTER_COLOR;
-    const VkBool32 textured_lit = mode == RASTER_LIT_TEXTURE;
+    const VkBool32 textured_lit = lit_texture_mode(mode);
     const VkBool32 is_lit = mode == RASTER_LIT || textured_lit;
     const VkBool32 is_depth = mode == RASTER_LINEAR_DEPTH;
     const VkBool32 is_ids = mode == RASTER_OBJECT_IDS;
@@ -366,15 +371,17 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     };
     // Keep the Sun immutable without exceeding the 128-byte push-constant
     // budget or allocating a per-session uniform buffer.
-    struct SunSpecialization { float rgb[3]; VkBool32 enabled; } sun;
+    struct SunSpecialization { float rgb[3]; VkBool32 enabled, tint; } sun = {0};
     const VkSpecializationMapEntry sun_entries[] = {
         {0, 0, sizeof(float)}, {1, sizeof(float), sizeof(float)},
-        {2, 2 * sizeof(float), sizeof(float)}, {3, offsetof(struct SunSpecialization, enabled), sizeof(VkBool32)}
+        {2, 2 * sizeof(float), sizeof(float)}, {3, offsetof(struct SunSpecialization, enabled), sizeof(VkBool32)},
+        {4, offsetof(struct SunSpecialization, tint), sizeof(VkBool32)}
     };
-    const VkSpecializationInfo sun_info = {4, sun_entries, sizeof(sun), &sun};
+    const VkSpecializationInfo sun_info = {mode == RASTER_PROJECT_LIT_TEXTURE ? 5u : 4u, sun_entries, sizeof(sun), &sun};
     if (sun_radiance) {
         memcpy(sun.rgb, sun_radiance, sizeof(sun.rgb));
         sun.enabled = VK_TRUE;
+        sun.tint = mode == RASTER_PROJECT_LIT_TEXTURE;
         stages[1].pSpecializationInfo = &sun_info;
     }
     VkVertexInputBindingDescription binding = {0, vertex_stride(mode) * sizeof(float),
@@ -555,7 +562,7 @@ static uint32_t stage_color_images(ClaySession *s, const BfVulkanColorImage *ima
     }
     VkDescriptorBufferInfo buffer = {s->images.buffer, 0, size};
     VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = s->images_set, .dstBinding = s->mode == RASTER_LIT_TEXTURE,
+        .dstSet = s->images_set, .dstBinding = lit_texture_mode(s->mode),
         .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         .pBufferInfo = &buffer };
     vkUpdateDescriptorSets(d, 1, &write, 0, NULL);
@@ -650,7 +657,7 @@ done:
 
 static uint32_t lit_session_open(uint32_t backend, uint32_t w, uint32_t h,
     const float *vertices, uint64_t count, const double *sun,
-    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
+    const BfVulkanColorImage *images, uint32_t image_count, RasterMode mode, void **session, char *info)
 {
     float light[16];
     double toward[3];
@@ -660,7 +667,6 @@ static uint32_t lit_session_open(uint32_t backend, uint32_t w, uint32_t h,
         snprintf(info, BF_VULKAN_INFO, "invalid saved Sun direction or radiance");
         return BF_VK_FAILED;
     }
-    const RasterMode mode = images ? RASTER_LIT_TEXTURE : RASTER_LIT;
     const uint32_t stride = vertex_stride(mode);
     if (count > 1000000u * 3u * stride || count % (3 * stride) || (count && !vertices) ||
         !lit_shadow_projection(vertices, count, stride, sun ? toward : NULL, light)) {
@@ -694,7 +700,7 @@ __attribute__((visibility("default")))
 uint32_t bf_vulkan_lit_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
     const float *vertices, uint64_t count, void **session, char *info)
 {
-    return lit_session_open(backend, w, h, vertices, count, NULL, NULL, 0, session, info);
+    return lit_session_open(backend, w, h, vertices, count, NULL, NULL, 0, RASTER_LIT, session, info);
 }
 
 __attribute__((visibility("default")))
@@ -706,7 +712,19 @@ uint32_t bf_vulkan_lit_sun_session_open_v1(uint32_t backend, uint32_t w, uint32_
         snprintf(info, BF_VULKAN_INFO, "missing saved Sun packet");
         return BF_VK_FAILED;
     }
-    return lit_session_open(backend, w, h, vertices, count, sun, NULL, 0, session, info);
+    return lit_session_open(backend, w, h, vertices, count, sun, NULL, 0, RASTER_LIT, session, info);
+}
+
+static uint32_t lit_texture_session_open(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *sun,
+    const BfVulkanColorImage *images, uint32_t image_count, RasterMode mode, void **session, char *info)
+{
+    if (!images || !image_count || image_count > BF_PREVIEW_TEXTURE_LIMIT) {
+        *session = NULL;
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color image table");
+        return BF_VK_FAILED;
+    }
+    return lit_session_open(backend, w, h, vertices, count, sun, images, image_count, mode, session, info);
 }
 
 __attribute__((visibility("default")))
@@ -714,12 +732,20 @@ uint32_t bf_vulkan_lit_texture_session_open_v1(uint32_t backend, uint32_t w, uin
     const float *vertices, uint64_t count, const double *sun,
     const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
 {
-    if (!images || !image_count || image_count > BF_PREVIEW_TEXTURE_LIMIT) {
+    return lit_texture_session_open(backend, w, h, vertices, count, sun, images, image_count, RASTER_LIT_TEXTURE, session, info);
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_project_lit_texture_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *sun,
+    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
+{
+    if (!sun) {
         *session = NULL;
-        snprintf(info, BF_VULKAN_INFO, "invalid lit Color image table");
+        snprintf(info, BF_VULKAN_INFO, "missing project directional light packet");
         return BF_VK_FAILED;
     }
-    return lit_session_open(backend, w, h, vertices, count, sun, images, image_count, session, info);
+    return lit_texture_session_open(backend, w, h, vertices, count, sun, images, image_count, RASTER_PROJECT_LIT_TEXTURE, session, info);
 }
 
 static uint32_t session_draw(void *session, const float *vertices, uint64_t count, const float *camera,
@@ -728,7 +754,7 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
     ClaySession *s = session;
     const char *mode = raster_name(s->mode);
     const VkBool32 is_color = s->mode == RASTER_COLOR;
-    const VkBool32 is_lit = s->mode == RASTER_LIT || s->mode == RASTER_LIT_TEXTURE;
+    const VkBool32 is_lit = s->mode == RASTER_LIT || lit_texture_mode(s->mode);
     const VkBool32 is_depth = s->mode == RASTER_LINEAR_DEPTH;
     const VkBool32 is_ids = s->mode == RASTER_OBJECT_IDS;
     const VkBool32 is_normals = s->mode == RASTER_CAMERA_NORMALS;

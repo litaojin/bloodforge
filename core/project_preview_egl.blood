@@ -84,7 +84,7 @@ priv fn project_texture_bytes(doc: std.json.DocNode, base: str, name: str) -> st
     std.sys.Fs.read_regular_bounded_nofollow(file, 32 * 1024 * 1024)?
 }
 
-priv fn project_egl_texture(doc: std.json.DocNode, base: str, name: str, handle: u64) -> u32
+priv fn project_preview_texture(doc: std.json.DocNode, base: str, name: str, handle: u64) -> u32
     needs { std.sys.Fs, BeautyCpu } fails { StageError, std.sys.IoError } {
     let bytes = project_texture_bytes(doc, base, name)?
     let image = BeautyCpu.texture(handle, bytes.view_of())
@@ -109,7 +109,7 @@ priv fn project_egl_paint(doc: std.json.DocNode, project: StageProject, name: st
             let key = required_string(row, "texture", name)?
             image = images.lookup(key) ?? 0
             if image == 0 {
-                image = project_egl_texture(doc, project.base, key, handle)?
+                image = project_preview_texture(doc, project.base, key, handle)?
                 images.insert(move key, image)
             }
         }
