@@ -1,5 +1,6 @@
 /* Included once by beauty.c. Scene stays private to the SDK-free core. */
 #include "vulkan_finals_abi.h"
+#include "capabilities.h"
 
 #ifdef __linux__
 static int vkf_fd=-1;
@@ -19,7 +20,9 @@ void bf_vk_finals_close(void) {
 #endif
 }
 
-uint32_t bf_vk_finals_open(uint32_t software,uint32_t point,uint8_t *revision,size_t size) {
+static uint32_t vk_finals_open(uint32_t software,uint32_t point,uint8_t *revision,size_t size,
+                               uint32_t *failure) {
+    *failure=BF_CAP_BACKEND_UNAVAILABLE;
 #ifdef __linux__
     if (vkf_fd>=0 || size!=BF_VKF_REVISION || software>1 || point>1) return 0;
     char path[4096], fdpath[64];
@@ -57,6 +60,7 @@ uint32_t bf_vk_finals_open(uint32_t software,uint32_t point,uint8_t *revision,si
             goto failed;
         }
     }
+    *failure=BF_CAP_DEVICE_UNAVAILABLE;
     vkf_context=init(software,revision);
     if (!vkf_context) goto failed;
     return (uint32_t)vkf_fd+1;
@@ -67,6 +71,34 @@ failed:
     fprintf(stderr,"Vulkan finals: optional module is supported only on Linux\n");
 #endif
     return 0;
+}
+
+uint32_t bf_vk_finals_open(uint32_t software,uint32_t point,uint8_t *revision,size_t size) {
+    uint32_t failure;
+    return vk_finals_open(software,point,revision,size,&failure);
+}
+
+/* SDK-free adapter for a scene-free compute probe. This uses the same loader,
+ * device tier and shader/fence/readback path as project finals. */
+uint32_t bf_probe_vulkan_compute(uint32_t software) {
+#ifdef __linux__
+    uint8_t revision[BF_VKF_REVISION];
+    uint32_t failure;
+    if (!vk_finals_open(software,0,revision,sizeof revision,&failure)) return failure;
+    const VkfTri tri={.p={10,10,1},.ab={1,0,0},.ac={0,1,0}};
+    const VkfNode node={.lo={10,10,1},.hi={11,11,1},.count=1};
+    const VkfMat mat={.base_rough={1,1,1,1}};
+    const VkfFrame frame={.right={1,0,0},.up={0,1,0},.forward={0,0,1},
+                          .film={.01f,100,.5f,.5f},.bg={.125f,.25f,.5f},.dims={1,1,1}};
+    VkfPixel pixel={0};
+    const int ok=vkf_render(vkf_context,&tri,1,&node,1,&mat,1,&frame,&pixel);
+    bf_vk_finals_close();
+    return ok && pixel.stats==1 && pixel.rgb[0]==.125f && pixel.rgb[1]==.25f && pixel.rgb[2]==.5f
+        ? BF_CAP_VERIFIED : BF_CAP_PROBE_FAILED;
+#else
+    (void)software;
+    return BF_CAP_BACKEND_UNAVAILABLE;
+#endif
 }
 
 uint32_t bf_vk_finals_admit(uint64_t id,const double *a,size_t n,uint32_t w,uint32_t h,

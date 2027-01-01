@@ -1,0 +1,166 @@
+namespace bloodforge
+
+extern service CapabilitiesNative {
+    fn probe(lane: u32, software: u32, mut detail: [u8]) -> u32 = "bf_capability_probe";
+    fn encoder() -> u32 = "bf_capability_encoder";
+}
+
+@derive(std.Json)
+priv struct CapabilityCheck {
+    id: str,
+    kind: str,
+    status: str,
+    reason: str,
+    detail: str,
+}
+
+@derive(std.Json)
+priv struct CapabilityMode {
+    id: str,
+    route: str,
+    inputs: Vec<str>,
+    output: str,
+    backend: str,
+    status: str,
+    reason: str,
+    detail: str,
+    input_admission: str,
+}
+
+@derive(std.Json)
+priv struct CapabilityReport {
+    schema_version: u32,
+    backends: Vec<CapabilityCheck>,
+    encoder: CapabilityCheck,
+    modes: Vec<CapabilityMode>,
+}
+
+// Probe numbers are private to the native adapter; never put them in the report.
+priv fn capability_graphics(id: str, lane: u32, software: u32) -> CapabilityCheck needs { CapabilitiesNative } {
+    let raw: Vec<u8> = Vec.filled(320, 0)
+    let code = CapabilitiesNative.probe(lane, software, mut raw.items.slice_mut(0, 320))
+    let end: u64 = 0
+    while end < raw.len() && raw[end] != 0 { end += 1 }
+    let detail = std.text.from_utf8_lossy(raw[0..end])
+    let kind = if software == 0 { "hardware" } else { "software" }
+    let (status, reason, fallback) = match code {
+        0 => ("ready", "probe_verified", "Synthetic draw or dispatch and readback matched."),
+        1 => ("unsupported", "backend_unavailable", "Backend code or required runtime is missing, unloadable or incompatible."),
+        2 => ("unsupported", "device_unavailable", "No eligible device/driver initialized for this backend class."),
+        3 => ("unverified", "probe_failed", "Driver operation or synthetic pixel check failed."),
+        4 => ("unverified", "probe_timed_out", "Graphics probe exceeded its four-second budget."),
+        6 => ("unsupported", "platform_unsupported", "This backend is not implemented on this platform."),
+        _ => ("unverified", "probe_worker_failed", "Graphics probe worker did not return a result."),
+    }
+    CapabilityCheck { id: id.clone(), kind, status, reason, detail: if detail.is_empty() { fallback } else { detail } }
+}
+
+priv fn encoder_check(status: str, reason: str, detail: str) -> CapabilityCheck {
+    CapabilityCheck { id: "ffmpeg-libx264", kind: "encoder", status: status.clone(),
+                      reason: reason.clone(), detail: detail.clone() }
+}
+
+priv fn capabilities_encoder() -> CapabilityCheck needs { CapabilitiesNative } {
+    let (status, reason, detail) = match CapabilitiesNative.encoder() {
+        0 => ("ready", "encode_verified", "FFmpeg/libx264 encoded and decoded one in-memory H.264 MP4 frame."),
+        1 => ("unsupported", "ffmpeg_not_found", "FFmpeg was not found on PATH."),
+        2 => ("unverified", "ffmpeg_timed_out", "FFmpeg exceeded its three-second probe budget."),
+        3 => ("unsupported", "ffmpeg_encode_failed", "FFmpeg could not encode and decode the in-memory frame; check libx264 and H.264 MP4 support."),
+        5 => ("unverified", "ffmpeg_probe_failed", "FFmpeg output exceeded the probe limit."),
+        _ => ("unverified", "ffmpeg_probe_failed", "Could not run or communicate with FFmpeg."),
+    }
+    encoder_check(status, reason, detail)
+}
+
+priv fn capability_mode(id: str, route: str, move inputs: Vec<str>, output: str,
+                        backend: CapabilityCheck, encoder: CapabilityCheck) -> CapabilityMode {
+    let gate = if output == "mp4" && backend.status == "ready" { encoder } else { backend }
+    CapabilityMode { id: id.clone(), route: route.clone(), inputs: move inputs, output: output.clone(),
+                     backend: backend.id.clone(), status: gate.status.clone(),
+                     reason: gate.reason.clone(), detail: gate.detail.clone(), input_admission: "input-dependent" }
+}
+
+priv fn capabilities_report() -> CapabilityReport needs { CapabilitiesNative } {
+    let encoder = capabilities_encoder()
+    let cpu = CapabilityCheck { id: "cpu", kind: "cpu", status: "ready", reason: "built_in",
+                                detail: "Native CPU paths are built in." }
+    let cuda = CapabilityCheck { id: "cuda", kind: "hardware", status: "unverified", reason: "not_probed",
+                                 detail: "CUDA module, runtime, and selected device were not probed." }
+    let modes: Vec<CapabilityMode> = [
+        capability_mode("clay-still", "stage snapshot --clay", ["blend", "project"], "png", cpu, encoder),
+        capability_mode("color-still", "stage snapshot --color", ["blend"], "png", cpu, encoder),
+        capability_mode("beauty-still", "stage beauty", ["blend"], "png", cpu, encoder),
+        capability_mode("clay-video", "stage video --clay", ["blend", "project"], "mp4", cpu, encoder),
+        capability_mode("color-video", "stage video --color", ["blend"], "mp4", cpu, encoder),
+        capability_mode("layout-video", "stage video --layout", ["blend", "project"], "mp4", cpu, encoder),
+        capability_mode("linear-depth", "stage video --linear-depth", ["blend", "project-shots"], "bdepth", cpu, encoder),
+        capability_mode("camera-normals", "stage video --camera-normals", ["blend", "project-shots"], "bnormals", cpu, encoder),
+        capability_mode("object-ids", "stage video --object-ids", ["blend", "project-shots"], "bids", cpu, encoder),
+        capability_mode("finals-sequence", "stage finals", ["blend", "project-shots"], "exr-sequence", cpu, encoder),
+        capability_mode("finals-sequence", "stage finals --backend cuda", ["project-shots"], "exr-sequence", cuda, encoder),
+    ]
+    let backends: Vec<CapabilityCheck> = [move cpu, move cuda]
+    for software in 0..2 {
+        let suffix = if software == 1 { "-software" } else { "" }
+        let egl = capability_graphics("egl$suffix", 0, software.to_u32())
+        let raster_id = "vulkan-raster$suffix"
+        let clay = capability_graphics(raster_id, 1, software.to_u32())
+        let color = capability_graphics(raster_id, 2, software.to_u32())
+        let video = capability_graphics(raster_id, 3, software.to_u32())
+        let compute = capability_graphics("vulkan-compute$suffix", 4, software.to_u32())
+        modes.push(capability_mode("lit-color-video", "stage video --lit-color --backend egl$suffix",
+                                   ["blend", "project"], "mp4", egl, encoder))
+        modes.push(capability_mode("clay-still", "stage snapshot --clay --backend vulkan$suffix",
+                                   ["blend", "project"], "png", clay, encoder))
+        modes.push(capability_mode("color-still", "stage snapshot --color --backend vulkan$suffix",
+                                   ["blend"], "png", color, encoder))
+        modes.push(capability_mode("clay-video", "stage video --clay --backend vulkan$suffix",
+                                   ["blend", "project"], "mp4", video, encoder))
+        modes.push(capability_mode("finals-frame", "stage finals --backend vulkan$suffix",
+                                   ["project-shots"], "exr-single-frame", compute, encoder))
+        // The synthetic compute probe does not run a Stage sequence or publish EXRs.
+        let sequence = CapabilityCheck { id: compute.id.clone(), kind: compute.kind.clone(),
+                                         status: "unverified", reason: "not_probed",
+                                         detail: "Single-frame compute probe only; sequence admission, publication and resume are not tested by capabilities." }
+        modes.push(capability_mode("finals-sequence", "stage finals --backend vulkan$suffix",
+                                   ["project-shots"], "exr-sequence", sequence, encoder))
+        backends.push(move egl)
+        backends.push(move clay)
+        backends.push(move compute)
+    }
+    CapabilityReport { schema_version: 1, backends: move backends, encoder: move encoder, modes: move modes }
+}
+
+priv fn capabilities_text(report: CapabilityReport) -> str {
+    let out = "BloodForge environment capabilities (v1)\n\nBackends and encoder:\n"
+    for b in report.backends {
+        out.push("  ${b.id} [${b.kind}]: ${b.status} (${b.reason}) — ${b.detail}\n")
+    }
+    let e = report.encoder
+    out.push("  ${e.id}: ${e.status} (${e.reason}) — ${e.detail}\n\nRender modes:\n")
+    for m in report.modes {
+        let inputs = std.text.join(m.inputs, ", ")
+        out.push("  ${m.id} [${m.backend}; $inputs → ${m.output}]: ${m.status} (${m.reason}) — ${m.route}\n")
+    }
+    out.push("\nAll routes are input-dependent. Use stage preflight for supported .blend video input admission.\n")
+    out.push("The Vulkan compute probe covers a single frame, not sequence publication or resume.\n")
+    out.push("Readiness does not guarantee a particular job fits or change backend selection.\n")
+    move out
+}
+
+priv fn capabilities_cli(argv: Vec<str>) -> u8 needs { CapabilitiesNative, std.sys.Stdio } {
+    let json = argv.len() == 2 && argv[1] == "--json"
+    if argv.len() != 1 && !json {
+        std.sys.Stdio.eprintln("usage: bloodforge capabilities [--json]")
+        return 2
+    }
+    let report = capabilities_report()
+    let output = if json { "${std.json.encode(report)}\n" } else { capabilities_text(report) }
+    std.sys.Stdio.write_out(output) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bloodforge: unable to write stdout")
+            return 1
+        }
+    }
+    0
+}

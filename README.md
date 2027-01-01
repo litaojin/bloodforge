@@ -59,6 +59,8 @@ bin/bloodforge stage video examples/room/room.bfs.json --clay --camera Follow --
 
 In a source checkout, `sh bloodforge` forwards arguments to `bin/bloodforge` after `make`.
 
+In current source builds, `bin/bloodforge capabilities` reports which render routes are ready in this environment. Use [`--json`](pages/cli.en.md#environment-capabilities-source-builds) for automation; neither form needs a scene or changes backend selection.
+
 ## Render a `.blend` file directly
 
 ```sh

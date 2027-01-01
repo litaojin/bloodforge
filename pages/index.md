@@ -42,6 +42,25 @@ bloodforge stage snapshot "$fixtures/fixed-clay.blend" --clay \
 
 此选项仅适用于原生 `.blend` 的静态网格白模静帧（`stage snapshot --clay`），沿用已保存的场景和建模数据。不求值动画、不自动适配模型，也不会修改源文件。不能与 `--camera NAME` 同用；场景已有活动相机、绑定相机的时间线标记或本地相机对象时会拒绝固定构图。如果场景成员包含必须打开外部库才能确认内容的链接对象或集合，也会拒绝。固定构图的三角剖分支持最多 1024 个角点的网格面，并受整张静帧的计算量上限约束。省略选项时，正常使用保存相机，无相机时仍照常报错。彩色静帧、Beauty、视频和终稿均不接受此选项。
 
+<a id="environment-capabilities-source-builds"></a>
+
+## 环境能力（源码构建）
+
+```sh
+bin/bloodforge capabilities
+bin/bloodforge capabilities --json
+```
+
+无需场景。CPU 静帧、EXR 终稿和三个数值通道不依赖 FFmpeg 或 GPU。为验证 MP4 是否就绪，探测使用 `PATH` 上的 `ffmpeg` 和 `libx264` 编码一帧 H.264，再解码校验；总限时三秒，不生成文件，也不需要 FFprobe。Linux 上分别执行限时的微型绘制或计算并回读结果，检查严格的 EGL/OpenGL、Vulkan 光栅化各路径和 Vulkan 终稿计算。软件后端验证成功不代表硬件可用。Vulkan 计算探测仅检查基本管线，不验证可选点光或场景特性。CUDA 会列出，但不探测。
+
+如果 `SIGINT` 或 `SIGTERM` 中断 FFmpeg 探测，BloodForge 会先清理自身启动的 FFmpeg 进程组，再由该信号终止，不输出报告。收到 `SIGKILL` 时无法执行清理；主动离开该进程组的辅助进程也不在清理范围内。
+
+JSON v1 包含 `schema_version`、`backends`、`encoder` 和 `modes`。用后端 `id` 和模式的 `(id, backend)` 作为键。每种模式列出命令 `route`、输入 `inputs`（`blend`、`project` 或 `project-shots`）、输出 `output`、状态 `status`、原因 `reason`、说明 `detail` 和输入准入 `input_admission`。后端或编码器都可能阻止该模式，两项检查结果可单独查看。Vulkan 光栅化后端摘要取自白模静帧；彩色静帧和白模视频会分别检查各自的绘制和会话路径。`ready` 表示内置或通过小规模探测，`unsupported` 表示环境条件不满足，`unverified` 表示未检查或未能确认。自动化应匹配 `reason`，而非说明文字 `detail` 或设备名称。生成报告即退出 0，即使部分模式不可用；用法错误退出 2 且不输出报告。
+
+对于 Vulkan 终稿，`finals-frame` 报告单帧微型计算探测结果。`finals-sequence` 列出[有明确限额的原生工程渲染路径](../docs/vulkan-finals.md)，但即使单帧就绪，序列仍为 `unverified`（`not_probed`）：本命令不验证序列准入、发布或续跑。前置条件的诊断见对应的计算后端条目。软件 Vulkan 的结果不能证明硬件可用。
+
+所有路径的准入均为 `input-dependent`。此命令不打开场景，不生成成品或断点，不使用渲染缓存，也不改变默认后端或回退规则。要验证**指定的 `.blend` 文件能否进入受支持的预览路径**，请使用相同模式和参数执行 `stage preflight`。两者都不保证整项任务符合预算或与 Blender 画面一致。
+
 ## 视频预检和 MP4
 
 预检与视频使用同样的模式、裁剪和尺寸；下面的样例输出七帧 H.264 视频（160×96，4 fps）。将两条命令的 `--color` 同时换为 `--clay` 可验证白模。Linux 带光照模式用 `--lit-color --backend egl`（严格硬件，不自动回退）或 `--lit-color --backend egl-software`（显式软件）。macOS 不支持 EGL 渲染。
@@ -101,6 +120,7 @@ bloodforge stage finals examples/night-shift/night.bfs.json --shots --width 320 
 | 导出 GLB | `bloodforge stage export PROJECT.bfs.json -o OUT.glb` | GLB |
 | 运行参数化网格脚本 | `bloodforge INPUT.bf` | 网格 JSON 写到标准输出 |
 | 视频准入检查 | `bloodforge stage preflight SCENE.blend --color` | JSON，不渲染 |
+| 环境能力检查（源码版） | `bloodforge capabilities [--json]` | 环境就绪报告，无需场景 |
 | 对齐数据通道 | `bloodforge stage video SCENE.blend --linear-depth -o OUT.bdepth` | 另有 `--camera-normals`、`--object-ids` |
 | 路径追踪终稿 | `bloodforge stage finals SCENE.blend -o OUT_DIR` | 带检查点的线性 EXR 序列 |
 

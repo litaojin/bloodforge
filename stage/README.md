@@ -291,6 +291,8 @@ Preflight reads and decompresses the `.blend` and runs the selected mode's nativ
 
 This command creates no destination, renders no frames, opens no graphics context or device, and starts no encoder. Admission does **not** check graphics staging/upload limits, draw-time work limits, hardware/driver availability, FFmpeg/libx264, output publication, or whether the picture matches Blender. Normal rendering can still fail at those later stages or show approximations and omissions. Admission does not imply that the requested EGL or Vulkan backend is usable on the current machine.
 
+Use [`bloodforge capabilities [--json]`](../pages/cli.en.md#environment-capabilities-source-builds) for the separate scene-free environment check. 中文：[环境能力](../pages/index.md#environment-capabilities-source-builds)检查本机后端及编码器；不能代替指定场景的预检。
+
 Stdout is one JSON object followed by a newline on admission (exit **0**) or an input/scene refusal (exit **1**):
 
 | Field | Meaning |
