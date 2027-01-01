@@ -147,9 +147,9 @@ class VulkanClayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for command, source, mode, error in (
                 ('snapshot', FIXTURES / 'nested.bfs.json', '--color', 'unsupported native preview option'),
-                ('video', FIXTURES / 'nested.bfs.json', '--layout', 'Vulkan requires an explicit project --clay video mode'),
+                ('video', FIXTURES / 'nested.bfs.json', '--layout', 'Vulkan requires an explicit project --clay or --lit-color video mode'),
                 ('video', FIXTURES / 'nested.bfs.json', '--color', 'unsupported native preview option'),
-                ('video', FIXTURES / 'nested.bfs.json', '--lit-color', 'Vulkan requires an explicit project --clay video mode'),
+                ('snapshot', FIXTURES / 'nested.bfs.json', '--lit-color', 'unsupported native preview option'),
                 ('video', SAVED, '--layout', 'Vulkan requires an explicit .blend --clay, --color or --lit-color video mode'),
             ):
                 with self.subTest(command=command, source=source, mode=mode):

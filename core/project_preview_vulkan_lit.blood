@@ -1,0 +1,112 @@
+namespace bloodforge
+
+priv fn check_project_vulkan_lit_input_work(bytes: u64, frames: u64) fails { StageError } {
+    if bytes*frames > 536870912 {
+        fail StageError { reason: "project Vulkan lit Color: scene bytes times frames exceeds 512 MiB" }
+    }
+}
+
+priv fn project_vulkan_directional(doc: std.json.DocNode, project: StageProject) -> u64 fails { StageError } {
+    let sun: Option<u64> = .None
+    if doc.get("nodes") is .Some(rows) {
+        let elems = rows.elems()
+        while elems.next(rows) is .Some(row) {
+            let .Some(light) = row.get("light") else { continue }
+            let name = required_string(row, "name", "node")?
+            if sun.is_some() || required_string(light, "type", name)? != "directional" {
+                fail StageError { reason: "project Vulkan lit Color requires exactly one static directional light; no other lights" }
+            }
+            sun = project.indices.lookup(name)
+        }
+    }
+    let .Some(index) = sun else {
+        fail StageError { reason: "project Vulkan lit Color requires exactly one static directional light" }
+    }
+    index
+}
+
+priv fn project_vulkan_animated_nodes(doc: std.json.DocNode, project: StageProject, stage: StageWorld) -> Set<u64>
+    fails { StageError } {
+    let moving = Set.new<u64>()
+    if doc.get("tracks") is .Some(rows) {
+        let elems = rows.elems()
+        while elems.next(rows) is .Some(row) {
+            let name = required_string(row, "node", "track")?
+            let path = required_string(row, "path", "track")?
+            if path == "light.intensity" || path == "light.color" { continue }
+            if project.indices.lookup(name) is .Some(index) { let _ = moving.insert(index) }
+        }
+    }
+    // Use the shared evaluator's parent-before-child order so a track on any
+    // ancestor disqualifies a baked descendant, even outside the trimmed clip.
+    for index in stage.order {
+        if project.nodes[index].parent is .Some(parent) && project.indices.lookup(parent) is .Some(p) {
+            if moving.contains(p) { let _ = moving.insert(index) }
+        }
+    }
+    move moving
+}
+
+priv fn project_vulkan_solid_base(doc: std.json.DocNode, material: Option<str>, implicit: [f64; 3])
+    -> [f64; 3] fails { StageError } {
+    let .Some(name) = material else { return implicit }
+    let .Some(materials) = doc.get("materials") else { fail StageError { reason: "missing project materials" } }
+    let .Some(row) = materials.get(name) else { fail StageError { reason: "unknown material: $name" } }
+    if row.get("base_color") is .Some(value) {
+        let rgba = vector(value, 4, name)?
+        if rgba[3] != 1.0 { fail StageError { reason: "project Vulkan lit Color requires opaque solid materials" } }
+        return [rgba[0], rgba[1], rgba[2]]
+    }
+    [1.0; 3]
+}
+
+priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject, time: f64, frames: u64)
+    -> (Vec<f32>, [f64; 6]) needs { PreviewTextureRead } fails { StageError } {
+    let sun = project_vulkan_directional(doc, project)?
+    let stage = project_preview_world(doc, project, time)?
+    let moving = project_vulkan_animated_nodes(doc, project, stage)?
+    if moving.contains(sun) || stage.animated_lights.contains(sun) {
+        fail StageError { reason: "project Vulkan lit Color requires one static directional light (including ancestors and radiance)" }
+    }
+    let total: u64 = 0
+    let mesh_indices = Map.new<str, u64>()
+    let objects = project.meshes.objects
+    for i in 0..objects.len() {
+        let mesh = objects[i]
+        total += mesh.faces.len()
+        mesh_indices.insert(mesh.name.clone(), i)
+        if project.indices.lookup(mesh.name) is .Some(index) && moving.contains(index) {
+            fail StageError { reason: "project Vulkan lit Color requires static meshes (including ancestors)" }
+        }
+    }
+    if total == 0 { fail StageError { reason: "project Vulkan lit Color requires triangle geometry" } }
+    // Same ABI upload cap as saved Blender; charge one extra caster draw.
+    if total > 1000000 || total > BLEND_VIDEO_GEOMETRY_WORK/(frames+1) {
+        fail StageError { reason: "project Vulkan lit Color video triangle work limit exceeded (includes shadow draw)" }
+    }
+    let bindings = glb_mesh_bindings(doc, project.meshes, mesh_indices)?
+    let vertices = Vec.with_capacity<f32>(total*12)
+    for i in 0..objects.len() {
+        let mesh = objects[i]
+        if mesh.faces.is_empty() { continue }
+        let .Some(index) = project.indices.lookup(mesh.name) else { fail StageError { reason: "mesh has no stage node" } }
+        // Use the same solid albedo encoding as EGL; shading stays on device.
+        let color = PreviewTextureRead.linear_rgb(project_vulkan_solid_base(doc, bindings[i].material, mesh.color)?).to_f32()
+        let transform = basis(mesh)
+        let points = Vec.with_capacity<[f32; 3]>(mesh.vertices.len())
+        for p in mesh.vertices {
+            let q = preview_vertex(stage.matrices[index], world(transform, mesh.translation, p))?
+            for component in q {
+                if std.f64.abs(component) > 1e12 { fail StageError { reason: "project Vulkan lit Color world position outside preview limits" } }
+            }
+            points.push([q[0].to_f32(), q[1].to_f32(), q[2].to_f32()])
+        }
+        for face in mesh.faces {
+            for corner in face {
+                for p in points[corner] { vertices.push(p) }
+                vertices.push(color)
+            }
+        }
+    }
+    (move vertices, project_directional_packet(stage, sun)?)
+}

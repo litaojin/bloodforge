@@ -223,10 +223,11 @@ class VulkanProjectVideoTests(unittest.TestCase):
 
     def test_other_modes_cannot_select_vulkan(self):
         initial = set(self.root.iterdir())
-        for flags in ((), ('--layout',), ('--lit-color',)):
+        for flags in ((), ('--layout',), ('--color',)):
             result = self.invoke('--shots', *flags)
             self.assertEqual((result.returncode, result.stdout), (2, ''), result.stderr)
-            self.assertIn('requires an explicit project --clay video mode', result.stderr)
+            reason = 'unsupported native preview option' if flags == ('--color',) else 'requires an explicit project --clay or --lit-color video mode'
+            self.assertIn(reason, result.stderr)
             self.assertEqual(set(self.root.iterdir()), initial)
 
     def test_software_device_cannot_satisfy_hardware_or_missing_encoder(self):
