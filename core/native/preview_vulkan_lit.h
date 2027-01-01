@@ -100,10 +100,12 @@ static VkResult bind_lit_shadows(ClaySession *s)
     // Each map consumes one sampler, not one per cube face. Binding 1
     // remains reserved for the packed Base Color atlas when textured.
     VkDescriptorPoolSize pool_sizes[] = {
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u + mixed}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1u + mixed},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
     };
+    if (!mixed) pool_sizes[1] = pool_sizes[2];
     VkDescriptorPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 1, .poolSizeCount = lit_texture_mode(s->mode) ? 2 : 1, .pPoolSizes = pool_sizes };
+        .maxSets = 1, .poolSizeCount = 1u + mixed + lit_texture_mode(s->mode), .pPoolSizes = pool_sizes };
     VK(vkCreateDescriptorPool(d, &pool, NULL, &s->images_pool));
     VkDescriptorSetAllocateInfo set = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
         .descriptorPool = s->images_pool, .descriptorSetCount = 1, .pSetLayouts = &s->images_layout };
@@ -112,13 +114,17 @@ static VkResult bind_lit_shadows(ClaySession *s)
         {s->shadow.sampler, s->shadow.image.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
         {s->mixed_cube.sampler, s->mixed_cube.image.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
     };
+    if (mixed) VK(host_buffer(d, &s->memory, sizeof(s->mixed_lights), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &s->mixed_uniform));
+    VkDescriptorBufferInfo uniform = {s->mixed_uniform.buffer, 0, sizeof(s->mixed_lights)};
     VkWriteDescriptorSet writes[] = {
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s->images_set, .dstBinding = 0,
           .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &images[0] },
         { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s->images_set, .dstBinding = 2,
           .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &images[1] },
+        { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = s->images_set, .dstBinding = 3,
+          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &uniform },
     };
-    vkUpdateDescriptorSets(d, 1u + mixed, writes, 0, NULL);
+    vkUpdateDescriptorSets(d, 1u + 2u*mixed, writes, 0, NULL);
 done:
     (void)step;
     return result;

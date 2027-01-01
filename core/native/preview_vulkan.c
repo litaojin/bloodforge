@@ -248,10 +248,11 @@ typedef struct {
     Attachment color, depth;
     LitShadow shadow, mixed_cube;
     float light[16];
+    float mixed_lights[12]; // std140: sun RGB, point XYZ/range, point RGB/near
     double sun_toward[3];
     VkBool32 saved_sun;
     uint32_t lit_vertices;
-    HostBuffer vb, readback, images;
+    HostBuffer vb, readback, images, mixed_uniform;
     uint64_t capacity;
     VkExtent3D extent;
 } ClaySession;
@@ -305,6 +306,7 @@ void bf_vulkan_session_close_v1(void *session)
         free_host_buffer(d, &s->vb);
         free_host_buffer(d, &s->readback);
         free_host_buffer(d, &s->images);
+        if (lit_mixed_mode(s->mode)) free_host_buffer(d, &s->mixed_uniform);
         free_attachment(d, &s->color);
         free_attachment(d, &s->depth);
         vkDestroyDevice(d, NULL);
@@ -316,7 +318,7 @@ void bf_vulkan_session_close_v1(void *session)
 #include "preview_vulkan_lit.h"
 
 static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMode mode,
-    const float *sun_radiance, const float *mixed_point, void **session, char *info)
+    const float *sun_radiance, void **session, char *info)
 {
     const VkBool32 is_color = mode == RASTER_COLOR;
     const VkBool32 textured_lit = lit_texture_mode(mode);
@@ -436,29 +438,24 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
         { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
           .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = frag, .pName = "main" }
     };
-    // Keep the Sun immutable without exceeding the 128-byte push-constant
-    // budget or allocating a per-session uniform buffer.
-    struct LitSpecialization { float rgb[3]; VkBool32 enabled, tint; float point[8]; } sun = {0};
-    VkSpecializationMapEntry sun_entries[13] = {
+    // Keep the single Sun lane specialized. Mixed lights use their own
+    // uniform buffer so the camera and fit stay within 128 push bytes.
+    struct LitSpecialization { float rgb[3]; VkBool32 enabled, tint; } sun = {0};
+    VkSpecializationMapEntry sun_entries[] = {
         {0, 0, sizeof(float)}, {1, sizeof(float), sizeof(float)},
         {2, 2 * sizeof(float), sizeof(float)}, {3, offsetof(struct LitSpecialization, enabled), sizeof(VkBool32)},
         {4, offsetof(struct LitSpecialization, tint), sizeof(VkBool32)}
     };
     VkSpecializationInfo sun_info = {mode == RASTER_PROJECT_LIT_TEXTURE ? 5u : 4u, sun_entries, sizeof(sun), &sun};
-    if (mixed) {
-        // The static point packet leaves camera and directional fit in the
-        // existing portable 128-byte push-constant range.
-        memcpy(sun.point, mixed_point, sizeof(sun.point));
-        sun_info.mapEntryCount = textured_lit ? 5u : 4u;
-        for (uint32_t i = 0; i < 8; ++i) {
-            sun_entries[sun_info.mapEntryCount++] = (VkSpecializationMapEntry){
-                5+i, offsetof(struct LitSpecialization, point)+i*sizeof(float), sizeof(float)};
-        }
-    }
-    if (sun_radiance) {
+    if (mixed && textured_lit) {
+        sun.tint = VK_TRUE;
+        sun_info.mapEntryCount = 1;
+        sun_info.pMapEntries = &sun_entries[4];
+        stages[1].pSpecializationInfo = &sun_info;
+    } else if (sun_radiance) {
         memcpy(sun.rgb, sun_radiance, sizeof(sun.rgb));
         sun.enabled = VK_TRUE;
-        sun.tint = mode == RASTER_PROJECT_LIT_TEXTURE || mode == RASTER_LIT_MIXED_TEXTURE;
+        sun.tint = mode == RASTER_PROJECT_LIT_TEXTURE;
         stages[1].pSpecializationInfo = &sun_info;
     }
     VkVertexInputBindingDescription binding = {0, vertex_stride(mode) * sizeof(float),
@@ -506,11 +503,15 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
             {0, is_lit ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
              1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
             {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-            {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}
+            {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+            {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}
         };
-        if (mixed && !textured_lit) images[1] = images[2];
+        if (mixed && !textured_lit) {
+            images[1] = images[2];
+            images[2] = images[3];
+        }
         VkDescriptorSetLayoutCreateInfo descriptor = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = 1u + textured_lit + mixed, .pBindings = images };
+            .bindingCount = 1u + textured_lit + 2u*mixed, .pBindings = images };
         VK(vkCreateDescriptorSetLayout(d, &descriptor, NULL, &s->images_layout));
         layout_info.setLayoutCount = 1;
         layout_info.pSetLayouts = &s->images_layout;
@@ -559,25 +560,25 @@ done:
 __attribute__((visibility("default")))
 uint32_t bf_vulkan_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
-    return session_open(backend, w, h, RASTER_CLAY, NULL, NULL, session, info);
+    return session_open(backend, w, h, RASTER_CLAY, NULL, session, info);
 }
 
 __attribute__((visibility("default")))
 uint32_t bf_vulkan_depth_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
-    return session_open(backend, w, h, RASTER_LINEAR_DEPTH, NULL, NULL, session, info);
+    return session_open(backend, w, h, RASTER_LINEAR_DEPTH, NULL, session, info);
 }
 
 __attribute__((visibility("default")))
 uint32_t bf_vulkan_ids_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
-    return session_open(backend, w, h, RASTER_OBJECT_IDS, NULL, NULL, session, info);
+    return session_open(backend, w, h, RASTER_OBJECT_IDS, NULL, session, info);
 }
 
 __attribute__((visibility("default")))
 uint32_t bf_vulkan_normals_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
-    return session_open(backend, w, h, RASTER_CAMERA_NORMALS, NULL, NULL, session, info);
+    return session_open(backend, w, h, RASTER_CAMERA_NORMALS, NULL, session, info);
 }
 
 /* One compact, shader-readable store for the referenced decoded images.
@@ -665,7 +666,7 @@ uint32_t bf_vulkan_color_session_open_v1(uint32_t backend, uint32_t w, uint32_t 
         snprintf(info, BF_VULKAN_INFO, "invalid Color image table");
         return BF_VK_FAILED;
     }
-    uint32_t status = session_open(backend, w, h, RASTER_COLOR, NULL, NULL, session, info);
+    uint32_t status = session_open(backend, w, h, RASTER_COLOR, NULL, session, info);
     if (status != BF_VK_OK) return status;
     status = stage_color_images(*session, images, image_count, info);
     if (status != BF_VK_OK) {
@@ -735,13 +736,13 @@ static uint32_t upload_lit(ClaySession *s, const float *vertices, uint64_t count
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VK(vkBeginCommandBuffer(s->cmd, &begin));
     if (lit_point_mode(s->mode)) record_point_shadow(s, &s->shadow, vertex_count, light);
-    else record_lit_shadow(s, vertex_count, light);
+    else if (light) record_lit_shadow(s, vertex_count, light);
     if (mixed_point) record_point_shadow(s, &s->mixed_cube, vertex_count, mixed_point);
     VK(vkEndCommandBuffer(s->cmd));
     const uint32_t status = submit_and_wait(s, timeout_ns, info);
     if (status == BF_VK_OK) {
         s->lit_vertices = vertex_count;
-        memcpy(s->light, light, sizeof(s->light));
+        if (light) memcpy(s->light, light, sizeof(s->light));
     }
     return status;
 done:
@@ -787,7 +788,7 @@ static uint32_t lit_session_open(uint32_t backend, uint32_t w, uint32_t h,
     if (!lit_input_valid(vertices, count, vertex_stride(mode), sun ? toward : NULL, light, images, image_count, info))
         return BF_VK_FAILED;
     void *raw = NULL;
-    uint32_t status = session_open(backend, w, h, mode, sun ? radiance : NULL, NULL, &raw, info);
+    uint32_t status = session_open(backend, w, h, mode, sun ? radiance : NULL, &raw, info);
     if (status != BF_VK_OK) return status;
     ClaySession *s = raw;
     if (sun) {
@@ -838,6 +839,29 @@ bad_light:
     return VK_FALSE;
 }
 
+static uint32_t write_mixed_lights(ClaySession *s, const float packet[12], char *info)
+{
+    void *mapped;
+    VkDeviceMemory memory = s->mixed_uniform.memory;
+    VkResult result = vkMapMemory(s->d, memory, 0, VK_WHOLE_SIZE, 0, &mapped);
+    if (result != VK_SUCCESS) {
+        snprintf(info, BF_VULKAN_INFO, "mixed light uniform map returned VkResult %d", (int)result);
+        return BF_VK_FAILED;
+    }
+    memcpy(mapped, packet, sizeof(s->mixed_lights));
+    if (!s->mixed_uniform.coherent) {
+        VkMappedMemoryRange range = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = memory, .size = VK_WHOLE_SIZE };
+        result = vkFlushMappedMemoryRanges(s->d, 1, &range);
+    }
+    vkUnmapMemory(s->d, memory);
+    if (result != VK_SUCCESS) {
+        snprintf(info, BF_VULKAN_INFO, "mixed light uniform flush returned VkResult %d", (int)result);
+        return BF_VK_FAILED;
+    }
+    return BF_VK_OK;
+}
+
 /* Uses the same call shape as textured lit v1, with six directional values
  * followed by seven point values. An empty atlas selects the solid lane. */
 __attribute__((visibility("default")))
@@ -861,12 +885,19 @@ uint32_t bf_vulkan_lit_mixed_session_open_v1(uint32_t backend, uint32_t w, uint3
         !lit_input_valid(vertices, count, vertex_stride(mode), toward, sun, images, image_count, info))
         return BF_VK_FAILED;
     void *raw = NULL;
-    uint32_t status = session_open(backend, w, h, mode, radiance, point, &raw, info);
+    uint32_t status = session_open(backend, w, h, mode, NULL, &raw, info);
     if (status != BF_VK_OK) return status;
     ClaySession *s = raw;
+    float packet[12] = {radiance[0], radiance[1], radiance[2], 0};
+    memcpy(packet+4, point, 8*sizeof(float));
     if (images) status = stage_color_images(s, images, image_count, info);
+    if (status == BF_VK_OK) status = write_mixed_lights(s, packet, info);
     if (status == BF_VK_OK) status = upload_lit(s, vertices, count, sun, point, LIT_REFRESH_WAIT_NS, info);
-    if (status == BF_VK_OK) *session = s;
+    if (status == BF_VK_OK) {
+        memcpy(s->sun_toward, toward, sizeof(toward));
+        memcpy(s->mixed_lights, packet, sizeof(packet));
+        *session = s;
+    }
     else bf_vulkan_session_close_v1(s);
     return status;
 }
@@ -886,7 +917,7 @@ static uint32_t lit_point_session_open(uint32_t backend, uint32_t w, uint32_t h,
     if (!lit_input_valid(vertices, count, vertex_stride(mode), NULL, NULL, images, image_count, info))
         return BF_VK_FAILED;
     void *raw = NULL;
-    uint32_t status = session_open(backend, w, h, mode, NULL, NULL, &raw, info);
+    uint32_t status = session_open(backend, w, h, mode, NULL, &raw, info);
     if (status != BF_VK_OK) return status;
     ClaySession *s = raw;
     if (images) status = stage_color_images(s, images, image_count, info);
@@ -1038,6 +1069,63 @@ uint32_t bf_vulkan_lit_point_session_update_v1(void *session, const float *verti
         return refresh_lit(s, vertices, count, light, info);
     memcpy(s->light, light, sizeof(s->light));
     return BF_VK_OK;
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_mixed_session_update_v1(void *session, const float *vertices, uint64_t count,
+    const double *lights, char *info)
+{
+    ClaySession *s = session;
+    uint32_t status = lit_update_ready(s, info);
+    if (status != BF_VK_OK) return status;
+    float packet[12] = {0}, point[16] = {0}, sun[16];
+    double toward[3];
+    if (!lit_mixed_mode(s->mode) || !lights || !bf_preview_sun(lights, toward, packet)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid mixed lit Color session or directional packet");
+        return BF_VK_FAILED;
+    }
+    if (!lit_point_packet(lights+6, point, info)) return BF_VK_FAILED;
+    if (point[3] != s->mixed_lights[7]) {
+        snprintf(info, BF_VULKAN_INFO, "mixed lit Color point range must remain static");
+        return BF_VK_FAILED;
+    }
+    memcpy(packet+4, point, 8*sizeof(float));
+    VkBool32 refresh_sun = count != 0, refresh_cube = count != 0;
+    for (int i = 0; i < 3; ++i)
+        if (point[i] != s->mixed_lights[4+i]) refresh_cube = VK_TRUE;
+    if (count) {
+        if (!lit_update_geometry_valid(s, vertices, count, toward, sun, info)) return BF_VK_FAILED;
+    } else if (memcmp(toward, s->sun_toward, sizeof(toward))) {
+        // The resident vertex stream is host-visible and GPU read-only. Read
+        // it for the exact fit, without a second CPU copy or vertex upload.
+        void *mapped;
+        const VkResult result = vkMapMemory(s->d, s->vb.memory, 0, VK_WHOLE_SIZE, 0, &mapped);
+        if (result != VK_SUCCESS) {
+            snprintf(info, BF_VULKAN_INFO, "mixed directional fit map returned VkResult %d", (int)result);
+            return BF_VK_FAILED;
+        }
+        const uint32_t stride = vertex_stride(s->mode);
+        const int valid = lit_shadow_projection(mapped, (uint64_t)s->lit_vertices*stride, stride, toward, sun);
+        vkUnmapMemory(s->d, s->vb.memory);
+        if (!valid) {
+            snprintf(info, BF_VULKAN_INFO, "invalid resident geometry for mixed directional fit");
+            return BF_VK_FAILED;
+        }
+        // Only a different float32 projection can dirty a direction-only
+        // shadow. Geometry updates still redraw even when the fit is unchanged.
+        refresh_sun = memcmp(sun, s->light, sizeof(sun)) != 0;
+    }
+    // All validation precedes storage mutations. The previous camera fence
+    // has retired; a failed flush or shadow submission makes reuse unsafe.
+    if (memcmp(s->mixed_lights, packet, sizeof(packet))) status = write_mixed_lights(s, packet, info);
+    if (status == BF_VK_OK && (refresh_sun || refresh_cube))
+        status = upload_lit(s, vertices, count, refresh_sun ? sun : NULL, refresh_cube ? point : NULL,
+                            LIT_REFRESH_WAIT_NS, info);
+    if (status == BF_VK_OK) {
+        memcpy(s->sun_toward, toward, sizeof(toward));
+        memcpy(s->mixed_lights, packet, sizeof(packet));
+    } else s->shadow_update_failed = VK_TRUE;
+    return status;
 }
 
 static uint32_t session_draw(void *session, const float *vertices, uint64_t count, const float *camera,

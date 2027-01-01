@@ -12,6 +12,7 @@ priv struct ProjectVulkanLit {
     models: Vec<ProjectVulkanLitModel> = []
     stride: u64 = 4
     point: Option<(u64, [f64; 7])> = .None
+    mixed: Option<(u64, u64, [f64; 13])> = .None
 }
 
 priv fn check_project_vulkan_lit_input_work(bytes: u64, frames: u64) fails { StageError } {
@@ -35,7 +36,7 @@ priv fn project_vulkan_light(doc: std.json.DocNode, project: StageProject) -> Pr
                 lights.point = .Some(index)
                 lights.point_range = number_or(light, "range", 0.0, name)?
             } else {
-                fail StageError { reason: "project Vulkan lit Color requires one static directional light, one point light, or one of each (both static); no other lights" }
+                fail StageError { reason: "project Vulkan lit Color requires one static directional light, one point light, or one of each; no other lights" }
             }
         }
     }
@@ -102,18 +103,18 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
     if lights.point is .Some(index) {
         moving_light = moving.contains(index)
         animated_radiance = stage.animated_lights.contains(index)
-        if mixed && (moving_light || animated_radiance) {
-            fail StageError { reason: "project Vulkan mixed lit Color requires static lights (including ancestors and radiance)" }
-        }
         packet = project_point_packet(stage, index, lights.point_range)?
     }
+    let moving_sun = false
+    let animated_sun = false
     let light: VulkanLitSource = if lights.sun is .Some(index) {
-        if moving.contains(index) || stage.animated_lights.contains(index) {
-            let lane = if mixed { "mixed lit Color requires static lights" } else { "lit Color requires one static directional light" }
-            fail StageError { reason: "project Vulkan $lane (including ancestors and radiance)" }
+        moving_sun = moving.contains(index)
+        animated_sun = stage.animated_lights.contains(index)
+        if !mixed && (moving_sun || animated_sun) {
+            fail StageError { reason: "project Vulkan lit Color requires one static directional light (including ancestors and radiance)" }
         }
         let sun = project_directional_packet(stage, index)?
-        if mixed { .Mixed(sun, packet) } else { .Sun(sun) }
+        if mixed { .Mixed(project_vulkan_mixed_packet(sun, packet)) } else { .Sun(sun) }
     } else { .Point(packet) }
     let total: u64 = 0
     let animated = false
@@ -128,12 +129,11 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
         }
     }
     if total == 0 { fail StageError { reason: "project Vulkan lit Color requires triangle geometry" } }
-    if mixed && animated { fail StageError { reason: "project Vulkan mixed lit Color requires static meshes (including ancestors)" } }
-    // Reserve a six-face replay at open and at every possible changed pose.
-    // Radiance tracks alone cannot change the cube; range is not trackable.
-    let draws = if mixed { frames+7 }
-                else if point { frames + 6*(if animated || moving_light { frames } else { 1 }) }
-                else if animated { 2*frames } else { frames+1 }
+    // Reserve each map independently at open and every potentially changed
+    // pose. Neither radiance nor camera tracks can dirty the maps.
+    let cube_draws = if point { 6*(if animated || moving_light { frames } else { 1 }) } else { 0 }
+    let sun_draws = if lights.sun.is_some() { if animated || moving_sun { frames } else { 1 } } else { 0 }
+    let draws = frames + cube_draws + sun_draws
     if total > 1000000 || total > BLEND_VIDEO_GEOMETRY_WORK/draws {
         fail StageError { reason: "project Vulkan lit Color video triangle work limit exceeded (includes shadow draw)" }
     }
@@ -203,7 +203,19 @@ priv fn project_vulkan_lit_prepare(doc: std.json.DocNode, project: StageProject,
     if !mixed && frames > 1 && (animated || moving_light || animated_radiance) && lights.point is .Some(index) {
         dynamic_point = .Some((index, packet))
     }
-    (ProjectVulkanLit { vertices: move vertices, models: move models, stride, point: dynamic_point }, light, move ids)
+    let dynamic_mixed: Option<(u64, u64, [f64; 13])> = .None
+    if frames > 1 && (animated || moving_light || moving_sun || animated_radiance || animated_sun) &&
+       light is .Mixed(initial) && lights.sun is .Some(sun) && lights.point is .Some(source) {
+        dynamic_mixed = .Some((sun, source, initial))
+    }
+    (ProjectVulkanLit { vertices: move vertices, models: move models, stride, point: dynamic_point, mixed: dynamic_mixed }, light, move ids)
+}
+
+priv fn project_vulkan_mixed_packet(sun: [f64; 6], point: [f64; 7]) -> [f64; 13] {
+    let packet = [0.0; 13]
+    for i in 0..6 { packet[i] = sun[i] }
+    for i in 0..7 { packet[6+i] = point[i] }
+    packet
 }
 
 priv fn project_vulkan_lit_matrix_changed(a: StageMatrix, b: StageMatrix) -> bool {
@@ -219,7 +231,7 @@ priv fn project_vulkan_lit_update(mut lit: ProjectVulkanLit, stage: StageWorld, 
     for model in mut lit.models {
         let matrix = stage.matrices[model.index]
         if !project_vulkan_lit_matrix_changed(model.matrix, matrix) { continue }
-        if lit.point.is_none() { changed = true }
+        if lit.point.is_none() && lit.mixed.is_none() { changed = true }
         let at = model.start
         for local in model.corners {
             let point = project_vulkan_lit_point(matrix, local)?
@@ -230,6 +242,20 @@ priv fn project_vulkan_lit_update(mut lit: ProjectVulkanLit, stage: StageWorld, 
             at += lit.stride
         }
         model.matrix = matrix
+    }
+    if lit.mixed is .Some((sun, point, previous)) {
+        let packet = project_vulkan_mixed_packet(project_directional_packet(stage, sun)?, project_point_packet(stage, point, previous[12])?)
+        let light_changed = false
+        for i in 0..12 { if previous[i] != packet[i] { light_changed = true } }
+        if !changed && !light_changed { return }
+        let vertices = if changed { lit.vertices.view_of() } else { lit.vertices[0..0] }
+        let started = preview_timing_start(options.timings)
+        let info = Vec.filled<u8>(320, 0)
+        let status = BeautyCpu.vulkan_lit_mixed_update(session, vertices, packet, mut info.items.slice_mut(0, 320))
+        preview_timing("vulkan_mixed_update", started, status == 0, .Some(frame))
+        let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), "lit Color mixed update")?
+        lit.mixed = .Some((sun, point, packet))
+        return
     }
     if lit.point is .Some((index, previous)) {
         let packet = project_point_packet(stage, index, previous[6])?

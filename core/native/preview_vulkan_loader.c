@@ -17,6 +17,7 @@ typedef struct {
     BfVulkanSessionClose close;
     BfVulkanLitSessionUpdate update;
     BfVulkanLitPointSessionUpdate update_point;
+    BfVulkanLitMixedSessionUpdate update_mixed;
 } LoadedRasterSession;
 
 /* The CLI runs one serial Vulkan render, without fallback. */
@@ -265,9 +266,8 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
     const uint32_t point = light_count == 7;
     const uint32_t mixed = light_count == 13;
     if ((light_count && (!light || (light_count != 6 && !point && !mixed))) ||
-        (point && ((flags & ~3u) || tint != (id_count ? 1u : 0u))) ||
-        (mixed && flags != (id_count ? 1u : 0u))) {
-        snprintf((char *)info, BF_VULKAN_INFO, "invalid lit Color light packet or unsupported point session flags");
+        ((point || mixed) && ((flags & ~3u) || tint != (id_count ? 1u : 0u)))) {
+        snprintf((char *)info, BF_VULKAN_INFO, "invalid lit Color light packet or unsupported session flags");
         return BF_VK_FAILED;
     }
     if (id_count > BF_PREVIEW_TEXTURE_LIMIT || (id_count && !ids)) {
@@ -297,9 +297,12 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
         tint ? BF_VULKAN_PROJECT_LIT_TEXTURE_SESSION_OPEN : BF_VULKAN_LIT_TEXTURE_SESSION_OPEN) : NULL;
     BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_LIT_SESSION_DRAW);
     BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
-    BfVulkanLitSessionUpdate update = (moving && !point) ? (BfVulkanLitSessionUpdate)dlsym(module, BF_VULKAN_LIT_SESSION_UPDATE) : NULL;
+    BfVulkanLitSessionUpdate update = (moving && !point && !mixed) ?
+        (BfVulkanLitSessionUpdate)dlsym(module, BF_VULKAN_LIT_SESSION_UPDATE) : NULL;
     BfVulkanLitPointSessionUpdate update_point = (moving && point) ?
         (BfVulkanLitPointSessionUpdate)dlsym(module, BF_VULKAN_LIT_POINT_SESSION_UPDATE) : NULL;
+    BfVulkanLitMixedSessionUpdate update_mixed = (moving && mixed) ?
+        (BfVulkanLitMixedSessionUpdate)dlsym(module, BF_VULKAN_LIT_MIXED_SESSION_UPDATE) : NULL;
     if (mixed && (!open_texture || !draw || !close)) {
         dlclose(module);
         snprintf((char *)info, BF_VULKAN_INFO, "optional Vulkan module lacks the mixed lit Color shadow ABI; rebuild it with make vulkan");
@@ -315,10 +318,10 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
         dlclose(module);
         return BF_VK_MODULE_NO_LIT_SESSION;
     }
-    if (moving && !(point ? update_point != NULL : update != NULL)) {
+    if (moving && !update_point && !update_mixed && !update) {
         dlclose(module);
         snprintf((char *)info, BF_VULKAN_INFO, "optional Vulkan module lacks the lit Color %sshadow update ABI; rebuild it with make vulkan",
-                 point ? "point " : "");
+                 mixed ? "mixed " : point ? "point " : "");
         return BF_VK_FAILED;
     }
     LoadedRasterSession *loaded = malloc(sizeof(*loaded));
@@ -328,7 +331,7 @@ uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
         return BF_VK_FAILED;
     }
     *loaded = (LoadedRasterSession){ .module = module, .draw = draw, .close = close, .update = update,
-        .update_point = update_point };
+        .update_point = update_point, .update_mixed = update_mixed };
     status = open_point ? open_point(backend, width, height, vertices, count, light, &loaded->session, (char *)info)
              : open_texture ? open_texture(backend, width, height, vertices, count, light_count ? light : NULL,
                                            image_count ? images : NULL, image_count, &loaded->session, (char *)info)
@@ -376,6 +379,21 @@ uint32_t bf_vulkan_lit_point_update(uint64_t handle, const float *vertices, uint
     return status;
 #else
     (void)handle; (void)vertices; (void)count; (void)point; (void)point_count; (void)info; (void)info_size;
+    return BF_VK_MODULE_MISSING;
+#endif
+}
+
+uint32_t bf_vulkan_lit_mixed_update(uint64_t handle, const float *vertices, uint64_t count,
+    const double *lights, uint64_t light_count, uint8_t *info, uint64_t info_size)
+{
+#ifdef __linux__
+    LoadedRasterSession *loaded = (LoadedRasterSession *)(uintptr_t)handle;
+    if (!loaded || !loaded->update_mixed || light_count != 13 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
+    uint32_t status = loaded->update_mixed(loaded->session, vertices, count, lights, (char *)info);
+    if (status == BF_VK_QUARANTINED) quarantined = 1;
+    return status;
+#else
+    (void)handle; (void)vertices; (void)count; (void)lights; (void)light_count; (void)info; (void)info_size;
     return BF_VK_MODULE_MISSING;
 #endif
 }

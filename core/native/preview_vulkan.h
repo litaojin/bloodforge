@@ -40,6 +40,7 @@
 #define BF_VULKAN_LIT_SESSION_DRAW "bf_vulkan_lit_session_draw_v1"
 #define BF_VULKAN_LIT_SESSION_UPDATE "bf_vulkan_lit_session_update_v1"
 #define BF_VULKAN_LIT_POINT_SESSION_UPDATE "bf_vulkan_lit_point_session_update_v1"
+#define BF_VULKAN_LIT_MIXED_SESSION_UPDATE "bf_vulkan_lit_mixed_session_update_v1"
 #define BF_VULKAN_SESSION_DRAW "bf_vulkan_session_draw_v1"
 #define BF_VULKAN_SESSION_CLOSE "bf_vulkan_session_close_v1"
 #define BF_VULKAN_INFO 320
@@ -77,6 +78,11 @@ typedef uint32_t (*BfVulkanLitSessionUpdate)(void *session, const float *vertice
  * the cube, as does a change to the effective position or range. */
 typedef uint32_t (*BfVulkanLitPointSessionUpdate)(void *session, const float *vertices, uint64_t count,
     const double *point, char *info);
+/* Six directional doubles followed by seven point doubles, as at mixed
+ * open. The range remains static. Count 0 keeps resident geometry; a full
+ * replacement keeps its size and image table and refreshes both maps. */
+typedef uint32_t (*BfVulkanLitMixedSessionUpdate)(void *session, const float *vertices, uint64_t count,
+    const double *lights, char *info);
 
 /* Same xyz as Clay, then RGB24 as an exact float, then (u/z, v/z, 1/z)
  * scaled per triangle, and a flat 1-based packed image ID (0 = RGB24).

@@ -5,14 +5,11 @@
 #ifdef MIXED_LIGHTS
 #include "lit_point_light.glsl"
 layout(set=0, binding=2) uniform samplerCubeShadow pointShadow;
-layout(constant_id=5) const float pointX = 0.0;
-layout(constant_id=6) const float pointY = 0.0;
-layout(constant_id=7) const float pointZ = 0.0;
-layout(constant_id=8) const float pointRange = 0.0;
-layout(constant_id=9) const float pointR = 0.0;
-layout(constant_id=10) const float pointG = 0.0;
-layout(constant_id=11) const float pointB = 0.0;
-layout(constant_id=12) const float pointNear = 0.0;
+layout(std140, set=0, binding=3) uniform MixedLights {
+    vec4 sunRadiance;
+    vec4 pointPositionRange;
+    vec4 pointRadianceNear;
+} lights;
 #endif
 #ifdef PACKED_TEXTURES
 #define PACKED_IMAGES_BINDING 1
@@ -26,10 +23,12 @@ layout(location=1) flat in vec3 albedo;
 layout(location=0) out vec4 color;
 layout(push_constant) uniform Matrices { mat4 camera; mat4 light; } pc;
 layout(set=0, binding=0) uniform sampler2D shadowDepth;
+#ifndef MIXED_LIGHTS
 layout(constant_id=0) const float sunR = 0.0;
 layout(constant_id=1) const float sunG = 0.0;
 layout(constant_id=2) const float sunB = 0.0;
 layout(constant_id=3) const bool savedSun = false;
+#endif
 
 // Four depth comparisons with bilinear weights, equivalent to EGL's linear
 // shadow compare without requiring optional D32 linear-filter support.
@@ -61,11 +60,12 @@ void main() {
         base = tintTexture ? texel * base : texel;
     }
 #endif
+#ifdef MIXED_LIGHTS
+    vec3 lit = min(base * (0.39 + lights.sunRadiance.rgb * sun), vec3(1.0));
+    lit = add_point_light(lit, base, n, world, lights.pointPositionRange, lights.pointRadianceNear, pointShadow);
+#else
     vec3 lit = base * (0.39 + 0.61 * sun);
     if (savedSun) lit = min(base * (0.39 + vec3(sunR, sunG, sunB) * sun), vec3(1.0));
-#ifdef MIXED_LIGHTS
-    lit = add_point_light(lit, base, n, world, vec4(pointX, pointY, pointZ, pointRange),
-                          vec4(pointR, pointG, pointB, pointNear), pointShadow);
 #endif
     color = vec4(mix(12.92 * lit, 1.055 * pow(lit, vec3(1.0 / 2.4)) - 0.055,
                      greaterThan(lit, vec3(0.0031308))), 1.0);
