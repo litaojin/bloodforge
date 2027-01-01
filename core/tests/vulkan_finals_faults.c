@@ -33,9 +33,13 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice device,uint32_t count,co
     PFN_vkWaitForFences real=(PFN_vkWaitForFences)real_vulkan("vkWaitForFences");
     VkResult r=real(device,count,fences,all,timeout);
     const char *fault=getenv("BF_TEST_VKF_FAULT");
-    if (r==VK_SUCCESS && fault) {
-        if (!strcmp(fault,"lost")) return VK_ERROR_DEVICE_LOST;
-        if (!strcmp(fault,"timeout")) return VK_TIMEOUT;
+    if (r==VK_SUCCESS && fault && (!strcmp(fault,"lost") || !strcmp(fault,"timeout"))) {
+        static unsigned long completed;
+        const char *at=getenv("BF_TEST_VKF_WAIT_AT");
+        if (++completed==(at?strtoul(at,NULL,10):1)) {
+            fprintf(stderr,"test: injected %s after real fence %lu\n",fault,completed);
+            return !strcmp(fault,"lost")?VK_ERROR_DEVICE_LOST:VK_TIMEOUT;
+        }
     }
     return r;
 }
