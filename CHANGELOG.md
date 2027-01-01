@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0 — prerelease / 预发布版 · [#67](https://github.com/litaojin/bloodforge/issues/67)
+
+- `stage export PROJECT.bfs.json --frame N -o OUTPUT.glb` freezes the evaluated zero-based project frame, including event-relative motion and the camera selected by the shot list. The output contains no animation; export without `--frame` is unchanged.
+- The optional [Blender handoff companion](tools/README.md) creates an editable `.blend` with meshes, basic materials, sampled transforms and camera cuts. The native CLI still has no Blender or Python runtime dependency.
+- `stage export PROJECT.bfs.json --frame N -o OUTPUT.glb` 按零基帧号定格工程姿态，计入事件相对动作及镜头表选中的机位。输出不含动画；不带 `--frame` 时原有导出行为不变。
+- 可选的 [Blender 交接工具](tools/README.md) 输出可编辑 `.blend`，保留网格、基础材质、逐帧姿态和切镜。原生 CLI 仍不依赖 Blender 或 Python。
+
 ## 0.10.0 — prerelease / 预发布版 · [#64](https://github.com/litaojin/bloodforge/issues/64)
 
 - Share `.bf` geometry across projects and model rims and handles with `torus` and `half_torus`. Animate camera translation and aim with `SMOOTHSTEP` or `SPLINE`, and key light color and intensity.
