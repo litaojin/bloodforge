@@ -1,6 +1,7 @@
 """Opt-in Vulkan Clay CLI; opt-in software run uses a named ICD."""
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -146,7 +147,8 @@ class VulkanClayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for command, source, mode, error in (
                 ('snapshot', SAVED, '--color', 'Vulkan requires an explicit .blend --clay snapshot'),
-                ('snapshot', FIXTURES / 'nested.bfs.json', '--clay', 'unsupported native preview option'),
+                ('snapshot', FIXTURES / 'nested.bfs.json', '--color', 'unsupported native preview option'),
+                ('video', FIXTURES / 'nested.bfs.json', '--clay', '--backend must be egl or egl-software'),
                 ('video', SAVED, '--lit-color', '--backend must be egl or egl-software'),
             ):
                 with self.subTest(command=command, source=source, mode=mode):
@@ -207,3 +209,279 @@ class VulkanClayTests(unittest.TestCase):
         self.assertIn(message, result.stderr)
         self.assertEqual(result.stdout, '')
         self.assertEqual(set(root.iterdir()), {binary, module})
+
+    def project(self, root, geometry, camera=None, **scene):
+        source = root / 'scene.BFS.JSON'
+        (root / 'scene.bf').write_text(geometry)
+        scene.setdefault('nodes', [{'name': 'Cam', 'camera': camera or {}}])
+        source.write_text(json.dumps(dict(version=1, geometry='scene.bf', **scene)))
+        return source
+
+    def software_icd(self):
+        icd = os.environ.get('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD')
+        if not icd:
+            self.skipTest('set BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD to the llvmpipe ICD')
+        return icd
+
+    def test_project_software_vulkan_samples_named_camera_and_clipped_geometry(self):
+        icd = self.software_icd()
+        w, h = 97, 61
+        optics = dict(yfov_degrees=60, znear=1.4, zfar=6)
+        near = 'box Near 1.6 0.9 0.24\nrotate Near 0 40 0\nmove Near 0 0.19 -1.65\n'
+        far = 'box Far 3 2 0.2\nmove Far 0 -0.12 -4\n'
+        outside = 'box Beyond 40 40 0.1\nmove Beyond 0 0 -7\n'
+
+        def hit(ray, center, size, angle):
+            # Intersect the original box faces in local space, not triangles
+            # from either renderer. A ray clipped after entry can still exit.
+            s, c = math.sin(math.radians(angle)), math.cos(math.radians(angle))
+            def local(v):
+                x, y, z = v
+                return c*x - s*z, y, s*x + c*z
+            origin = local(tuple(-v for v in center))
+            direction = local(ray)
+            best = optics['zfar']
+            shade = 0
+            for axis in range(3):
+                for sign in (-1, 1):
+                    if direction[axis] == 0:
+                        continue
+                    z = (sign*size[axis]/2 - origin[axis])/direction[axis]
+                    if not optics['znear'] <= z < best:
+                        continue
+                    if any(abs(origin[j] + z*direction[j]) > size[j]/2
+                           for j in range(3) if j != axis):
+                        continue
+                    light = sign * (-.334*c - .835*s, .459, -.334*s + .835*c)[axis]
+                    best, shade = z, int(105 + 125*max(0, light))
+            return best, bytes([shade])*3 if shade else BACKGROUND
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scene = dict(fps=4, duration=1, nodes=[
+                dict(name='Cam', parent='Rig', camera=optics), dict(name='Rig'),
+                dict(name='Other', translation=[30, 0, 0], camera=optics),
+                dict(name='Near', parent='Mover'), dict(name='Mover')],
+                shots=[dict(id='other', camera='Other', start=0, end=4)], tracks=[
+                    dict(node='Rig', path='translation', interpolation='STEP',
+                         times=[0, .5], values=[[.13, 0, 0], [-.17, 0, 0]]),
+                    dict(node='Mover', path='translation',
+                         times=[0, 1], values=[[-.6, 0, 0], [.8, 0, 0]])])
+            frames = []
+            for i, (time, mover, cam) in enumerate(((0, -.6, .13), (.625, .275, -.17))):
+                renders = []
+                for j, geometry in enumerate((near + far, far + near)):
+                    source = self.project(root, geometry + outside, **scene)
+                    name = f'{i}-{j}.png'
+                    result = self.run_snapshot(root, '--clay', '--camera', 'Cam', '--time', str(time),
+                                               '--width', str(w), '--height', str(h),
+                                               '--backend', 'vulkan-software', output=name,
+                                               source=source, icd=icd)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, name + '\n')
+                    self.assertIn('Vulkan software: llvmpipe', result.stderr)
+                    width, height, rgb = png_rgb(root / name)
+                    self.assertEqual((width, height), (w, h))
+                    renders.append(rgb)
+                self.assertEqual(*renders)
+                frames.append(renders[0])
+                expected = []
+                overlaps = 0
+                for y in range(h):
+                    for x in range(w):
+                        ray = ((2*x + 1 - w)/(h*math.sqrt(3)),
+                               (h - 2*y - 1)/(h*math.sqrt(3)), -1)
+                        a = hit(ray, (mover - cam, .19, -1.65), (1.6, .9, .24), 40)
+                        b = hit(ray, (-cam, -.12, -4), (3, 2, .2), 0)
+                        if a[1] != BACKGROUND and b[1] != BACKGROUND:
+                            self.assertLess(a[0], b[0])
+                            overlaps += 1
+                        expected.append(min(a, b)[1])
+                self.assertGreater(overlaps, 100)
+                differences = []
+                for p, ref in enumerate(expected):
+                    if renders[0][3*p:3*p+3] == ref:
+                        continue
+                    x, y = p % w, p // w
+                    nearby = {expected[yy*w+xx] for yy in range(max(0, y-1), min(h, y+2))
+                              for xx in range(max(0, x-1), min(w, x+2))}
+                    self.assertGreater(len(nearby), 1, f'interior difference at {(x, y)}')
+                    self.assertIn(renders[0][3*p:3*p+3], nearby)
+                    differences.append((x, y))
+                self.assertLessEqual(len(differences), 4, differences)
+            self.assertNotEqual(*frames)
+
+    def test_project_vulkan_keeps_first_face_at_exact_depth_tie(self):
+        icd = self.software_icd()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # At the near plane one box exits and the other enters, so
+            # their coincident faces have opposite normals and shades.
+            near = 'box Near 1 1 0.5\nmove Near 0 0 -1.75\n'
+            far = 'box Far 1 1 0.5\nmove Far 0 0 -2.25\n'
+            for geometry, shade in ((near + far, 105), (far + near, 209)):
+                source = self.project(root, geometry, dict(znear=2, zfar=4))
+                result = self.run_snapshot(root, '--clay', '--camera', 'Cam', '--backend', 'vulkan-software',
+                                           '--width', '97', '--height', '61', source=source, icd=icd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = root / 'still.png'
+                w, h, rgb = png_rgb(output)
+                i = 3*((h//2)*w + w//2)
+                self.assertEqual(rgb[i:i+3], bytes([shade])*3)
+                output.unlink()
+
+    def test_project_vulkan_keeps_visible_box_with_tiny_near_plane(self):
+        icd = self.software_icd()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            frames = []
+            for near, name in ((.1, 'control.png'), (1e-60, 'tiny.png')):
+                source = self.project(root, 'box Box 1 1 1\nmove Box 0 0 -3\n', dict(znear=near))
+                result = self.run_snapshot(root, '--clay', '--camera', 'Cam', '--backend', 'vulkan-software',
+                                           '--width', '97', '--height', '61', output=name, source=source, icd=icd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                frames.append(png_rgb(root / name)[2])
+            self.assertIn(bytes([209])*3, frames[0])
+            self.assertEqual(*frames)
+
+    def test_project_vulkan_usage_and_scene_refusals_publish_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scene = self.project(root, 'box Box 1 1 1\nmove Box 0 0 -3\n', duration=1)
+            initial = set(root.iterdir())
+            for flags, code, diagnostic in (
+                (('--camera', 'Cam'), 2, 'requires an explicit --clay snapshot'),
+                (('--clay',), 2, 'specify --camera NAME'),
+                (('--clay', '--camera', 'Missing'), 1, 'unknown camera'),
+                (('--clay', '--camera', 'Cam', '--time', '1.01'), 1, 'within the scene duration'),
+                (('--clay', '--camera', 'Cam', '--fixed-camera', '0,0,0,1,0,0,45'), 2, 'unsupported native preview option'),
+                (('--clay', '--shots'), 2, 'unsupported native preview option'),
+                (('--clay', '--camera', 'Cam', '--backend', 'vulkan'), 2, 'duplicate option: --backend'),
+            ):
+                with self.subTest(flags=flags):
+                    result = self.run_snapshot(root, *flags, '--backend', 'vulkan-software', source=scene)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertIn(diagnostic, result.stderr)
+                    self.assertEqual(result.stdout, '')
+                    self.assertEqual(set(root.iterdir()), initial)
+
+    def test_project_vulkan_missing_module_and_no_clobber(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scene = self.project(root, 'box Box 1 1 1\nmove Box 0 0 -3\n')
+            binary = root / 'bloodforge'
+            shutil.copyfile(BIN, binary)
+            binary.chmod(0o700)
+            original = set(root.iterdir())
+            args = ('--clay', '--camera', 'Cam')
+            result = self.run_snapshot(root, *args, '--backend', 'vulkan-software', binary=binary, source=scene)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('optional Vulkan module unavailable', result.stderr)
+            self.assertEqual(result.stdout, '')
+            self.assertEqual(set(root.iterdir()), original)
+
+            output = root / 'still.png'
+            for dangling in (False, True):
+                missing = root / 'missing'
+                if dangling:
+                    output.symlink_to(missing)
+                else:
+                    output.write_bytes(b'leave intact')
+                result = self.run_snapshot(root, *args, '--backend', 'vulkan-software', binary=binary, source=scene)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('output already exists', result.stderr)
+                self.assertEqual(result.stdout, '')
+                if dangling:
+                    self.assertEqual(output.readlink(), missing)
+                    self.assertFalse(missing.exists())
+                else:
+                    self.assertEqual(output.read_bytes(), b'leave intact')
+                output.unlink()
+                self.assertEqual(set(root.iterdir()), original)
+
+            result = self.run_snapshot(root, *args, binary=binary, source=scene)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, '')
+            self.assertEqual(result.stdout, 'still.png\n')
+            self.assertEqual(png_rgb(output)[:2], (640, 360))
+
+    def test_project_vulkan_hardware_and_missing_icd_refuse_without_output(self):
+        icd = self.software_icd()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scene = self.project(root, 'box Box 1 1 1\nmove Box 0 0 -3\n')
+            original = set(root.iterdir())
+            for backend, manifest, error in (
+                ('vulkan', icd, 'no eligible Vulkan hardware device'),
+                ('vulkan-software', str(root / 'missing-icd.json'), 'vkCreateInstance'),
+            ):
+                result = self.run_snapshot(root, '--clay', '--camera', 'Cam', '--backend', backend,
+                                           source=scene, icd=manifest)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(set(root.iterdir()), original)
+
+    def overlapping_project_faces(self, root, count):
+        # Only the fronts lie on the far plane. At 1000x1000 each front
+        # covers an 800x800 square, but is submitted as two triangles whose
+        # bounding boxes each cover that whole square.
+        geometry = ''.join(f'box Tile{i} 2.4 2.4 1\nmove Tile{i} 0 0 -2\n' for i in range(count))
+        return self.project(root, geometry, dict(yfov_degrees=90, znear=1, zfar=1.5))
+
+    def test_project_vulkan_admits_cpu_scanline_work_above_bbox_budget(self):
+        icd = self.software_icd()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = ('--clay', '--camera', 'Cam', '--width', '1000', '--height', '1000')
+            for count, name in ((1, 'single.png'), (120, 'cpu.png')):
+                scene = self.overlapping_project_faces(root, count)
+                cpu = self.run_snapshot(root, *args, source=scene, output=name)
+                self.assertEqual(cpu.returncode, 0, cpu.stderr)
+            cpu_png = (root / 'cpu.png').read_bytes()
+            self.assertEqual(cpu_png, (root / 'single.png').read_bytes())
+            result = self.run_snapshot(root, *args, '--backend', 'vulkan-software', source=scene, icd=icd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('Vulkan software: llvmpipe', result.stderr)
+            inside = bytes((209,)*3)
+            middle = BACKGROUND * 100 + inside * 800 + BACKGROUND * 100
+            expected = (BACKGROUND * 100000) + middle * 800 + (BACKGROUND * 100000)
+            self.assertEqual(png_rgb(root / 'still.png'), (1000, 1000, expected))
+            self.assertEqual((root / 'still.png').read_bytes(), cpu_png)
+
+    def test_project_cpu_and_vulkan_refuse_over_budget_scanline_work_before_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Each copy covers 640,000 pixels; >150M in total even without
+            # conservative span slack, and without relying on depth writes.
+            scene = self.overlapping_project_faces(root, 240)
+            original = set(root.iterdir())
+            args = ('--clay', '--camera', 'Cam', '--width', '1000', '--height', '1000')
+            for backend in ((), ('--backend', 'vulkan-software')):
+                with self.subTest(backend=backend):
+                    result = self.run_snapshot(root, *args, *backend, source=scene,
+                                               icd=str(root / 'missing-icd.json'))
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stderr, 'bloodforge stage: preview raster work limit exceeded\n')
+                    self.assertEqual(result.stdout, '')
+                    self.assertEqual(set(root.iterdir()), original)
+
+    def test_project_vulkan_vertex_storage_limit_is_separate_from_raster_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # 1,048,576 triangles fit the CPU work budget at 64x64, but
+            # exceed the optional module's contiguous vertex buffer cap.
+            geometry = ''.join(f'torus T{i} 1 .2 256 256\nrotate T{i} 17 29 8\nmove T{i} 0 0 -10\n'
+                               for i in range(8))
+            scene = self.project(root, geometry)
+            args = ('--clay', '--camera', 'Cam', '--width', '64', '--height', '64')
+            cpu = self.run_snapshot(root, *args, source=scene, output='cpu.png')
+            self.assertEqual(cpu.returncode, 0, cpu.stderr)
+            self.assertEqual(png_rgb(root / 'cpu.png')[:2], (64, 64))
+            original = set(root.iterdir())
+            result = self.run_snapshot(root, *args, '--backend', 'vulkan-software', source=scene,
+                                       icd=str(root / 'missing-icd.json'))
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('Vulkan Clay snapshot vertex storage limit exceeded', result.stderr)
+            self.assertEqual(result.stdout, '')
+            self.assertEqual(set(root.iterdir()), original)
