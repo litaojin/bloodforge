@@ -165,7 +165,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
                 "egl-software" => 2,
                 _ => {
                     let extra = if blend { ", or vulkan / vulkan-software for .blend Clay, Color, lit Color, linear depth or object IDs" }
-                                else { ", or vulkan / vulkan-software for project Clay" }
+                                else { ", or vulkan / vulkan-software for project Clay or lit Color" }
                     fail StageError { reason: "--backend must be egl or egl-software$extra" }
                 },
             }
@@ -177,12 +177,12 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     }
     let blend_vulkan_data = options.data_pass == .LinearDepth || options.data_pass == .ObjectIds
     let vulkan_data = options.data_pass != .Off && (!blend || blend_vulkan_data)
-    options.vulkan_lit = video && blend && options.vulkan_backend != 0 && seen.contains("--lit-color")
+    options.vulkan_lit = video && options.vulkan_backend != 0 && seen.contains("--lit-color")
     if video && options.vulkan_backend != 0 && !vulkan_data {
         let clay = seen.contains("--clay")
         let color = blend && seen.contains("--color")
         if (!options.vulkan_lit && (clay == color || seen.contains("--lit-color"))) || options.layout || options.data_pass != .Off {
-            let mode = if blend { ".blend --clay, --color or --lit-color" } else { "project --clay" }
+            let mode = if blend { ".blend --clay, --color or --lit-color" } else { "project --clay or --lit-color" }
             fail StageError { reason: "Vulkan requires an explicit $mode video mode" }
         }
         if seen.contains("--cpu-frame-workers") { fail StageError { reason: "CPU frame workers do not apply to Vulkan" } }
@@ -353,12 +353,15 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
     if std.sys.Fs.exists(output)? { fail StageError { reason: "output already exists: $output" } }
     let start = preview_timing_start(options.timings)
     let data_pass = options.data_pass != .Off
-    let bounded = data_pass || !options.shot_cache.is_empty()
+    let bounded = data_pass || options.vulkan_lit || !options.shot_cache.is_empty()
     let source = if bounded { std.sys.Fs.read_regular_bounded(path, 4194304)?.to_str()? } else { std.sys.Fs.read_text(path)? }
     let parsed = std.json.Doc.parse(source)?
     preview_timing("input", start, true, .None)
     let start_project = preview_timing_start(options.timings)
     let doc = parsed.root()
+    if options.vulkan_lit && doc.get("textures") is .Some(textures) && textures.is_object() && textures.len() != 0 {
+        fail StageError { reason: "project Vulkan lit Color does not support textures" }
+    }
     let project = load_stage_inputs(doc, path, bounded)?
     if !options.shot_cache.is_empty() && !project.textures.is_empty() {
         fail StageError { reason: "--shot-cache does not support external textures" }
@@ -368,6 +371,7 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
         let fps = project.fps
         let (first, cameras) = project_shot_cameras(doc, project, options)?
         let stop = first+cameras.len()
+        if options.vulkan_lit { check_project_vulkan_lit_input_work(source.len(), stop-first)? }
         preview_timing("prepare", start_project, true, .None)
         if data_pass {
             // As for review, bound traversal of track keys and copied node labels.
@@ -387,6 +391,7 @@ priv fn render_preview(path: str, move options: PreviewOptions, video: bool, ble
     if video {
         let fps = project.fps
         let frames = preview_video_samples(options, project.duration, fps)?
+        if options.vulkan_lit { check_project_vulkan_lit_input_work(source.len(), frames)? }
         preview_timing("prepare", start_project, true, .None)
         // Hit STEP keys exactly even for lights keyed in seconds. Preserve
         // subframe starts and the legacy seconds-only transform clock.
@@ -435,6 +440,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --object-ids [--backend vulkan|vulkan-software] [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bids")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --camera NAME --lit-color --backend (egl | egl-software) [--timings] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --shots --lit-color --backend egl [--shot-cache DIR] [--timings] -o OUTPUT.mp4")
+            std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json (--camera NAME | --shots) --lit-color --backend (vulkan | vulkan-software) [same trim/resolution options] -o OUTPUT.mp4")
         } else {
             std.sys.Stdio.eprintln("         project --clay snapshot also accepts --backend (vulkan | vulkan-software) with the optional Linux module")
             std.sys.Stdio.eprintln("       bloodforge stage snapshot FILE.blend (--clay | --color) [--camera NAME] [--width W] [--height H] -o OUTPUT.png")

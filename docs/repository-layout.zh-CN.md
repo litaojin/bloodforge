@@ -176,6 +176,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | 将原生 Stage 镜头表的帧接入 Vulkan 线性深度与物体 ID 输出。 |
 | [`core/project_finals.blood`](../core/project_finals.blood) | 为 CPU 或 CUDA 终稿烘焙镜头几何。 |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | 为 EGL 准备工程姿态和灯光。 |
+| [`core/project_preview_vulkan_lit.blood`](../core/project_preview_vulkan_lit.blood) | 为 Vulkan 方向光预览准备符合准入的 Stage 工程。 |
 | [`core/shot_cache.blood`](../core/shot_cache.blood) | 生成并校验镜头 RGB 缓存键和记录。 |
 | [`core/stage_attach.blood`](../core/stage_attach.blood) | 烘焙刚性附着轨道。 |
 | [`core/stage_contact.blood`](../core/stage_contact.blood) | 测量物体落在承托面上的时间。 |
@@ -422,6 +423,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | 检查软件 Vulkan 终稿的准入、EXR 读回、续跑和错误处理。 |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | 检查 Vulkan Stage 深度值、覆盖范围、帧时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | 检查 Vulkan Stage 精确物体 ID、切镜和裁剪稳定性、工作量上限及故障清理。 |
+| [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | 检查 Stage Vulkan 方向光、阴影、相机时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | 检查 Vulkan 相机空间绕序法线、裁剪与切镜、ABI 及后期故障清理。 |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |

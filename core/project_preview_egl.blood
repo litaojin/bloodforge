@@ -39,12 +39,16 @@ priv fn project_egl_find_lights(doc: std.json.DocNode, project: StageProject, st
     lights
 }
 
+priv fn project_directional_packet(stage: StageWorld, index: u64) -> [f64; 6] fails { StageError } {
+    let rows = stage.matrices[index].rows
+    let .Some(rgb) = stage.radiance.lookup(index) else { fail StageError { reason: "missing directional radiance" } }
+    // The local -Z axis points along emission; +Z points toward the light.
+    [rows[0][2], rows[1][2], rows[2][2], rgb[0], rgb[1], rgb[2]]
+}
+
 priv fn project_egl_lights(egl: u64, lights: ProjectEglLights, stage: StageWorld) needs { BeautyCpu } fails { StageError } {
     if lights.sun is .Some(index) {
-        let rows = stage.matrices[index].rows
-        let .Some(rgb) = stage.radiance.lookup(index) else { fail StageError { reason: "missing directional radiance" } }
-        // The local -Z axis points along emission; +Z points toward the light.
-        if BeautyCpu.egl_sun(egl, [rows[0][2], rows[1][2], rows[2][2], rgb[0], rgb[1], rgb[2]]) == 0 {
+        if BeautyCpu.egl_sun(egl, project_directional_packet(stage, index)?) == 0 {
             fail StageError { reason: "invalid project EGL directional light transform or radiance" }
         }
     }

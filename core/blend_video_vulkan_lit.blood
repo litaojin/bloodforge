@@ -109,7 +109,7 @@ priv fn vulkan_lit_vertices(prepared: Vec<BlendPreparedMesh>, frames: u64, limit
     (move vertices, move ids)
 }
 
-priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f64; 6]>, scene: u64, ids: [u32]) -> u64
+priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f64; 6]>, scene: u64, ids: [u32], project: bool) -> u64
     needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let started = preview_timing_start(options.timings)
     let handles = Vec.filled<u64>(1, 0)
@@ -122,7 +122,9 @@ priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32], sun: Option<[f
     let device = vulkan_result(status, options.vulkan_backend, info.view_of(), "lit Color")?
     let kind = if options.vulkan_backend == 2 { "software" } else { "hardware" }
     std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
-    if sun.is_some() {
+    if project {
+        std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one static project directional light with world-space shadows; opaque solid materials only")
+    } else if sun.is_some() {
         std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses one saved Blender Sun with world-space shadows; no transparency shading")
     } else {
         std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses a fixed world-space light with shadows; no authored lighting or transparency shading")

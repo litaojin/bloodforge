@@ -40,6 +40,11 @@ priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u6
             let time = if first is .Some(start) { project_frame_time(start, i, fps) }
                        else { options.time + i.to_f64()/fps.to_f64() }
             if state.egl != 0 { project_egl_frame(doc, project, camera, time, state.egl, prepared, options.width, options.height)? }
+            else if options.vulkan_lit {
+                let stage = project_preview_world(doc, project, time)?
+                let view = preview_view(stage.matrices[camera.index])?
+                vulkan_lit_frame(state.vulkan, camera, view, options)?
+            }
             else if state.vulkan != 0 {
                 // Project Clay has a per-frame work limit, not the saved .blend clip quota.
                 let raster = vulkan_video_raster(options, camera, PREVIEW_CANDIDATE_PIXELS)
@@ -107,7 +112,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
     defer BeautyCpu.egl_close(egl)
     // Keep material graphs and packed-image decode results (including failed
     // decodes) across frames. Only camera-dependent raster data is rebuilt.
-    let handle = preview_video_materials(options.color)?
+    let handle = preview_video_materials(options.color && !(options.vulkan_lit && input.is_none()))?
     defer BeautyCpu.destroy(handle)
     let state = BlendVideoRender { handle, egl }
     let prepared = ProjectEgl { models: [], lights: ProjectEglLights { sun: .None, point: .None, point_range: 0.0 } }
@@ -193,9 +198,18 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
     }
     // Finish source preparation (also used by .blend preflight) before loading the module.
     let vulkan = if options.vulkan_lit {
-        let (vertices, ids) = vulkan_lit_vertices(state.prepared, frames, state.triangles_left)?
-        state.prepared.clear()
-        vulkan_lit_open(options, vertices.view_of(), saved_sun, handle, ids.view_of())?
+        match source {
+            .Project { doc, project, first, .. } => {
+                let time = if first is .Some(start) { project_frame_time(start, 0, fps) } else { options.time }
+                let (vertices, sun) = project_vulkan_lit_prepare(doc, project, time, frames)?
+                vulkan_lit_open(options, vertices.view_of(), .Some(sun), 0, [], true)?
+            },
+            .Blend(_) => {
+                let (vertices, ids) = vulkan_lit_vertices(state.prepared, frames, state.triangles_left)?
+                state.prepared.clear()
+                vulkan_lit_open(options, vertices.view_of(), saved_sun, handle, ids.view_of(), false)?
+            },
+        }
     } else if options.vulkan_backend != 0 { vulkan_video_open(options, state)? } else { 0 }
     defer { if vulkan != 0 { BeautyCpu.vulkan_close(vulkan) } }
     state.vulkan = vulkan
