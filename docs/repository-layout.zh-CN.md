@@ -421,6 +421,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | 检查 Vulkan 彩色静帧的材质、打包纹理 UV、遮挡、等待故障、禁止覆盖及 CPU 字节一致性。 |
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | 检查软件 Vulkan 终稿的准入、EXR 读回、续跑和错误处理。 |
+| [`core/tests/test_vulkan_lit_update.py`](../core/tests/test_vulkan_lit_update.py) | 检查 Vulkan 阴影更新的原子性，以及失败后会话的复用规则。 |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | 检查 Vulkan Stage 深度值、覆盖范围、帧时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | 检查 Vulkan Stage 精确物体 ID、切镜和裁剪稳定性、工作量上限及故障清理。 |
 | [`core/tests/test_vulkan_project_lit.py`](../core/tests/test_vulkan_project_lit.py) | 检查 Stage Vulkan 纹理投影、基色着色、方向光阴影、相机时钟和故障清理。 |
