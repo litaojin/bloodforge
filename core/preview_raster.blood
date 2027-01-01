@@ -189,13 +189,15 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     let columns = x1 - x0
     let rows = y1 - y0
     let vulkan = raster.vulkan
+    let limit_error = if raster.vulkan_video && raster.vulkan_color { "Vulkan Color video raster work limit exceeded" }
+                      else if raster.vulkan_video { "Vulkan Clay video raster work limit exceeded" }
+                      else { "preview raster work limit exceeded" }
     if raster.measure { raster.bounding_samples += columns * rows }
     let narrow_span = columns >= 16 && columns * rows >= 256
     if !narrow_span {
         raster.samples += columns * rows
         if raster.samples > raster.sample_limit {
-            fail StageError { reason: if raster.vulkan_video { "Vulkan Clay video raster work limit exceeded" }
-                                      else { "preview raster work limit exceeded" } }
+            fail StageError { reason: limit_error }
         }
     }
     let sign = if area < 0.0 { -1.0 } else { 1.0 }
@@ -239,8 +241,7 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
             hi = std.num.clamp(right, lo.to_f64(), x1.to_f64()).to_u64()
             raster.samples += std.num.max(1, hi-lo)
             if raster.samples > raster.sample_limit {
-                fail StageError { reason: if raster.vulkan_video { "Vulkan Clay video raster work limit exceeded" }
-                                          else { "preview raster work limit exceeded" } }
+                fail StageError { reason: limit_error }
             }
         }
         if vulkan { continue }
@@ -280,7 +281,8 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     }
     if raster.vulkan_color {
         if raster.vulkan_vertices.len() >= 1000000 * 3 * PREVIEW_VULKAN_COLOR_STRIDE {
-            fail StageError { reason: "Vulkan Color snapshot vertex storage limit exceeded; use CPU Color" }
+            let route = if raster.vulkan_video { "video" } else { "snapshot" }
+            fail StageError { reason: "Vulkan Color $route vertex storage limit exceeded; use CPU Color" }
         }
         // Preserve UV/depth interpolation through clipping. This weight is
         // independent of the common D32 scaling used for depth visibility.

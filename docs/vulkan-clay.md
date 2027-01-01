@@ -27,9 +27,9 @@ BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json 
 python3 -m unittest discover -s core/tests -p test_vulkan_clay.py -v
 ```
 
-For MP4, run the same command with `-p 'test_vulkan_*video.py'`. FFmpeg with `libx264` is needed to encode; the tests use FFprobe to independently verify timestamps and FFmpeg to decode. Set `BLENDER45_LTS`, `BLENDER52_LTS` and `BLENDER53` to the corresponding authoring executables to exercise the generated raw/Zstandard Blender animation fixtures. Blender is not a runtime dependency.
+For MP4, run the same command with `-p 'test_vulkan_*video.py'`. FFmpeg with `libx264` is needed to encode; the tests use FFprobe to independently verify timestamps and FFmpeg to decode. Set `BLENDER45_LTS`, `BLENDER52_LTS` and `BLENDER53` to the corresponding authoring executables to exercise the generated raw/Zstandard Blender animation fixtures. Blender is not a runtime dependency. Set `BLOODFORGE_TEST_VULKAN_COLOR_PRIOR` to the absolute pre-Color-video CLI path for CPU byte comparisons; leave its matching raster module beside the frozen CLI to exercise the older-module refusal.
 
-The Linux wait-failure tests need Vulkan headers (export `VULKAN_CPPFLAGS` for a job-local SDK). They forward real draws to llvmpipe and inject errors only into the chosen submission's completion waits (second Clay video frame or one-shot Color still).
+The Linux wait-failure tests need Vulkan headers (export `VULKAN_CPPFLAGS` for a job-local SDK). They forward real draws to llvmpipe and inject completion-wait failures on a chosen frame. The Color video case also holds the second draw on an unset Vulkan event and checks that its fence is still unsignaled at both waits.
 
 BloodForge still prepares and tessellates geometry, clips and projects triangles, and computes flat Clay shades on the host. Vulkan rasterizes the triangle list into an offscreen RGBA8 color image with D32 reverse depth, then transfers completed pixels to a host-visible buffer. BloodForge writes RGB8 PNGs or streams RGB8 frames to FFmpeg. There is no window, surface, graphics API translation, or CPU raster fallback. Software and hardware Vulkan can differ from CPU Clay at subpixel edges and nearly equal depths.
 
@@ -44,7 +44,7 @@ If the camera clip range risks D32 underflow, BloodForge scales all submitted re
   --color --backend vulkan-software -o color.png
 ```
 
-Omit `--backend` for the unchanged CPU Color renderer. Explicit `vulkan` requests hardware; explicit `vulkan-software` requests a Vulkan CPU device. There is no fallback or `auto`. Color uses the saved perspective camera or `--camera NAME`, not `--fixed-camera`; it does not support lighting or Vulkan Color video.
+Omit `--backend` for the unchanged CPU Color renderer. Explicit `vulkan` requests hardware; explicit `vulkan-software` requests a Vulkan CPU device. There is no fallback or `auto`. Color snapshots use the saved perspective camera or `--camera NAME`, not `--fixed-camera`. This is unlit Color, not Blender shading or lighting.
 
 The host shares the CPU Color still's saved-engine material policy, geometry, corner UVs, clipping, work charge and packed PNG/JPEG decoding. The Vulkan graphics pipeline does coverage and D32 reverse-depth testing. Its fragment shader repeat-wraps perspective-correct UVs, flips V once for top-first texels, decodes sRGB, filters four texels in linear light and encodes RGB8 sRGB. It does not tint the supported direct image binding. Untextured fragments use the same resolved sRGB material swatches. Only geometry and decoded texels are uploaded, not a CPU-shaded frame. Readback completes before the unchanged atomic no-clobber PNG publication.
 
@@ -52,13 +52,20 @@ The one-shot Color ABI requires a current module. The 1,000,000 clipped-triangle
 
 For the independent Color oracle and still wait-failure tests, run the software test command above with `-p test_vulkan_color.py`. Also set `BLOODFORGE_TEST_VULKAN_COLOR_PRIOR` to an absolute frozen pre-change executable to compare CPU PNG bytes.
 
-## Saved `.blend` Clay MP4
+## Saved `.blend` Clay and unlit Color MP4
 
-The Vulkan route uses the same saved-scene admission, geometry, motion, camera cuts, frame-aligned start, exclusive end and clip-relative timestamps as CPU Clay. It uses the same FFmpeg/H.264 pipeline and atomic no-clobber publication. A failed frame or encoder aborts the clip; no partial MP4 is published. An older still-only module must be rebuilt for the video session ABI. `--cpu-frame-workers` does not apply, even if set to `1`.
+```sh
+./bloodforge stage video core/tests/fixtures/camera-video-packed.blend \
+  --color --backend vulkan-software --time .25 --end 1 --timings -o packed.mp4
+```
 
-One session per clip retains the selected device, pipeline, attachments, command buffer and bounded reusable vertex/readback buffers. For changing frames the host still clips, projects and shades triangles, uploads the triangle stream anew, and waits for a completed readback before feeding FFmpeg; there is no GPU animation or pipelined readback. `--timings` reports `vulkan_init` once and `vulkan_render` for each rendered frame (host geometry work through completed readback, not GPU draw time alone). The existing static-image reuse may skip redundant draws. This is not a guarantee of a speedup over CPU Clay.
+Each Vulkan route uses the corresponding CPU mode's saved-scene admission, material policy, geometry, motion, camera cuts, frame-aligned start, exclusive end and clip-relative timestamps. It uses the same FFmpeg/H.264 pipeline and atomic no-clobber publication. A failed frame or encoder aborts the clip; no partial MP4 is published. Color video requires the `bf_vulkan_color_session_open_v1` module entry point in addition to the shared video draw/close ABI; rebuild an older module rather than falling back to a still render or to CPU Color. `--cpu-frame-workers` does not apply, even if set to `1`.
 
-The same dimension, output-frame/pixel, projection and geometry limits apply. The shared scanline charges also count toward the clip-wide 150 million sample limit. `--extended-work` raises the cumulative limits, not the per-frame or Vulkan submission limits. Preflight reports the requested backend and scene admission only; it does not load the module, check the device or draw-time limits, or spawn FFmpeg.
+One session per clip retains the selected device, pipeline, attachments, command buffer and bounded reusable vertex/readback buffers. The host still samples geometry and cameras, clips, projects, and supplies resolved material or Clay swatches. Frames that need a draw upload the triangle stream anew, use hardware rasterization (or the explicit Vulkan software driver) and wait for completed readback before feeding FFmpeg. The Color shader is the same as for Color PNG; it samples packed textures on the device without CPU pixel shading. The immutable texture store is built once from the union of valid image bindings in prepared triangles, not just from the first camera's visible triangles. The CPU decoded cache and device store can coexist. There is no GPU animation or pipelined readback. `--timings` reports `vulkan_init` once and `vulkan_render` per actual draw through completed readback; the existing proven-static RGB reuse may skip redundant draws. This is not a performance claim.
+
+Saved MP4 retains the CPU limits: even dimensions up to 8,192 per axis and 16 Mi pixels per frame, 1,800 frames and 400 million output pixels per clip, a 384 MiB prepared-geometry cache, and 20 million source triangles per frame. The default clip limits are 30 million projections, 30 million source triangles and 150 million scanline samples; `--extended-work` raises these three to 300 million, 300 million and 6 billion respectively, not the 150-million per-frame scanline limit.
+
+Vulkan additionally caps each submission at 1,000,000 clipped triangles: 48 MB Clay or 96 MB Color per vertex copy, plus up to 24 MB of temporary host depths when rescaling, and Color's store of at most 256 decoded images and 32 Mi texels (96 MiB RGB plus padding and metadata). Device allocation/format restrictions, D32 representability and float32 edge/UV differences still apply; a CPU-admitted scene is not guaranteed to render on Vulkan. Preflight reports the selected backend and scene admission only; it does not load the module, check graphics or draw-time limits, or spawn FFmpeg.
 
 ## Native project Clay MP4
 
@@ -78,9 +85,9 @@ The dispatch starts in [`core/main.blood`](../core/main.blood), with preview opt
 | --- | --- |
 | `.blend` and project Clay PNG | `render_blend_mode` in [`blend_preview.blood`](../core/blend_preview.blood) and the project's `draw_project` share `preview_fill` in [`preview_raster.blood`](../core/preview_raster.blood). Both can opt into `vulkan_clay_frame` and the Vulkan raster/readback module. |
 | `.blend` Color PNG | [`static_color.blood`](../core/static_color.blood) resolves materials and corner UVs. CPU by default; explicit Vulkan rasterizes and samples packed texels in [`color.frag`](../core/native/shaders/color.frag). |
-| `.blend` Clay MP4 | `render_blend_video` in [`blend_video.blood`](../core/blend_video.blood) prepares saved-scene geometry and camera timelines; `publish_preview_video` in [`preview_video.blood`](../core/preview_video.blood) draws and streams RGB to FFmpeg. CPU by default, or explicit Vulkan. |
+| `.blend` Clay and unlit Color MP4 | `render_blend_video` in [`blend_video.blood`](../core/blend_video.blood) prepares saved-scene geometry and camera timelines; `publish_preview_video` in [`preview_video.blood`](../core/preview_video.blood) draws and streams RGB to FFmpeg. CPU by default, or explicit Vulkan. |
 | Project Clay MP4 | `draw_project` in [`preview_raster.blood`](../core/preview_raster.blood) evaluates the scene for the selected camera and time. [`preview_video.blood`](../core/preview_video.blood) streams CPU or explicit Vulkan frames through the same FFmpeg pipeline. |
-| `.blend` Color/Layout MP4; project Layout MP4 | CPU only. |
+| `.blend` and project Layout MP4 | CPU only. Project unlit Color is not added. |
 | `.blend` and project Lit Color MP4 | [`preview_egl.blood`](../core/preview_egl.blood) and [`project_preview_egl.blood`](../core/project_preview_egl.blood) submit to [`native/preview_egl.c`](../core/native/preview_egl.c), which owns OpenGL geometry, material/texture, lighting/shadow passes and readback. `egl` and `egl-software` remain unchanged; no Vulkan equivalent yet. |
 | `.blend` and project shot-list depth/normals/IDs | `publish_blend_data_pass` in [`blend_depth.blood`](../core/blend_depth.blood) and `publish_project_data` in [`project_data.blood`](../core/project_data.blood) use CPU numeric rasterization and distinct output formats (`.bdepth`, `.bnormals`, `.bids`). No Vulkan support. |
 | `.blend` Beauty PNG and `.blend`/project Finals EXR | [`blend_beauty.blood`](../core/blend_beauty.blood), [`blend_finals.blood`](../core/blend_finals.blood), and [`project_finals.blood`](../core/project_finals.blood) own scene/camera preparation, resume and publication. [`native/beauty.c`](../core/native/beauty.c) owns CPU tracing. Project shot-list Finals can opt into [CUDA](../core/native/finals.cu) or the separate [experimental Vulkan finals module](vulkan-finals.md), verified only on llvmpipe. The Clay raster module does not implement a path tracer. |

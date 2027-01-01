@@ -50,7 +50,7 @@ priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u6
                     }
                 }
                 preview_raster_work(raster, i, true)
-                vulkan_video_frame(move raster, state.vulkan, options.vulkan_backend)?
+                vulkan_video_frame(move raster, state.vulkan, options)?
             } else { preview_frame(doc, project, camera, options.width, options.height, time)? }
         },
         .Blend(blend) => blend_video_frame(blend, options, i, mut state)?,
@@ -139,7 +139,8 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         // All prepared geometry and packed textures own their data. The
         // build consumes the raw file and index before upload or rendering.
         let admission = BlendVideoAdmission {}
-        state.prepared = blend_prepare_video_geometry(move blend, options.color, false, handle, mut admission) catch {
+        state.prepared = blend_prepare_video_geometry(move blend, options.color, false, handle, mut admission,
+                                                      options.color && options.vulkan_backend != 0) catch {
             err => {
                 preview_timing("geometry_cache", start_cache, false, .None)
                 fail err
@@ -190,7 +191,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         }
     }
     // Finish source preparation (also used by .blend preflight) before loading the module.
-    let vulkan = if options.vulkan_backend != 0 { vulkan_video_open(options)? } else { 0 }
+    let vulkan = if options.vulkan_backend != 0 { vulkan_video_open(options, state)? } else { 0 }
     defer { if vulkan != 0 { BeautyCpu.vulkan_close(vulkan) } }
     state.vulkan = vulkan
     let command = std.sys.command("ffmpeg")

@@ -2,7 +2,7 @@ namespace bloodforge
 
 priv fn vulkan_video_raster(options: PreviewOptions, camera: PreviewCamera, remaining: u64) -> PreviewRaster {
     PreviewRaster { frame: PreviewFrame { width: options.width, height: options.height, rgb: [] },
-                    depth: [], vulkan: true, vulkan_video: true, measure: options.timings,
+                    depth: [], vulkan: true, vulkan_video: true, vulkan_color: options.color, measure: options.timings,
                     sample_limit: std.num.min(PREVIEW_CANDIDATE_PIXELS, remaining),
                     vulkan_scale_depth: camera.near / camera.far < std.f32.MIN_POSITIVE.to_f64() }
 }
@@ -83,26 +83,40 @@ priv fn vulkan_result(status: u32, backend: u32, info: [u8], mode: str = "Clay")
         fail StageError { reason: "optional Vulkan module lacks the Clay video session ABI; rebuild it with make vulkan" }
     }
     if status == 7 { fail StageError { reason: "optional Vulkan module lacks the Color snapshot ABI (bf_vulkan_color_v1); rebuild it with make vulkan" } }
+    if status == 9 { fail StageError { reason: "optional Vulkan module lacks the Color video session ABI; rebuild it with make vulkan" } }
     if status != 0 { fail StageError { reason: "Vulkan $mode render failed: $detail (no fallback)" } }
     move detail
 }
 
-priv fn vulkan_video_open(options: PreviewOptions) -> u64
+priv fn vulkan_video_open(options: PreviewOptions, state: BlendVideoRender) -> u64
     needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let backend = options.vulkan_backend
     let started = preview_timing_start(options.timings)
     let handles = Vec.filled<u64>(1, 0)
     let info = Vec.filled<u8>(320, 0)
-    let status = BeautyCpu.vulkan_open(backend, options.width.to_u32(), options.height.to_u32(),
-                                      mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+    let w = options.width.to_u32()
+    let h = options.height.to_u32()
+    let status = if options.color {
+        // Geometry, UV validity and image bindings are prepared once. Build
+        // the union before drawing, including textures first seen after a cut.
+        let images: Set<u32> = Set.new()
+        for mesh in state.prepared {
+            for tri in mesh.triangles {
+                if tri.textured != 0 { let _ = images.insert(tri.textured) }
+            }
+        }
+        BeautyCpu.vulkan_color_open(backend, w, h, state.handle, images.items_view(),
+                                    mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+    } else { BeautyCpu.vulkan_open(backend, w, h, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320)) }
     preview_timing("vulkan_init", started, status == 0, .None)
-    let device = vulkan_result(status, backend, info.view_of())?
+    let mode = if options.color { "Color" } else { "Clay" }
+    let device = vulkan_result(status, backend, info.view_of(), mode)?
     let kind = if backend == 2 { "software" } else { "hardware" }
     std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
     handles[0]
 }
 
-priv fn vulkan_video_frame(move raster: PreviewRaster, session: u64, backend: u32) -> PreviewFrame
+priv fn vulkan_video_frame(move raster: PreviewRaster, session: u64, options: PreviewOptions) -> PreviewFrame
     needs { BeautyCpu } fails { StageError } {
     vulkan_normalize_depth(mut raster)?
     let width = raster.frame.width
@@ -112,6 +126,7 @@ priv fn vulkan_video_frame(move raster: PreviewRaster, session: u64, backend: u3
     let info = Vec.filled<u8>(320, 0)
     let status = BeautyCpu.vulkan_frame(session, raster.vulkan_vertices.view_of(),
                                        mut rgb.items.slice_mut(0, size), mut info.items.slice_mut(0, 320))
-    let _ = vulkan_result(status, backend, info.view_of())?
+    let mode = if options.color { "Color" } else { "Clay" }
+    let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), mode)?
     PreviewFrame { width, height, rgb: move rgb }
 }
