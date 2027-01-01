@@ -12,7 +12,7 @@ struct Mat { vec4 base_rough; vec4 emission_metal; };
 layout(std430, binding=0) readonly buffer Tris { Tri tris[]; };
 layout(std430, binding=1) readonly buffer Nodes { Node nodes[]; };
 layout(std430, binding=2) readonly buffer SceneData {
-#ifdef BF_VKF_MIXED
+#if defined(BF_VKF_MIXED) || defined(BF_VKF_DISK_DIRECTIONAL)
     vec4 incident, directional_power;
 #endif
 #ifdef BF_VKF_DIRECTIONAL
@@ -152,7 +152,7 @@ vec3 bsdf(vec3 n, vec3 wo, vec3 wi, vec3 base, float metal, float a2,
     return base*(1-fr)*((1-metal)/PI)+fr*(d*g/(4*nl*nv));
 }
 
-#if defined(BF_VKF_DIRECTIONAL) || defined(BF_VKF_MIXED)
+#if defined(BF_VKF_DIRECTIONAL) || defined(BF_VKF_MIXED) || defined(BF_VKF_DISK_DIRECTIONAL)
 vec3 directional_direct(vec3 pos, vec3 n, vec3 wo, vec3 base, float metal, float a2,
                         float nv, inout uint shadows, inout bool invalid) {
     vec3 wi=incident.xyz;
@@ -285,7 +285,7 @@ vec3 transport(Ray r, inout uint rng, inout uint secondary, inout uint escapes,
         if (point_position_active.w!=0)
             local_light+=point_direct(pos,n,wo,base,metal,a2,nv,shadows,invalid);
 #endif
-#if defined(BF_VKF_DIRECTIONAL) || defined(BF_VKF_MIXED)
+#if defined(BF_VKF_DIRECTIONAL) || defined(BF_VKF_MIXED) || defined(BF_VKF_DISK_DIRECTIONAL)
         local_light+=directional_direct(pos,n,wo,base,metal,a2,nv,shadows,invalid);
 #endif
         total+=beta*local_light;

@@ -137,7 +137,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | 接收主机投影坐标及反向深度的 Vulkan 白模顶点着色器。 |
 | [`core/native/shaders/color.frag`](../core/native/shaders/color.frag) | Vulkan 无光照彩色片元着色器，在线性光空间重复采样打包纹理并输出 RGB。 |
 | [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan 无光照彩色顶点着色器，传递反向深度及透视校正所需的 UV 数据。 |
-| [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan 摄影机射线、BVH 遍历和两次反弹的光传输；点光、方向光和混合光照变体均支持基础色纹理的线性光过滤。 |
+| [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan 摄影机射线、BVH 遍历和两次反弹的光传输；点光、方向光和采样圆盘光变体支持基础色纹理的线性光过滤，两灯组合分别追踪阴影射线。 |
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | 输出以米为单位的 Vulkan 相机轴向线性深度。 |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | 将深度测试胜出的网格 ID 写入无符号整数附件。 |
 | [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | 传递裁剪后的位置、反向深度及精确的网格定义 ID。 |
@@ -154,7 +154,7 @@ tools/            可选 Blender 交接工具及其测试
 | 文件 | 用途 |
 |---|---|
 | [`core/native/vulkan_finals.c`](../core/native/vulkan_finals.c) | 可选 Linux Vulkan 终稿模块：选择设备、提交计算并读回浮点结果。 |
-| [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | 带版本的 Vulkan 终稿接口，包括适用于纯色和纹理材质的独立混合光照数据包和入口。 |
+| [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | 带版本的 Vulkan 终稿接口，包括适用于纯色和纹理材质的点光、圆盘光和方向光的独立组合数据包和入口。 |
 
 ## `core`（续）
 
@@ -420,7 +420,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模 MP4 的动画、截取、时间戳、准入及失败清理。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | 检查 Vulkan 彩色静帧的材质、打包纹理 UV、遮挡、等待故障、禁止覆盖及 CPU 字节一致性。 |
-| [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | 检查软件 Vulkan 工程终稿：带可选纹理的单灯和混合光照 HDR 解析对照、独立阴影射线、EXR 读回、准入、兼容性和续渲。 |
+| [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | 检查软件 Vulkan 工程终稿：带可选纹理的点光、圆盘光和方向光组合 HDR 解析对照、独立阴影射线、EXR 读回、准入、兼容性和续渲。 |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | 检查 Vulkan Stage 深度值、覆盖范围、帧时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | 检查 Vulkan Stage 精确物体 ID、切镜和裁剪稳定性、工作量上限及故障清理。 |
 | [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | 检查 Vulkan 相机空间绕序法线、裁剪与切镜、ABI 及后期故障清理。 |
