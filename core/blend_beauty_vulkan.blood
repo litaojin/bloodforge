@@ -1,0 +1,67 @@
+namespace bloodforge
+
+priv fn vulkan_beauty_error(reason: str) -> StageError {
+    StageError { reason: "Vulkan Beauty: $reason" }
+}
+
+priv fn vulkan_beauty_scene(data: [u8], ctx: BlendContext, scene_block: BlendBlock, scene: BlendRecord, r: BlendRecord,
+                           layer: Option<BlendRecord>) fails { StageError } {
+    if !(ctx.blocks.version is .V52) { fail vulkan_beauty_error("requires a Blender 5.2 save") }
+    if !ctx.index.linked.is_empty() { fail vulkan_beauty_error("linked Blender IDs are not supported") }
+    let dna = ctx.dna
+    if blend_pointer(data, dna, scene, "adt")? != 0 || blend_pointer(data, dna, scene, "set")? != 0 {
+        fail vulkan_beauty_error("scene animation/drivers and background scenes are not supported")
+    }
+    let editing = blend_pointer(data, dna, scene, "ed")?
+    if editing != 0 {
+        let ed = blend_record(dna, blend_local(ctx, editing, scene_block.owner, "sequencer")?, "Editing")?
+        if blend_list(data, dna, ed, "seqbase")?.first != 0 { fail vulkan_beauty_error("sequencer strips are not supported") }
+    }
+    if (blend_pointer(data, dna, scene, "compositing_node_group") ?? 0) != 0 {
+        fail vulkan_beauty_error("compositing is not supported")
+    }
+    if layer is .Some(row) {
+        if (blend_pointer(data, dna, row, "mat_override") ?? 0) != 0 {
+            fail vulkan_beauty_error("view-layer material overrides are not supported")
+        }
+    }
+    // R_BORDER and R_MULTIVIEW change the saved render target.
+    if (blend_integer(data, dna, r, "mode")? & 512) != 0 || (blend_integer(data, dna, r, "scemode")? & 2097152) != 0 ||
+       blend_integer(data, dna, r, "alphamode")? != 0 {
+        fail vulkan_beauty_error("render borders, multiview and transparent film are not supported")
+    }
+}
+
+priv fn vulkan_beauty_object(data: [u8], ctx: BlendContext, object: BlendRecord) fails { StageError } {
+    let dna = ctx.dna
+    if blend_pointer(data, dna, object, "adt")? != 0 || blend_pointer(data, dna, object, "parent")? != 0 ||
+       blend_pointer(data, dna, object, "track")? != 0 || blend_list(data, dna, object, "constraints")?.first != 0 ||
+       blend_list(data, dna, object, "modifiers")?.first != 0 || blend_pointer(data, dna, object, "dup_group")? != 0 ||
+       (blend_integer(data, dna, object, "transflag")? & BLEND45_OB_DUPLI) != 0 {
+        fail vulkan_beauty_error("object animation/drivers, parenting, constraints, modifiers and instances are not supported")
+    }
+}
+
+priv fn vulkan_beauty_image(handle: u64, optics: PreviewCamera, matrix: StageMatrix, w: u64, h: u64,
+                            tuning: BeautyTuning, sky: BeautyWorld, backend: FinalsBackend)
+    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
+    let a = beauty_camera_values(optics, matrix, tuning.exposure, sky)
+    let width = w.to_u32()
+    let height = h.to_u32()
+    let spp = tuning.spp.to_u32()
+    let depth = tuning.depth.to_u32()
+    if BeautyCpu.prepare(handle) == 0 || BeautyCpu.vulkan_finals_admit(handle, a, width, height, spp, depth) == 0 {
+        fail vulkan_beauty_error("requires valid geometry/camera within compute limits (1–4096 triangles, up to 512 materials, 256 pixels per side, 1–64 spp, depth 2)")
+    }
+    let identity = Vec.filled<u8>(128, 0)
+    let software: u32 = if backend is .VulkanSoftware { 1 } else { 0 }
+    if BeautyCpu.vulkan_finals_open(software, 0, mut identity.items.slice_mut(0,128)) == 0 {
+        fail vulkan_beauty_error("unable to open the selected compute device; build/install the adjacent vulkan-finals-module")
+    }
+    defer BeautyCpu.vulkan_finals_close()
+    let rgb = Vec.filled<u8>(3*w*h, 0)
+    if BeautyCpu.vulkan_beauty_render(handle, a, width, height, spp, depth, mut rgb.items.slice_mut(0,3*w*h)) == 0 {
+        fail vulkan_beauty_error("compute dispatch, readback or finite radiance validation failed")
+    }
+    PreviewFrame { width: w, height: h, rgb: move rgb }
+}

@@ -64,6 +64,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/blend_beauty.blood`](../core/blend_beauty.blood) | 原生离线渲染命令和 Blender 场景装配。 |
 | [`core/blend_beauty_lights.blood`](../core/blend_beauty_lights.blood) | 读取 Beauty 保存灯光。 |
 | [`core/blend_beauty_materials.blood`](../core/blend_beauty_materials.blood) | 读取受支持的材质、内嵌贴图、灯光和世界设置。 |
+| [`core/blend_beauty_vulkan.blood`](../core/blend_beauty_vulkan.blood) | 将符合准入的 Blender 静帧交给 Vulkan Beauty 渲染。 |
 | [`core/blend_beauty_world.blood`](../core/blend_beauty_world.blood) | 读取受支持的 World 背景、方向渐变及镜头光线分支。 |
 | [`core/blend_bevel.blood`](../core/blend_bevel.blood) | 校验静态倒角参数。 |
 | [`core/blend_bevel_tests.blood`](../core/blend_bevel_tests.blood) | 测试：校验静态倒角参数。 |
@@ -233,6 +234,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/fixtures/author_video_bevel_texture.py`](../core/tests/fixtures/author_video_bevel_texture.py) | 生成 video bevel texture 测试场景。 |
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | 生成 video poly 测试场景。 |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | 生成 video quad 测试场景。 |
+| [`core/tests/fixtures/author_vulkan_blend_beauty.py`](../core/tests/fixtures/author_vulkan_blend_beauty.py) | 生成 Vulkan Beauty 的 Blender 测试场景。 |
 | [`core/tests/fixtures/author_vulkan_blend_normals.py`](../core/tests/fixtures/author_vulkan_blend_normals.py) | 生成并重开带镜像变换、位移动画及切镜的 Blender 齿轮场景。 |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | 没有有效光源的测试场景。 |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | beauty decode exhausted 的 Blender 测试输入。 |
@@ -244,6 +246,10 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/fixtures/beauty-target-eevee-only.blend`](../core/tests/fixtures/beauty-target-eevee-only.blend) | 验证跳过仅供 Eevee 使用的着色器。 |
 | [`core/tests/fixtures/beauty-target-exact.blend`](../core/tests/fixtures/beauty-target-exact.blend) | 验证优先选用 Cycles 专用输出。 |
 | [`core/tests/fixtures/beauty-target-fallback.blend`](../core/tests/fixtures/beauty-target-fallback.blend) | 验证回退到 All 通用输出。 |
+| [`core/tests/fixtures/beauty-vulkan-anisotropic-linked.blend`](../core/tests/fixtures/beauty-vulkan-anisotropic-linked.blend) | 各向异性输入已连接的 Principled 拒绝用例。 |
+| [`core/tests/fixtures/beauty-vulkan-anisotropic.blend`](../core/tests/fixtures/beauty-vulkan-anisotropic.blend) | Principled 各向异性非零的拒绝用例。 |
+| [`core/tests/fixtures/beauty-vulkan-isotropic.blend`](../core/tests/fixtures/beauty-vulkan-isotropic.blend) | 各向同性材质及显式启用摄影机可见性的常量 World 对照。 |
+| [`core/tests/fixtures/beauty-vulkan-world-camera-off.blend`](../core/tests/fixtures/beauty-vulkan-world-camera-off.blend) | 禁用 Cycles World 摄影机可见性的拒绝用例。 |
 | [`core/tests/fixtures/beauty-world-camera.blend`](../core/tests/fixtures/beauty-world-camera.blend) | 仅在镜头中可见的方向渐变测试场景。 |
 | [`core/tests/fixtures/beauty-world-direct.blend`](../core/tests/fixtures/beauty-world-direct.blend) | 方向背景直连 World Output 的测试场景。 |
 | [`core/tests/fixtures/beauty-world-lighting.blend`](../core/tests/fixtures/beauty-world-lighting.blend) | 由 World 方向分支照亮、没有灯具的测试场景。 |
@@ -406,6 +412,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_two_segment_bevel.py`](../core/tests/test_two_segment_bevel.py) | 命令行回归测试：two segment bevel。 |
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | 命令行回归测试：video45。 |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
+| [`core/tests/test_vulkan_blend_beauty.py`](../core/tests/test_vulkan_blend_beauty.py) | 检查 Vulkan Beauty 的辐亮度、PNG 输出及失败处理。 |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | 验证 Vulkan `.blend` 深度、场景单位、切镜、首个不透明表面及失败清理。 |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | 验证 Vulkan `.blend` 物体 ID、保存的标签、共享网格、首个不透明表面、截取及失败清理。 |
 | [`core/tests/test_vulkan_blend_normals.py`](../core/tests/test_vulkan_blend_normals.py) | 验证 Vulkan `.blend` 的带符号绕序法线、深度胜出结果、保存的动画与切镜及失败清理。 |
@@ -419,6 +426,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |
+| [`core/tests/vulkan_beauty_witness.c`](../core/tests/vulkan_beauty_witness.c) | 观测主机色调映射前的 Vulkan Beauty 辐亮度。 |
 | [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | 测试 Vulkan 内存分配上限和栅栏等待故障的注入模块。 |
 | [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | 在实际 Vulkan 提交后注入等待故障，验证资源清理的安全性。 |
 
@@ -436,6 +444,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | 在精简环境验证解包后的 Linux 候选程序。 |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | 验证候选程序的完整镜头输出。 |
 | [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模和 Blender 存档无光照彩色静帧、MP4 的构建、运行及限制。 |
+| [`docs/vulkan-beauty.md`](../docs/vulkan-beauty.md) | 说明实验性 Blender Vulkan Beauty 路径及其限制。 |
 | [`docs/vulkan-finals.md`](../docs/vulkan-finals.md) | 实验性 Vulkan 工程终稿的构建和测试说明，注明序列限制、续渲及仅验证软件设备。 |
 
 ## `examples/autumn`

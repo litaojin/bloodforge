@@ -223,7 +223,7 @@ priv enum BlendCollectionVisit { Unseen, Active, Done }
 priv enum BlendCollectionStep { Enter(u64), Leave(u64) }
 
 priv fn blend_collection_links(data: [u8], ctx: BlendContext, owner: u64, scene: BlendRecord,
-                               layers: BlendList, require_local_membership: bool)
+                               layers: BlendList, require_local_membership: bool, strict_beauty: bool = false)
     -> Vec<BlendLink> fails { StageError } {
     let by_layer = layers.first != 0
     let links: Vec<BlendLink> = []
@@ -266,6 +266,10 @@ priv fn blend_collection_links(data: [u8], ctx: BlendContext, owner: u64, scene:
             let layer = blend_record(ctx.dna, node, "LayerCollection")?
             let layer_flags = blend_integer(data, ctx.dna, layer, "flag")?
             if (layer_flags & BLEND_LAYER_EXCLUDE) != 0 { continue }
+            // LAYER_COLLECTION_HOLDOUT and LAYER_COLLECTION_INDIRECT_ONLY.
+            if strict_beauty && (layer_flags & 96) != 0 {
+                fail vulkan_beauty_error("view layer holdout and indirect-only collections are not supported")
+            }
             let collection_address = blend_pointer(data, ctx.dna, layer, "collection")?
             layer_children = blend_list(data, ctx.dna, layer, "layer_collections")?
             blend_collection(data, ctx, collection_address, owner)?

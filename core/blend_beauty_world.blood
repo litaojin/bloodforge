@@ -104,6 +104,60 @@ priv fn beauty_background(data: [u8], ctx: BlendContext, graph: BlendGraph, edge
     .Some(BeautyEnvironment { low: color })
 }
 
+// Blender 5.2 saves Cycles World ray visibility as system IDProperties,
+// not a World DNA flag. Resolve each group strictly inside the World ID.
+priv fn vulkan_beauty_world_property(data: [u8], ctx: BlendContext, world: BlendBlock, group: BlendRecord, key: str)
+    -> Option<BlendRecord> fails { StageError } {
+    let dna = ctx.dna
+    let count = blend_integer(data, dna, group, "len")?
+    if blend_integer(data, dna, group, "type")? != 6 || count < 0 || count > 4096 {
+        fail vulkan_beauty_error("cannot verify saved World ray visibility properties")
+    }
+    let members = blend_embedded(dna, group, "data", "IDPropertyData")?
+    let list = blend_list(data, dna, members, "group")?
+    let address = list.first
+    let previous: u64 = 0
+    let result: Option<BlendRecord> = .None
+    for _ in 0..count.to_u64() {
+        let block = blend_owned_required(ctx, world, address, "World IDProperty")?
+        let item = blend_record(dna, block, "IDProperty")?
+        if blend_pointer(data, dna, item, "prev")? != previous {
+            fail vulkan_beauty_error("invalid World ray visibility property list")
+        }
+        if blend_chars(data, dna, item, "name", key)? {
+            if result.is_some() { fail vulkan_beauty_error("duplicate World ray visibility property") }
+            result = .Some(item)
+        }
+        previous = address
+        address = blend_pointer(data, dna, item, "next")?
+    }
+    if address != 0 || previous != list.last {
+        fail vulkan_beauty_error("invalid World ray visibility property list")
+    }
+    result
+}
+
+priv fn vulkan_beauty_world_visibility(data: [u8], ctx: BlendContext, world: BlendBlock, row: BlendRecord)
+    fails { StageError } {
+    let dna = ctx.dna
+    let id = blend_embedded(dna, row, "id", "ID")?
+    let properties = blend_pointer(data, dna, id, "system_properties")?
+    if properties == 0 { return }
+    let root = blend_record(dna, blend_owned_required(ctx, world, properties, "World system properties")?, "IDProperty")?
+    let .Some(visibility) = vulkan_beauty_world_property(data, ctx, world, root, "cycles_visibility")? else { return }
+    // Blender 5.2 CyclesVisibilitySettings includes shadow even though the
+    // World Ray Visibility panel does not show it. Absent keys default true.
+    for ray in ["camera", "diffuse", "glossy", "transmission", "shadow", "scatter"] {
+        if vulkan_beauty_world_property(data, ctx, world, visibility, ray)? is .Some(property) {
+            let value = blend_embedded(dna, property, "data", "IDPropertyData")?
+            // Cycles' registered BoolProperty is written as IDP_INT (1).
+            if blend_integer(data, dna, property, "type")? != 1 || blend_integer(data, dna, value, "val")? != 1 {
+                fail vulkan_beauty_error("nondefault World $ray visibility is not supported")
+            }
+        }
+    }
+}
+
 priv fn beauty_world(data: [u8], ctx: BlendContext, scene: BlendRecord, mut notes: BlendBeauty)
     -> BeautyWorld fails { StageError } {
     let black = BeautyEnvironment {}
@@ -112,6 +166,12 @@ priv fn beauty_world(data: [u8], ctx: BlendContext, scene: BlendRecord, mut note
     let b = blend_id(data, ctx, addr, BLEND_WO, "world")?
     if b.code == BLEND_LINK_PLACEHOLDER { notes.unsupported_world = true; return BeautyWorld {} }
     let row = blend_record(ctx.dna, b, "World")?
+    if notes.strict_vulkan_beauty {
+        if blend_pointer(data, ctx.dna, row, "adt")? != 0 {
+            fail vulkan_beauty_error("World animation and drivers are not supported")
+        }
+        vulkan_beauty_world_visibility(data, ctx, b, row)?
+    }
     if blend_integer(data, ctx.dna, row, "use_nodes")? == 0 {
         let color = [blend_float(data, ctx.dna, row, "horr")?,blend_float(data, ctx.dna, row, "horg")?,blend_float(data, ctx.dna, row, "horb")?]
         for i in 0..3 { color[i] = std.num.clamp(color[i],0.0,1e6) }
@@ -123,6 +183,9 @@ priv fn beauty_world(data: [u8], ctx: BlendContext, scene: BlendRecord, mut note
         return BeautyWorld {}
     }
     let r = blend_record(ctx.dna, tree, "bNodeTree")?
+    if notes.strict_vulkan_beauty && blend_pointer(data, ctx.dna, r, "adt")? != 0 {
+        fail vulkan_beauty_error("World node tree animation and drivers are not supported")
+    }
     let output = blend_graph_output(data, ctx, b, r, "ShaderNodeOutputWorld", .Cycles)?
     if output == 0 { notes.unsupported_world = true; return BeautyWorld {} }
     let graph = blend_graph(data, ctx, b, r)?
