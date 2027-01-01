@@ -59,6 +59,174 @@ class GLBWriteTests(unittest.TestCase):
         self.assertFalse(result.stderr)
         return decode(self.output)
 
+    def freeze(self, project, frame):
+        return subprocess.run([BIN, 'stage', 'export', project, '--frame', str(frame), '-o', self.output],
+                              cwd=self.base, env={'PATH': '/nonexistent'},
+                              capture_output=True, text=True, timeout=10)
+
+    def test_night_shift_freezes_the_landing_and_close_camera(self):
+        project = CORE.parent / 'examples/night-shift/night.bfs.json'
+        result = self.freeze(project, 108)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f'{self.output}\n')
+        self.assertFalse(result.stderr)
+        doc, blob = decode(self.output)
+        self.assertNotIn('animations', doc)
+        self.assertNotIn('uri', doc['buffers'][0])
+        nodes = {node['name']: i for i, node in enumerate(doc['nodes'])}
+        actor, cup, foot, close = [doc['nodes'][nodes[name]] for name in ('Actor', 'Cup', 'Foot', 'Close')]
+        self.assertIn(nodes['Cup'], actor['children'])
+        self.assertIn(nodes['Foot'], cup['children'])
+        roots = doc['scenes'][doc['scene']]['nodes']
+        self.assertIn(nodes['Actor'], roots)
+        self.assertIn(nodes['Close'], roots)
+        self.assertEqual([n['name'] for n in doc['nodes'] if 'camera' in n], ['Close'])
+        camera, = doc['cameras']
+        self.assertEqual(close['camera'], 0)
+        self.assertEqual(camera['name'], 'Close')
+        self.assertAlmostEqual(camera['perspective']['yfov'], math.radians(26))
+        self.assertEqual(close['translation'], [1, .797, 2.32])
+        # glTF camera -Z points toward the saved target in Y-up space.
+        x, y, z, w = close['rotation']
+        direction = (0, .309, -2.05)
+        for actual, v in zip((-2*(x*z+y*w), -2*(y*z-x*w), 2*(x*x+y*y)-1), direction):
+            self.assertAlmostEqual(actual, v / math.hypot(*direction), places=12)
+
+        # Actor is at its last seconds key; Cup reaches the cup_lands event key.
+        self.assertEqual(actor['translation'], [.19, 0, -.34])
+        self.assertEqual(cup['translation'], [.81, -.61, .75])
+        self.assertEqual(foot['translation'], [0, 0, .022])
+        primitive, = doc['meshes'][foot['mesh']]['primitives']
+        vertices = accessor(doc, blob, primitive['attributes']['POSITION'])
+        indices = [i for i, in accessor(doc, blob, primitive['indices'])]
+        self.assertEqual(set(indices), set(range(len(vertices))))
+        self.assertEqual(len(indices), 32 * 4 * 3)
+        material = doc['materials'][primitive['material']]
+        self.assertEqual(material['name'], 'Ink')
+        self.assertEqual(material['pbrMetallicRoughness']['baseColorFactor'], [.025, .043, .06, 1])
+
+        # Apply emitted local transforms to decoded binary vertices. At landing
+        # the foot's lowest ring rests on stage Z=.75, which is glTF Y=.75.
+        def transform(node, point):
+            x, y, z, w = node['rotation']
+            a, b, c = [u * s for u, s in zip(point, node['scale'])]
+            u, v, t = (y*c-z*b, z*a-x*c, x*b-y*a)
+            return [node['translation'][i] + p for i, p in enumerate((
+                a + 2*(w*u+y*t-z*v), b + 2*(w*v+z*u-x*t), c + 2*(w*t+x*v-y*u)))]
+
+        points = [transform(actor, transform(cup, transform(foot, v))) for v in vertices]
+        for axis, (low, high) in enumerate(((.868, 1.132), (.75, .794), (.138, .402))):
+            self.assertAlmostEqual(min(p[axis] for p in points), low, places=7)
+            self.assertAlmostEqual(max(p[axis] for p in points), high, places=7)
+
+        # Reach has independent rotation and scale keys on the same event.
+        reach, wrist = [doc['nodes'][nodes[name]] for name in ('Reach', 'Wrist')]
+        self.assertIn(nodes['Reach'], actor['children'])
+        self.assertIn(nodes['Wrist'], reach['children'])
+        wrist_world = transform(actor, transform(reach, transform(wrist, (0, 0, 0))))
+        for actual, v in zip(wrist_world, (.738078, .944668, .213282)):
+            self.assertAlmostEqual(actual, v, places=9)
+
+    def test_frozen_export_applies_the_cut_at_its_first_frame(self):
+        project = CORE.parent / 'examples/night-shift/night.bfs.json'
+        for frame, camera in ((0, 'Wide'), (47, 'Wide'), (48, 'Medium'),
+                              (95, 'Medium'), (96, 'Close'), (143, 'Close')):
+            with self.subTest(frame=frame):
+                result = self.freeze(project, frame)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                doc, _ = decode(self.output)
+                self.assertEqual([c['name'] for c in doc['cameras']], [camera])
+                self.assertEqual([n['name'] for n in doc['nodes'] if 'camera' in n], [camera])
+                self.output.unlink()
+
+    def test_freezes_eased_parented_camera_and_light_without_shots(self):
+        self.project.write_text(json.dumps({
+            'version': 1, 'fps': 10, 'duration': 2,
+            'nodes': [{'name': 'Rig', 'scale': [1, 2, 3]},
+                      {'name': 'Cam', 'parent': 'Rig', 'camera': {}, 'translation': [0, -3, 0]},
+                      {'name': 'Lamp', 'parent': 'Cam', 'light': {'type': 'point', 'range': 5}},
+                      {'name': 'Alternate', 'camera': {}}],
+            'tracks': [
+                {'node': 'Cam', 'path': 'translation', 'interpolation': 'SMOOTHSTEP',
+                 'frames': [0, 16], 'values': [[0, -4, 0], [0, -4, 16]]},
+                {'node': 'Cam', 'path': 'look_at', 'frames': [0, 16],
+                 'values': [[0, 0, 0], [0, 0, 10]]},
+                {'node': 'Lamp', 'path': 'light.intensity', 'frames': [0, 16], 'values': [8, 16]},
+                {'node': 'Lamp', 'path': 'light.color', 'frames': [0, 16],
+                 'values': [[.5, 0, 1], [1, 1, 0]]},
+            ],
+        }))
+        result = subprocess.run([BIN, 'stage', 'export', self.project, '--output', self.output, '--frame', '4'],
+                                cwd=self.base, env={'PATH': '/nonexistent'},
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        doc, blob = decode(self.output)
+        self.assertFalse(blob)
+        self.assertNotIn('animations', doc)
+        rig, cam, lamp, alternate = doc['nodes']
+        self.assertEqual(rig['children'], [1])
+        self.assertEqual(rig['scale'], [1, 2, 3])
+        self.assertEqual(cam['children'], [2])
+        self.assertEqual(cam['camera'], 0)
+        self.assertEqual(alternate['camera'], 1)
+        self.assertEqual([c['name'] for c in doc['cameras']], ['Cam', 'Alternate'])
+        # Smoothstep(.25) * 16 = 2.5. The linear look-at key has the same
+        # height here, so camera local forward is +Y, not pitched up/down.
+        for actual, expected in zip(cam['translation'], (0, -4, 2.5)):
+            self.assertAlmostEqual(actual, expected, places=12)
+        x, y, z, w = cam['rotation']
+        self.assertAlmostEqual(2*(x*w-y*z), 1, places=12)
+        self.assertAlmostEqual(2*(x*x+y*y)-1, 0, places=12)
+        ext = 'KHR_lights_punctual'
+        self.assertEqual(lamp['extensions'][ext]['light'], 0)
+        light, = doc['extensions'][ext]['lights']
+        self.assertEqual(light, dict(name='Lamp', type='point', intensity=10,
+                                     color=[.625, .25, .75], range=5))
+
+    def test_frozen_export_validates_options_and_preserves_existing_output(self):
+        self.project.write_text('{"version":1,"fps":12,"duration":2}')
+        for flags, status, diagnostic in (
+            (['--frame', '24', '-o', self.output], 1, 'frame must be in [0, 24)'),
+            (['--frame', '4.0', '-o', self.output], 2, '--frame requires a nonnegative integer'),
+            (['--frame', '-1', '-o', self.output], 2, '--frame requires a nonnegative integer'),
+            (['--frame', '18446744073709551616', '-o', self.output], 2, '--frame requires a nonnegative integer'),
+            (['-o', self.output, '--frame'], 2, 'usage:'),
+            (['--frame', '-o', self.output], 2, 'usage:'),
+            (['--frame', '0', '-o'], 2, 'usage:'),
+            (['--frame', '0'], 2, 'usage:'),
+            (['--frame', '0', '-o', self.output, '--frame', '0'], 2, 'usage:'),
+            (['--frame', '0', '--output', self.output, '-o', self.output], 2, 'usage:'),
+            (['--time', '0', '-o', self.output], 2, 'usage:'),
+        ):
+            with self.subTest(flags=flags):
+                result = subprocess.run([BIN, 'stage', 'export', self.project, *flags], cwd=self.base,
+                                        env={'PATH': '/nonexistent'}, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertFalse(result.stdout)
+                self.assertFalse(self.output.exists())
+
+        self.output.write_bytes(b'preserve frozen destination')
+        again = self.freeze(self.project, 0)
+        self.assertEqual(again.returncode, 1, again.stderr)
+        self.assertIn('output already exists', again.stderr)
+        self.assertFalse(again.stdout)
+        self.assertEqual(self.output.read_bytes(), b'preserve frozen destination')
+        self.assertCountEqual(self.base.iterdir(), [self.project, self.output])
+
+    def test_frozen_export_refuses_unrepresentable_pose(self):
+        self.project.write_text(json.dumps({
+            'version': 1,
+            'nodes': [{'name': 'Node'}],
+            'tracks': [{'node': 'Node', 'path': 'scale', 'frames': [0, 1],
+                        'values': [[1, 1, 1], [1e50, 1, 1]]}],
+        }))
+        result = self.freeze(self.project, 1)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('float32', result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertFalse(self.output.exists())
+
     def test_baked_indexed_geometry_preserves_winding_under_root_basis_change(self):
         (self.base / 'model.bf').write_text('box Crate 2 4 6\nmove Crate 10 20 30\n')
         doc, blob = self.export({'geometry': 'model.bf', 'fps': 30, 'duration': 4})

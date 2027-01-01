@@ -53,7 +53,7 @@ Project snapshots require `--camera NAME`. For video choose either that single-c
 ]
 ```
 
-Run `bin/bloodforge stage video COPY/room.bfs.json --clay --shots --time 1 --end 3 -o out/walk.mp4` for just the second shot; omit both trims for the edit. The ordered list must cover `[0, duration × fps)` exactly once with nonempty integer ranges, existing camera names and unique IDs (`[A-Za-z_][A-Za-z0-9_-]*`). Duration and both trims in seconds must land on frames. Frame 24 samples all tracks at one second even when it opens the output. The list controls native preview, project numeric passes and project finals, not GLB export.
+Run `bin/bloodforge stage video COPY/room.bfs.json --clay --shots --time 1 --end 3 -o out/walk.mp4` for just the second shot; omit both trims for the edit. The ordered list must cover `[0, duration × fps)` exactly once with nonempty integer ranges, existing camera names and unique IDs (`[A-Za-z_][A-Za-z0-9_-]*`). Duration and both trims in seconds must land on frames. Frame 24 samples all tracks at one second even when it opens the output. The list controls native preview, project numeric passes, project finals and camera selection for frozen GLB export.
 
 `--clay` previews geometry and samples camera and object animation with uniform face shading. On Linux, project video also supports experimental `--lit-color --backend egl` or explicitly selected `egl-software`. It uploads mesh geometry and textures once, then samples the same camera and parent-child animation as clay. It uses the first authored directional light and first authored point light in node order (linear RGB color × intensity), plus a fixed ambient term. The directional light emits along local −Z and its world-space shadow map redraws when mesh transforms or its direction change. When neither light is present, the built-in directional light is used. Additional directionals, additional points and spots are reported and skipped; transparency, metallic and roughness shading are not evaluated. `--timings` includes transform sampling, any shadow redraw, draw and readback in each `egl_render` frame; input, preparation, static upload and encoding are measured separately.
 
@@ -102,7 +102,7 @@ For a camera's local translation or animated aim, use a zero-tangent cubic Hermi
 {"node":"Cam","path":"translation","frames":[0,24,36,60],"values":[[0,-5,2],[0,-4,2],[0,-4,2],[1,-4,2]],"interpolation":"SMOOTHSTEP"}
 ```
 
-Each straight leg uses `3u² − 2u³` for normalized segment time `u`. Stop at every key; repeat a position to hold. Use `times` or `frames` as usual. This is not a continuous-speed orbit. GLB export refuses this mode rather than silently changing the motion.
+Each straight leg uses `3u² − 2u³` for normalized segment time `u`. Stop at every key; repeat a position to hold. Use `times` or `frames` as usual. This is not a continuous-speed orbit. Animated GLB export refuses this mode rather than silently changing the motion; `stage export --frame` can freeze an evaluated sample.
 
 仅摄影机局部平移和目标轨支持。上例先推近、停 12 帧、再横移；各段直线，关键点两侧速度为零。
 
@@ -115,9 +115,9 @@ Each straight leg uses `3u² − 2u³` for normalized segment time `u`. Stop at 
 ]
 ```
 
-Put both entries in `tracks`. `SPLINE` uses cubic Hermite interpolation with zero endpoint velocities and interior velocity `(next position − previous position)/(next time − previous time)`. This gives C¹ position, not constant speed or exact circles. It can overshoot; use SMOOTHSTEP for stops. Both camera channels also accept LINEAR and STEP. An animated `look_at` replaces the initial orientation, sharing the rotation track slot. Aim from the sampled eye in parent space, regardless of track order. A coincident sample fails; avoid the vertical up-axis switch. Static node `look_at` alone still sets only the initial rotation. No object binding, optical focus or depth of field. GLB refuses animated aim and both cubic modes.
+Put both entries in `tracks`. `SPLINE` uses cubic Hermite interpolation with zero endpoint velocities and interior velocity `(next position − previous position)/(next time − previous time)`. This gives C¹ position, not constant speed or exact circles. It can overshoot; use SMOOTHSTEP for stops. Both camera channels also accept LINEAR and STEP. An animated `look_at` replaces the initial orientation, sharing the rotation track slot. Aim from the sampled eye in parent space, regardless of track order. A coincident sample fails; avoid the vertical up-axis switch. Static node `look_at` alone still sets only the initial rotation. No object binding, optical focus or depth of field. Animated GLB export refuses animated aim and both cubic modes; frozen export samples them.
 
-以上两轨放入原 `tracks`，用绝对帧或秒。`SPLINE` 首尾停稳，中间速度取前后两点位移除以时间差，速度连续但不保证匀速、正圆或不越界。要停顿用 SMOOTHSTEP。局部平移配合父级运动可跟拍；`look_at` 轨在同一父空间从采样机位瞄准动画目标点，覆盖初始朝向，与旋转轨互斥。眼点与目标重合时报错，避开垂直翻转。只有节点静态 `look_at` 时仍只定初始朝向。不自动绑定物体、不跟焦、不产生景深。动态目标和两种三次曲线均不导出 GLB。
+以上两轨放入原 `tracks`，用绝对帧或秒。`SPLINE` 首尾停稳，中间速度取前后两点位移除以时间差，速度连续但不保证匀速、正圆或不越界。要停顿用 SMOOTHSTEP。局部平移配合父级运动可跟拍；`look_at` 轨在同一父空间从采样机位瞄准动画目标点，覆盖初始朝向，与旋转轨互斥。眼点与目标重合时报错，避开垂直翻转。只有节点静态 `look_at` 时仍只定初始朝向。不自动绑定物体、不跟焦、不产生景深。GLB 动画导出不支持动态目标和两种三次曲线；定格导出可采样这些轨道。
 
 ### Event keys (source build)
 
@@ -136,7 +136,7 @@ Save this as `contact.bfs.json` and run `bin/bloodforge stage inspect contact.bf
 }
 ```
 
-Each track uses either `times` (seconds) or `frames`; different tracks may use different forms. Event IDs follow the shot ID syntax and must be unique among events. Events and cuts take absolute integers only. A frame key is an absolute integer or one event ID plus a required signed integer offset. Resolved keys must strictly increase and match `values` one for one. Events, frame keys and `--frame` use `[0, duration × fps)` with a whole-frame duration. GLB export refuses frame tracks; use native previews to review them.
+Each track uses either `times` (seconds) or `frames`; different tracks may use different forms. Event IDs follow the shot ID syntax and must be unique among events. Events and cuts take absolute integers only. A frame key is an absolute integer or one event ID plus a required signed integer offset. Resolved keys must strictly increase and match `values` one for one. Events, frame keys and `--frame` use `[0, duration × fps)` with a whole-frame duration. Animated GLB export refuses frame tracks; use native previews for motion or frozen GLB export for one evaluated frame.
 
 `--frame` is project-only and exclusive with `--time`. It adds `frame`, `active_shot` and `active_camera` (ID and node name, both null without shots), `events` (ID → frame), and `world_transforms` (node name → three affine rows, implicit fourth row `[0,0,0,1]`). The first three columns include orientation and scale; the last column matches `positions`. Default inspection and `--time` retain the old report.
 
@@ -482,5 +482,14 @@ Native video limits and the 512 MiB cap on the complete file apply. Output uses 
 The [native GLB inspector](../core/glb_read.md) checks the active scene and rejects unsupported inputs rather than silently omitting inspected features. Use `stage inspect` to read GLB and optionally sample its timeline with `--time`. GLB rendering and GLB-to-GLB export are unsupported.
 
 `stage export PROJECT.bfs.json -o OUTPUT.glb` embeds PNG/JPEG textures, writes indexed triangles with optional planar UV0, preserves the hierarchy, perspective cameras, punctual lights and one LINEAR/STEP TRS clip, and refuses to overwrite an existing output. It does not generate normals; procedural projects do not supply authored normals. A GLB does not recover the original `.bf` primitives or native Blender node graphs.
+
+For a frozen handoff, use a source build:
+
+```sh
+mkdir -p out
+bin/bloodforge stage export examples/night-shift/night.bfs.json --frame 108 -o out/night-108.glb
+```
+
+`--frame` takes a zero-based absolute project frame in `[0, duration × fps)`, not a shot-local frame. It uses the same pose sampler as `stage inspect --frame`, including seconds and event-relative keys. The GLB stores the sampled local transforms and punctual lights, retains the mesh hierarchy and embedded materials and textures, and contains no animation. With a shot list, only its winning camera is exported as a camera (Close at frame 108); other camera nodes retain their transforms and children but no camera payload. Without a shot list, all camera nodes keep their cameras. The output must not exist, and neither Blender nor Python is needed to write it. Omitting `--frame` keeps the existing animated export and its limits.
 
 If exporting from Blender for inspection, use the supported GLB subset. Export cameras and lights if needed; animation mode **Scene** with **Split by Object** disabled keeps the shot in one animation rather than creating one clip per object.
