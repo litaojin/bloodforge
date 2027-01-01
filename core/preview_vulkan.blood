@@ -1,5 +1,12 @@
 namespace bloodforge
 
+priv fn vulkan_video_raster(options: PreviewOptions, camera: PreviewCamera, remaining: u64) -> PreviewRaster {
+    PreviewRaster { frame: PreviewFrame { width: options.width, height: options.height, rgb: [] },
+                    depth: [], vulkan: true, vulkan_video: true, measure: options.timings,
+                    sample_limit: std.num.min(PREVIEW_CANDIDATE_PIXELS, remaining),
+                    vulkan_scale_depth: camera.near / camera.far < std.f32.MIN_POSITIVE.to_f64() }
+}
+
 priv fn vulkan_normalize_depth(mut raster: PreviewRaster) fails { StageError } {
     if raster.vulkan_precise_depths.is_empty() { return }
     let low: f64 = 1.0

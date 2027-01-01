@@ -18,7 +18,7 @@ tools/            Optional Blender handoff and its tests
 ## How the pieces fit together
 
 1. The release executable starts in [`core/main.blood`](../core/main.blood). It runs `.bf` scripts and dispatches native Stage commands without Python.
-2. Stage reads `.blend`, `.bfs.json` and GLB. Native projects support shot lists, review, CPU data passes and CPU or optional CUDA finals. EGL handles lit previews; FFmpeg encodes MP4. Linux source builds can opt into Vulkan for `.blend` Clay stills.
+2. Stage reads `.blend`, `.bfs.json` and GLB. Native projects support shot lists, review, CPU data passes and CPU or optional CUDA finals. EGL handles lit previews; FFmpeg encodes MP4. Linux source builds can opt into Vulkan for `.blend` and project Clay stills and MP4.
 3. The source-tree [`bloodforge` launcher](../bloodforge) forwards arguments to `bin/bloodforge` built by `make`. Python is used only for tests, fixture tooling, and the separately invoked Blender handoff.
 
 Supported scene and rendering workflows do not require `bpy`.
@@ -390,6 +390,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay MP4 motion, trim, timestamps, admission and cleanup. |
+| [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | Injects wait failures after a real Vulkan submission to verify safe cleanup. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |
@@ -407,7 +408,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | CLI regression checks: verify candidate shot. |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | Check an unpacked Linux candidate in a minimal userland. |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | Exercise the candidate on a complete shot. |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay stills and `.blend` MP4; explains numeric and render-mode limits. |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | Build and run experimental Vulkan Clay stills and MP4; explains numeric and render-mode limits. |
 
 ## `examples/autumn`
 

@@ -54,6 +54,11 @@ priv struct PreviewRaster {
     tessellation_left: Option<u64> = .None
 }
 
+priv fn preview_raster_work(raster: PreviewRaster, i: u64, complete: bool) needs { std.sys.Stdio } {
+    if !raster.measure { return }
+    std.sys.Stdio.eprintln("bloodforge raster: {\"frame\":$i,\"complete\":$complete,\"bbox_pixels\":${raster.bounding_samples},\"candidate_work\":${raster.samples},\"covered\":${raster.covered},\"depth_writes\":${raster.depth_writes},\"submitted\":${raster.submitted},\"outside\":${raster.outside},\"clipped\":${raster.clipped},\"fully_inside\":${raster.fully_inside},\"trivial_outside\":${raster.trivial_outside},\"clip_planes\":${raster.clip_planes},\"inside_screen_vertices\":${raster.inside_screen_vertices}}")
+}
+
 priv fn preview_dot(a: [f64; 4], b: [f64; 4]) -> f64 {
     a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
 }

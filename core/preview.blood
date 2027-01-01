@@ -156,14 +156,15 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
                 "vulkan-software" => 2,
                 _ => fail StageError { reason: "snapshot --backend must be vulkan or vulkan-software" },
             }
-        } else if flag == "--backend" && blend && (value == "vulkan" || value == "vulkan-software") {
+        } else if flag == "--backend" && (value == "vulkan" || value == "vulkan-software") {
             options.vulkan_backend = if value == "vulkan" { 1 } else { 2 }
         } else if flag == "--backend" {
             options.egl_backend = match value {
                 "egl" => 1,
                 "egl-software" => 2,
                 _ => {
-                    let extra = if blend { ", or vulkan / vulkan-software for .blend Clay" } else { "" }
+                    let extra = if blend { ", or vulkan / vulkan-software for .blend Clay" }
+                                else { ", or vulkan / vulkan-software for project Clay" }
                     fail StageError { reason: "--backend must be egl or egl-software$extra" }
                 },
             }
@@ -175,7 +176,8 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     }
     if video && options.vulkan_backend != 0 {
         if !seen.contains("--clay") || options.color || options.layout || options.data_pass != .Off {
-            fail StageError { reason: "Vulkan requires an explicit .blend --clay video mode" }
+            let input = if blend { ".blend" } else { "project" }
+            fail StageError { reason: "Vulkan requires an explicit $input --clay video mode" }
         }
         if seen.contains("--cpu-frame-workers") { fail StageError { reason: "CPU frame workers do not apply to Vulkan" } }
     }
@@ -405,6 +407,7 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
         let selection = if video { "(--camera NAME | --shots)" } else { "--camera NAME" }
         std.sys.Stdio.eprintln("usage: bloodforge stage $verb SCENE.bfs.json $selection [--time SECONDS]$end [--width W] [--height H] $mode -o OUTPUT.$extension")
         if video {
+            std.sys.Stdio.eprintln("         project --clay video also accepts --backend (vulkan | vulkan-software) with the optional Linux module")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --shots (--linear-depth | --camera-normals | --object-ids) [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.(bdepth|bnormals|bids)")
             std.sys.Stdio.eprintln("       bloodforge stage preflight FILE.blend (--clay [--backend vulkan|vulkan-software] | --color | --lit-color --backend egl|egl-software) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--timings] [--extended-work] -o OUTPUT.mp4")

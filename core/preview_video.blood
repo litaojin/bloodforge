@@ -40,7 +40,18 @@ priv fn video_frame(source: PreviewVideoSource, options: PreviewOptions, fps: u6
             let time = if first is .Some(start) { project_frame_time(start, i, fps) }
                        else { options.time + i.to_f64()/fps.to_f64() }
             if state.egl != 0 { project_egl_frame(doc, project, camera, time, state.egl, prepared, options.width, options.height)? }
-            else { preview_frame(doc, project, camera, options.width, options.height, time)? }
+            else if state.vulkan != 0 {
+                // Project Clay has a per-frame work limit, not the saved .blend clip quota.
+                let raster = vulkan_video_raster(options, camera, PREVIEW_CANDIDATE_PIXELS)
+                draw_project(mut raster, doc, project, camera, time) catch {
+                    err => {
+                        preview_raster_work(raster, i, false)
+                        fail err
+                    }
+                }
+                preview_raster_work(raster, i, true)
+                vulkan_video_frame(move raster, state.vulkan, options.vulkan_backend)?
+            } else { preview_frame(doc, project, camera, options.width, options.height, time)? }
         },
         .Blend(blend) => blend_video_frame(blend, options, i, mut state)?,
     }
@@ -178,7 +189,7 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
             plan = cache_plan(doc, project, start, frames, options, egl)?
         }
     }
-    // Match preflight's source preparation before touching the optional module.
+    // Finish source preparation (also used by .blend preflight) before loading the module.
     let vulkan = if options.vulkan_backend != 0 { vulkan_video_open(options)? } else { 0 }
     defer { if vulkan != 0 { BeautyCpu.vulkan_close(vulkan) } }
     state.vulkan = vulkan
@@ -266,8 +277,8 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
                         paired = true
                         let (r0, r1) = blend_video_draw_pair(i, state.prepared.view_of(), settings, a, b,
                                                             first_scratch, second_scratch)
-                        blend_video_work(r0.raster, i, r0.error.is_none())
-                        blend_video_work(r1.raster, i+1, r1.error.is_none())
+                        preview_raster_work(r0.raster, i, r0.error.is_none())
+                        preview_raster_work(r1.raster, i+1, r1.error.is_none())
                         // Both jobs have joined; report the first render error in frame order.
                         // Do not replay either frame: their work has already spent the reservation.
                         if move r0.error is .Some(err) { fail err }

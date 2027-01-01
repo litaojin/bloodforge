@@ -18,7 +18,7 @@ tools/            可选 Blender 交接工具及其测试
 ## 各部分如何协作
 
 1. 发布版程序从 [`core/main.blood`](../core/main.blood) 进入，可运行 `.bf` 脚本和分派原生 Stage 命令，不需要 Python。
-2. Stage 读取 `.blend`、`.bfs.json` 与 GLB。原生工程支持镜头表、审片、CPU 数据通道、CPU 或可选 CUDA 终稿。EGL 负责光照预览，FFmpeg 编码 MP4。Linux 源码构建可为 `.blend` 白模静帧显式启用 Vulkan。
+2. Stage 读取 `.blend`、`.bfs.json` 与 GLB。原生工程支持镜头表、审片、CPU 数据通道、CPU 或可选 CUDA 终稿。EGL 负责光照预览，FFmpeg 编码 MP4。Linux 源码构建可为 `.blend` 和原生工程的白模静帧及 MP4 显式启用 Vulkan。
 3. 源码目录下的 [`bloodforge` 启动脚本](../bloodforge)将参数原样传给 `make` 生成的 `bin/bloodforge`。Python 仅用于测试、测试数据工具和单独运行的 Blender 交接工具。
 
 所有受支持的场景和渲染流程都不需要 `bpy`。
@@ -390,6 +390,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模 MP4 的动画、截取、时间戳、准入及失败清理。 |
+| [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
 | [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | 在实际 Vulkan 提交后注入等待故障，验证资源清理的安全性。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |
@@ -407,7 +408,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | 命令行回归测试：verify candidate shot。 |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | 在精简环境验证解包后的 Linux 候选程序。 |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | 验证候选程序的完整镜头输出。 |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧及 `.blend` MP4 的构建、运行、数值范围和模式限制。 |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧及 MP4 的构建、运行、数值范围和模式限制。 |
 
 ## `examples/autumn`
 
