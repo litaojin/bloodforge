@@ -146,6 +146,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | 将几何投影到方向光阴影贴图。 |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | 将深度测试胜出的网格 ID 写入无符号整数附件。 |
 | [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | 传递裁剪后的位置、反向深度及精确的网格定义 ID。 |
+| [`core/native/shaders/packed_images.glsl`](../core/native/shaders/packed_images.glsl) | Vulkan 共用的内嵌纹理图集读取、重复寻址与线性光双线性采样。 |
 
 ## `core/native/vendor`
 

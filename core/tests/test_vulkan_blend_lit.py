@@ -1,6 +1,7 @@
 """Actual Vulkan lit MP4 on a reopened Blender cut, with analytical shadow witnesses."""
 from fractions import Fraction
 import json
+from math import floor
 import os
 from hashlib import sha256
 from pathlib import Path
@@ -171,10 +172,91 @@ class VulkanBlendLit(unittest.TestCase):
         self.assertEqual(self.rgb('solid', 'no-light.mp4', 'vulkan-software'),
                          self.rgb('sun-hidden', 'hidden-sun.mp4', 'vulkan-software'))
 
+    def test_saved_packed_texture_through_camera_cut(self):
+        oracle = json.loads((self.root / 'packed-oracle.json').read_text())
+        jpg = sp.check_output([FFMPEG, '-v', 'error', '-i', AUTHOR.with_name('author-tile.jpg'),
+                               '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+        self.assertEqual(len(jpg), 8 * 8 * 3)
+        jpg_rows = [[jpg[3*(y*8+x):3*(y*8+x)+3] for x in range(8)] for y in range(8)]
+
+        def decode(code):
+            s = code / 255
+            return s / 12.92 if s <= .04045 else ((s+.055)/1.055)**2.4
+
+        def encode(x):
+            x = min(1., x)
+            return round(255*(12.92*x if x <= .0031308 else 1.055*x**(1/2.4)-.055))
+
+        def sample(rows, uv, factor, nonlinear=False):
+            h, w = len(rows), len(rows[0])
+            u, v = uv
+            x, y = (u % 1)*w-.5, (1-v % 1)*h-.5
+            a, b = floor(x), floor(y)
+            tx, ty = x-a, y-b
+            weighted = [(rows[(b+j) % h][(a+i) % w], wx*wy)
+                        for j, wy in enumerate((1-ty, ty)) for i, wx in enumerate((1-tx, tx))]
+            tex = [(decode(sum(rgb[c]*weight for rgb, weight in weighted)) if nonlinear else
+                    sum(decode(rgb[c])*weight for rgb, weight in weighted)) for c in range(3)]
+            return [encode(t*k) for t, k in zip(tex, factor)]
+
+        before = {p: sha256(p.read_bytes()).hexdigest() for p in self.root.glob('*packed*.blend')}
+        results = {}
+        for name, frames in oracle['scenes'].items():
+            with self.subTest(name=name):
+                video = name+'-vk.mp4'
+                vk = self.rgb(name, video, 'vulkan-software')
+                egl = self.rgb(name, name+'-egl.mp4', 'egl-software')
+                self.assertEqual(len(vk), 3*STRIDE)
+                self.assertNotEqual(vk[:STRIDE], vk[STRIDE:2*STRIDE])
+                self.assertEqual(vk[STRIDE:2*STRIDE], vk[2*STRIDE:])
+                self.assertGreater(sum(abs(a-b) <= 2 for a, b in zip(vk, egl, strict=True)) / len(vk), .995)
+                report = json.loads(sp.check_output([FFPROBE, '-v', 'error', '-show_streams',
+                                                     '-show_frames', '-of', 'json', self.cwd / video]))
+                stream, = report['streams']
+                self.assertEqual((stream['codec_name'], stream['pix_fmt'], stream['width'], stream['height']),
+                                 ('h264', 'yuv420p', W, H))
+                self.assertEqual([x.get('pts', x.get('pkt_pts'))*Fraction(stream['time_base']) for x in report['frames']],
+                                 [Fraction(i, 4) for i in range(3)])
+                results[name] = (vk, (self.cwd / video).read_bytes())
+                decoded = sp.check_output([FFMPEG, '-v', 'error', '-threads', '1', '-i', self.cwd / video,
+                                           '-threads', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
+                self.assertEqual(len(decoded), len(vk))
+                for f, picks in enumerate(frames):
+                    affine_errors = nonlinear_errors = vflip_errors = shadow_count = jpeg_count = decoded_good = 0
+                    mistakes = []
+                    for x, y, obj, shadow, uv, affine, factor in picks:
+                        offset = f*STRIDE+3*(y*W+x)
+                        jpeg = obj == 'Static Caster'
+                        jpeg_count += jpeg
+                        shadow_count += shadow
+                        rows = jpg_rows if jpeg else oracle['pixels']
+                        expected = sample(rows, uv, factor)
+                        for raw in (vk, egl):
+                            actual = raw[offset:offset+3]
+                            error = max(abs(a-b) for a, b in zip(actual, expected))
+                            if error > (5 if jpeg else 2):
+                                mistakes.append((error, x, y, obj, shadow, raw is vk))
+                        decoded_good += max(abs(a-b) for a, b in zip(decoded[offset:offset+3], expected)) <= 22
+                        if obj == 'Tilted Receiver':
+                            affine_errors += max(abs(a-b) for a, b in zip(expected, sample(rows, affine, factor))) > 6
+                        if not jpeg:
+                            nonlinear_errors += max(abs(a-b) for a, b in zip(expected, sample(rows, uv, factor, True))) > 10
+                            vflip_errors += max(abs(a-b) for a, b in zip(expected, sample(rows, (uv[0], 1-uv[1]), factor))) > 10
+                    self.assertFalse(mistakes, (name, f, len(mistakes), sorted(mistakes, reverse=True)[:8]))
+                    self.assertGreater(affine_errors, 10)
+                    self.assertGreater(nonlinear_errors, 20)
+                    self.assertGreater(vflip_errors, 20)
+                    self.assertGreater(shadow_count, 10)
+                    self.assertGreater(jpeg_count, 10)
+                    self.assertGreater(decoded_good / len(picks), .90, (name, f, decoded_good, len(picks)))
+        if results.keys() == oracle['scenes'].keys():
+            self.assertEqual(results['sun-packed-material'], results['sun-packed-material-zstd'])
+        self.assertEqual(before, {p: sha256(p.read_bytes()).hexdigest() for p in before})
+
     def test_refuses_unsupported_features_before_loading_vulkan(self):
         for name, diagnostic in (('moving', 'object animation outside the cameras'),
-                                 ('unsupported-material', 'opaque solid materials'),
-                                 ('transparent', 'opaque solid materials'),
+                                 ('unsupported-material', 'supported packed sRGB PNG/JPEG'),
+                                 ('transparent', 'opaque materials'),
                                  ('shadow-disabled', 'per-ray visibility'),
                                  ('hidden-animated-light', 'authored lights'),
                                  ('unsupported-light', 'authored lights'),
@@ -184,7 +266,12 @@ class VulkanBlendLit(unittest.TestCase):
                                  ('sun-animated', 'Sun object animation or drivers'),
                                  ('sun-hidden-animated', 'render-hidden Sun object animation or drivers'),
                                  ('sun-moving-caster', 'object animation outside the cameras'),
-                                 ('sun-packed-material', 'opaque solid materials')):
+                                 ('sun-missing-uv', 'saved render UV'),
+                                 ('sun-packed-bad-uv', 'saved render UV outside preview limits'),
+                                 ('sun-packed-corrupt', 'supported packed sRGB PNG/JPEG'),
+                                 ('sun-packed-clip', 'supported packed sRGB PNG/JPEG'),
+                                 ('sun-packed-noncolor', 'supported packed sRGB PNG/JPEG'),
+                                 ('sun-packed-external', 'supported packed sRGB PNG/JPEG')):
             absent = str(self.root / 'missing-icd.json')
             for command in ('preflight', 'video'):
                 with self.subTest(name=name, command=command):
@@ -206,7 +293,7 @@ class VulkanBlendLit(unittest.TestCase):
         # Real FFmpeg consumes all frames and creates the staging MP4. The
         # wrapper then reports failure to exercise publication cleanup.
         self.encoder.write_text(f'#!/bin/sh\n{shlex.quote(FFMPEG)} "$@" || exit $?\nexit 9\n')
-        result = self.run_cli('sun')
+        result = self.run_cli('sun-packed-material')
         self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
         records = [json.loads(line.split(': ', 1)[1]) for line in result.stderr.splitlines()
                    if line.startswith('bloodforge timing: ')]
@@ -219,7 +306,7 @@ class VulkanBlendLit(unittest.TestCase):
     def test_preflight_admission_never_opens_device_or_encoder(self):
         trace = self.root / 'preflight.trace'
         result = sp.run([shutil.which('strace'), '-f', '-o', trace, '-e', 'trace=%process,%file', BIN,
-                         'stage', 'preflight', self.root / 'sun.blend', '--lit-color',
+                         'stage', 'preflight', self.root / 'sun-packed-material.blend', '--lit-color',
                          '--backend', 'vulkan-software', '--time', '.25', '--end', '1'], cwd=self.cwd,
                         env=self.env, text=True, capture_output=True, timeout=30)
         if 'ptrace' in result.stderr and result.returncode != 0:
@@ -242,12 +329,27 @@ class VulkanBlendLit(unittest.TestCase):
         shim = self.root / 'wait.so'
         sp.run([cc, *sdk, '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
                 Path(__file__).with_name('vulkan_wait_inject.c'), '-ldl', '-o', shim], check=True)
-        result = self.run_cli('sun', LD_PRELOAD=str(shim), BF_TEST_VULKAN_WAIT_MODE='pending',
-                              BF_TEST_VULKAN_WAIT_FIRST='1')
+        for name in ('sun', 'sun-packed-material'):
+            with self.subTest(name=name):
+                result = self.run_cli(name, LD_PRELOAD=str(shim), BF_TEST_VULKAN_WAIT_MODE='pending',
+                                      BF_TEST_VULKAN_WAIT_FIRST='1')
+                self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+                self.assertIn('wait inject: submit 1 (1 nonempty draws)', result.stderr)
+                self.assertIn('wait inject: real fence not ready before wait 2', result.stderr)
+                self.assertIn('lit Color session quarantined', result.stderr)
+                self.assertIn('pending at process exit, module resident=1', result.stderr)
+                self.assertNotRegex(result.stderr, r'encoder_start|EARLY|destroy device|wait inject: submit 2')
+                self.assertFalse(list(self.cwd.iterdir()))
+        # On the second submission the same atlas is bound for actual camera
+        # shading. A pending camera draw must also abort the encoder and remove
+        # staging, without destroying any of its in-flight Vulkan resources.
+        self.encoder.write_text(f'#!/bin/sh\nexec {shlex.quote(FFMPEG)} "$@"\n')
+        result = self.run_cli('sun-packed-material', LD_PRELOAD=str(shim), BF_TEST_VULKAN_WAIT_MODE='pending')
         self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
-        self.assertIn('wait inject: submit 1 (1 nonempty draws)', result.stderr)
+        self.assertEqual(result.stderr.count('wait inject: descriptor sets updated'), 2)
+        self.assertEqual(result.stderr.count('wait inject: descriptor sets bound'), 1)
+        self.assertIn('wait inject: submit 2 (1 nonempty draws)', result.stderr)
         self.assertIn('wait inject: real fence not ready before wait 2', result.stderr)
-        self.assertIn('lit Color session quarantined', result.stderr)
         self.assertIn('pending at process exit, module resident=1', result.stderr)
-        self.assertNotRegex(result.stderr, r'encoder_start|EARLY|destroy device|wait inject: submit 2')
+        self.assertNotRegex(result.stderr, r'encoder_write|EARLY|destroy device|wait inject: submit 3')
         self.assertFalse(list(self.cwd.iterdir()))

@@ -99,7 +99,7 @@ priv fn beauty_texture(data: [u8], ctx: BlendContext, graph: BlendGraph, princip
     let storage = blend_record(ctx.dna, b, "NodeTexImage")?
     if blend_integer(data, ctx.dna, storage, "projection")? != 0 || blend_integer(data, ctx.dna, storage, "interpolation")? != 0 ||
        blend_integer(data, ctx.dna, storage, "extension")? != 0 { scene.failed_textures += 1; return 0 }
-    if ctx.blocks.version is .V45 {
+    if ctx.blocks.version is .V45 || scene.strict_preview_texture {
         let base = blend_embedded(ctx.dna, storage, "base", "NodeTexBase")?
         let mapping = blend_embedded(ctx.dna, base, "tex_mapping", "TexMapping")?
         if !blend45_identity_mapping(data, ctx.dna, mapping)? { scene.failed_textures += 1; return 0 }
@@ -113,7 +113,8 @@ priv fn beauty_texture(data: [u8], ctx: BlendContext, graph: BlendGraph, princip
             scene.failed_textures += 1
             return 0
         }
-        if ctx.blocks.version is .V45 && (blend_integer(data, ctx.dna, blend_record(ctx.dna, vec, "bNode")?, "custom1")? & 1) != 0 {
+        if (ctx.blocks.version is .V45 || scene.strict_preview_texture) &&
+           (blend_integer(data, ctx.dna, blend_record(ctx.dna, vec, "bNode")?, "custom1")? & 1) != 0 {
             scene.failed_textures += 1
             return 0
         }
@@ -186,6 +187,10 @@ priv fn beauty_material_read(data: [u8], ctx: BlendContext, addr: u64, mut scene
                         if blend_graph_edge(data, ctx, graph, node.address, "Base Color")?.is_some() {
                             tex = beauty_texture(data, ctx, graph, node, mut scene)?
                             if tex == 0 {
+                                if scene.strict_preview_texture {
+                                    let name = blend_bevel_label(blend_id_name(data, ctx.dna, m, "MA")?)
+                                    fail blend_video_error("$name: Vulkan lit Color requires a supported packed sRGB PNG/JPEG Base Color texture (flat, linear, repeat, render UVs, within image limits)")
+                                }
                                 scene.fallback_colors += 1
                                 // A connected ramp replaces the socket default. Use the
                                 // authored display swatch rather than an unused gray.

@@ -2,10 +2,13 @@
 import json
 import math
 from pathlib import Path
+import struct
 import sys
+import zlib
 
 import bpy
 from bpy_extras.object_utils import world_to_camera_view
+from mathutils.geometry import barycentric_transform
 from mathutils import Vector
 
 out = Path(sys.argv[-1])
@@ -154,13 +157,151 @@ save('sun-moving-caster')
 caster.animation_data_clear()
 caster.location.x = 0
 mat = bpy.data.materials['Solid Receiver']
-image = bpy.data.images.load(str(Path(__file__).resolve().parents[3] / 'examples/room/grid.png'))
+pixels = [[(16, 80, 242), (214, 37, 108), (80, 227, 146)],
+          [(244, 173, 20), (99, 19, 213), (42, 181, 50)]]
+
+
+def chunk(tag, data):
+    return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
+
+
+png = out / 'swatch.png'
+png.write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 3, 2, 8, 2, 0, 0, 0)) +
+                chunk(b'IDAT', zlib.compress(b''.join(b'\0' + b''.join(map(bytes, row)) for row in pixels))) +
+                chunk(b'IEND', b''))
+image = bpy.data.images.load(str(png))
 image.pack()
 assert image.packed_file is not None
+png.unlink()
 texture = mat.node_tree.nodes.new('ShaderNodeTexImage')
 texture.image = image
 mat.node_tree.links.new(texture.outputs['Color'], mat.node_tree.nodes.get('Principled BSDF').inputs['Base Color'])
+save('sun-missing-uv')
+for name in ('Receiver', 'Tilted Receiver'):
+    mesh = bpy.data.objects[name].data
+    uv = mesh.uv_layers.new(name='Saved Render UV')
+    coords = ((-.91, -.58), (1.69, -.58), (1.69, 1.62), (-.91, 1.62))
+    for i, coord in enumerate(coords):
+        uv.uv[i].vector = coord
+    uv.active_render = True
+    other = mesh.uv_layers.new(name='Wrong Editor UV', do_init=False)
+    mesh.uv_layers.active = other
+    assert mesh.uv_layers['Saved Render UV'].active_render
+tilt = bpy.data.objects['Tilted Receiver']
+for v in tilt.data.vertices:
+    v.co.x *= 2.4
+    v.co.z = v.co.x * -.58
+    v.co.y *= 1.65
+# Another material/image ID in the same atlas, and a still-slotless lane in
+# the surrounding geometry before JPEG is added.
+jpeg_path = out / 'swatch.jpg'
+jpeg_path.write_bytes(Path(__file__).with_name('author-tile.jpg').read_bytes())
+jpeg = bpy.data.images.load(str(jpeg_path))
+jpeg.pack()
+assert jpeg.packed_file.data.startswith(b'\xff\xd8\xff')
+jpeg_path.unlink()
+jpegmat = mat.copy()
+jpegmat.name = 'Packed JPEG Caster'
+jpegnode = next(n for n in jpegmat.node_tree.nodes if n.type == 'TEX_IMAGE')
+jpegnode.image = jpeg
+jpegmat.node_tree.links.new(jpegmat.node_tree.nodes.new('ShaderNodeTexCoord').outputs['UV'], jpegnode.inputs['Vector'])
+caster.data.materials.append(jpegmat)
+caster_uv = caster.data.uv_layers.new(name='Caster UV')
+for i, coord in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
+    caster_uv.uv[i].vector = coord
+caster_uv.active_render = True
+solid_patch = plane('Slotless Witness', .27, .24, .8)
+solid_patch.location = (-1.12, .64, 0)
 save('sun-packed-material')
+save('sun-packed-material-zstd', True)
+src = (out / 'sun-packed-material.blend').read_bytes()
+payload = image.packed_file.data
+assert src.count(payload) == 1
+# Keep the format signature but corrupt the stream, isolating decoder refusal.
+(out / 'sun-packed-corrupt.blend').write_bytes(src.replace(payload, payload[:8] + bytes(len(payload)-8)))
+bad_uv = bpy.data.objects['Receiver'].data.uv_layers['Saved Render UV'].uv[0]
+saved_uv = bad_uv.vector.copy()
+bad_uv.vector = (2e12, 0)
+save('sun-packed-bad-uv')
+bad_uv.vector = saved_uv
+sun.hide_render = True
+save('builtin-packed-material')
+sun.hide_render = False
+texture.extension = 'CLIP'
+save('sun-packed-clip')
+texture.extension = 'REPEAT'
+image.colorspace_settings.name = 'Non-Color'
+save('sun-packed-noncolor')
+image.colorspace_settings.name = 'sRGB'
+image.unpack(method='REMOVE')
+save('sun-packed-external')
+
+
+# Independent inputs to the analytic texture oracle: ray-hit triangle and
+# barycentric UV at the center of a pixel, and an independent ray to the Sun.
+# An affine screen-UV counterfactual checks that the tilted case discriminates.
+packed_oracle = {}
+for name in ('sun-packed-material', 'sun-packed-material-zstd', 'builtin-packed-material'):
+    bpy.ops.wm.open_mainfile(filepath=str(out / (name + '.blend')))
+    s = bpy.context.scene
+    frames = []
+    for f in (22, 23, 24):
+        s.frame_set(f)
+        dg = bpy.context.evaluated_depsgraph_get()
+        cam = s.camera.evaluated_get(dg)
+        light = bpy.data.objects['Saved Sun'].evaluated_get(dg)
+        builtin = light.hide_render
+        toward = (Vector((.36, -.25, 1)) if builtin else light.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+        radiance = [.61]*3 if builtin else [c*light.data.energy*2**light.data.exposure for c in light.data.color]
+        corners = cam.data.view_frame(scene=s)
+        xmin, xmax = min(p.x for p in corners), max(p.x for p in corners)
+        ymin, ymax = min(p.y for p in corners), max(p.y for p in corners)
+        origin = cam.matrix_world.translation
+        picks = []
+        for y in range(2, h-2, 3):
+            for x in range(2, w-2, 3):
+                ray = cam.matrix_world.to_3x3() @ Vector((xmin+(x+.5)/w*(xmax-xmin),
+                    ymax-(y+.5)/h*(ymax-ymin), corners[0].z))
+                hit, pos, normal, face, obj, matrix = s.ray_cast(dg, origin, ray)
+                if not hit or obj.name not in ('Receiver', 'Tilted Receiver', 'Static Caster'):
+                    continue
+                if obj.name == 'Receiver' and (x % 15 != 2 or y % 15 != 2):
+                    # Retain additional samples over the shadow footprints.
+                    if not (-.55 < pos.x < -.23 and -.80 < pos.y < .46):
+                        continue
+                mesh = obj.data
+                mesh.calc_loop_triangles()
+                layer, = [l for l in mesh.uv_layers if l.active_render]
+                axes = [Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))]
+                for tri in mesh.loop_triangles:
+                    if tri.polygon_index != face:
+                        continue
+                    xyz = [matrix @ mesh.vertices[i].co for i in tri.vertices]
+                    weights = barycentric_transform(pos, *xyz, *axes)
+                    if min(weights) < (-1e-5 if obj.name == 'Receiver' else .055):
+                        continue
+                    uvs = [layer.uv[i].vector for i in tri.loops]
+                    uv = [sum(p[i]*a for p, a in zip(uvs, weights)) for i in range(2)]
+                    proj = [world_to_camera_view(s, cam, p) for p in xyz]
+                    flat = barycentric_transform(Vector(((x+.5)/w, 1-(y+.5)/h, 0)),
+                        *(Vector((p.x, p.y, 0)) for p in proj), *axes)
+                    affine = [sum(p[i]*a for p, a in zip(uvs, flat)) for i in range(2)]
+                    shadow, _, _, _, caster_hit, _ = s.ray_cast(dg, pos + normal*.001, toward)
+                    if shadow and caster_hit.name != 'Static Caster':
+                        continue
+                    if obj.name == 'Receiver' and any(
+                        s.ray_cast(dg, pos + normal*.001 + Vector(delta), toward)[0] != shadow
+                        for delta in ((.023, 0, 0), (-.023, 0, 0), (0, .023, 0), (0, -.023, 0))
+                    ):
+                        continue
+                    factor = [.39 + (0 if shadow else abs(normal.dot(toward))*c) for c in radiance]
+                    picks.append([x, y, obj.name, shadow, uv, affine, factor])
+                    break
+        assert any(p[3] for p in picks) and any(p[2] == 'Tilted Receiver' and not p[3] for p in picks)
+        frames.append(picks)
+    packed_oracle[name] = frames
+assert packed_oracle['sun-packed-material'] == packed_oracle['sun-packed-material-zstd']
+(out / 'packed-oracle.json').write_text(json.dumps({'pixels': pixels, 'scenes': packed_oracle}))
 
 # Independently project two fixed receiver landmarks. On the reopened save,
 # cast from each toward the actual saved light; only the matching landmark

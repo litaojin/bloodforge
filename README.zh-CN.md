@@ -30,7 +30,7 @@ CPU 终稿无需 GPU。仅在试用**单卡工程终稿**时，才需按 `SHA256
 - Blender 4.5 `stage video` 预览支持保存的切镜、焦距关键帧、物体变换和显隐，以及部分刚性骨骼父子关系、网格相对形态键和 POLY 生长动画。硬件预览用 `--lit-color --backend egl`，CPU 彩色预览用 `--color`。无相机时不会自行添加机位。请检查文字省略和回退到基础网格的提示；这不是 Cycles 或完整依赖图求值。
 - 直接检查 Blender 4.5 LTS 和 5.2 的 `.blend` 文件，也可用保存的相机渲染基础网格白模、无光照彩色静帧或路径追踪 Beauty 静帧；支持未压缩和 Zstandard 压缩。彩色和 Beauty 静帧支持使用保存的渲染 UV 图层对简单的内嵌 sRGB PNG/JPEG 基础颜色贴图采样。Stage 直接读取场景，无需转成 GLB 或另配外观文件。
 - Blender 5.3 支持原始及 Zstandard 文件检查和 CPU 白模、无光照彩色预览。视频按保存机位切镜，支持单层普通空物体带动网格子物体，读取位置及可选的四元数关键帧（单位缩放、无增量变换、约束、驱动或 NLA）。网格局部顶点保持不变。支持预览范围内的两段倒角及开口无端盖圆截面三维 POLY 曲线。文字会跳过并提示。Linux GPU 视频用 `--lit-color --backend egl` 替代 `--color`。局部网格只上传一次，随姿态更新模型矩阵和阴影，使用固定预览灯，不等同于 Cycles 光照。不支持任意对象动画。较长的可信片段可用 `--extended-work`。
-- Linux Blender 5.2 光照彩色视频可用 EGL 或准入更窄的[实验性 Vulkan 源码构建路径](docs/vulkan-clay.md#saved-blender-lit-color-mp4-first-slice)读取一个[保存的太阳光](docs/native-migration.md#blender-52-saved-sun--blender-52-保存的太阳光)，使用其方向、颜色、强度和硬阴影。无可见太阳光时沿用内置预览光源，不等同于 Cycles 或 Eevee 光照。
+- Linux Blender 5.2 光照彩色视频可用 EGL 或准入更窄的[实验性 Vulkan 源码构建路径](docs/vulkan-clay.md#saved-blender-lit-color-mp4-first-slice)读取一个[保存的太阳光](docs/native-migration.md#blender-52-saved-sun--blender-52-保存的太阳光)，使用其方向、颜色、强度和硬阴影。Vulkan 路径也支持使用保存的渲染 UV 的静态不透明网格，以及符合条件的内嵌 PNG/JPEG 基色贴图。无可见太阳光时沿用内置预览光源，不等同于 Cycles 或 Eevee 光照。
 - Blender 5.2 LTS 支持本地无父级网格的有限位移关键帧，适用于 CPU 白模／彩色、Linux EGL 光照彩色、三个 CPU 数据通道和可续跑的 EXR 终稿；保留保存切镜。详细限制见[命令行手册](pages/index.md)。
 - 将 `.bfs.json` 工程导出为 GLB，并检查约定范围内的 GLB 文件。
 - 支持 `stage video --shots` 按[原生镜头表](stage/README.md)切镜。

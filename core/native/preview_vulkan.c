@@ -16,6 +16,8 @@
 #include "camera_normals_frag.h"
 #include "lit_vert.h"
 #include "lit_frag.h"
+#include "lit_texture_vert.h"
+#include "lit_texture_frag.h"
 #include "lit_shadow_vert.h"
 #include <float.h>
 #include <math.h>
@@ -155,17 +157,19 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
 
 #define VK(call) do { step = #call; result = (call); if (result != VK_SUCCESS) goto done; } while (0)
 
-typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH, RASTER_OBJECT_IDS, RASTER_CAMERA_NORMALS, RASTER_LIT } RasterMode;
+typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH, RASTER_OBJECT_IDS, RASTER_CAMERA_NORMALS,
+               RASTER_LIT, RASTER_LIT_TEXTURE } RasterMode;
 
 static const char *raster_name(RasterMode mode)
 {
-    return mode == RASTER_LIT ? "lit Color" : mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" :
+    return (mode == RASTER_LIT || mode == RASTER_LIT_TEXTURE) ? "lit Color" : mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" :
         mode == RASTER_OBJECT_IDS ? "object IDs" : mode == RASTER_CAMERA_NORMALS ? "camera normals" : "Clay";
 }
 
 static uint32_t vertex_stride(RasterMode mode)
 {
     return mode == RASTER_COLOR ? BF_VULKAN_COLOR_STRIDE :
+        mode == RASTER_LIT_TEXTURE ? BF_VULKAN_LIT_TEXTURE_STRIDE :
         mode == RASTER_CAMERA_NORMALS ? BF_VULKAN_NORMAL_STRIDE : 4;
 }
 
@@ -253,7 +257,8 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     const float *sun_radiance, void **session, char *info)
 {
     const VkBool32 is_color = mode == RASTER_COLOR;
-    const VkBool32 is_lit = mode == RASTER_LIT;
+    const VkBool32 textured_lit = mode == RASTER_LIT_TEXTURE;
+    const VkBool32 is_lit = mode == RASTER_LIT || textured_lit;
     const VkBool32 is_depth = mode == RASTER_LINEAR_DEPTH;
     const VkBool32 is_ids = mode == RASTER_OBJECT_IDS;
     const VkBool32 is_normals = mode == RASTER_CAMERA_NORMALS;
@@ -342,15 +347,15 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     VK(vkCreateFramebuffer(d, &fb_info, NULL, &s->fb));
 
     VkShaderModuleCreateInfo shader = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = is_lit ? sizeof(bf_lit_vert) : is_normals ? sizeof(bf_camera_normals_vert) :
+        .codeSize = textured_lit ? sizeof(bf_lit_texture_vert) : is_lit ? sizeof(bf_lit_vert) : is_normals ? sizeof(bf_camera_normals_vert) :
             is_ids ? sizeof(bf_object_ids_vert) : is_color ? sizeof(bf_color_vert) : sizeof(bf_clay_vert),
-        .pCode = is_lit ? bf_lit_vert : is_normals ? bf_camera_normals_vert :
+        .pCode = textured_lit ? bf_lit_texture_vert : is_lit ? bf_lit_vert : is_normals ? bf_camera_normals_vert :
             is_ids ? bf_object_ids_vert : is_color ? bf_color_vert : bf_clay_vert };
     VK(vkCreateShaderModule(d, &shader, NULL, &vert));
-    shader.codeSize = is_lit ? sizeof(bf_lit_frag) : is_normals ? sizeof(bf_camera_normals_frag) :
+    shader.codeSize = textured_lit ? sizeof(bf_lit_texture_frag) : is_lit ? sizeof(bf_lit_frag) : is_normals ? sizeof(bf_camera_normals_frag) :
         is_ids ? sizeof(bf_object_ids_frag) : is_depth ? sizeof(bf_linear_depth_frag) :
         is_color ? sizeof(bf_color_frag) : sizeof(bf_clay_frag);
-    shader.pCode = is_lit ? bf_lit_frag : is_normals ? bf_camera_normals_frag : is_ids ? bf_object_ids_frag :
+    shader.pCode = textured_lit ? bf_lit_texture_frag : is_lit ? bf_lit_frag : is_normals ? bf_camera_normals_frag : is_ids ? bf_object_ids_frag :
         is_depth ? bf_linear_depth_frag : is_color ? bf_color_frag : bf_clay_frag;
     VK(vkCreateShaderModule(d, &shader, NULL, &frag));
     VkPipelineShaderStageCreateInfo stages[] = {
@@ -385,9 +390,10 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
         attrs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
         attrs[1] = (VkVertexInputAttributeDescription){1, 0, VK_FORMAT_R32G32B32_SFLOAT, 3 * sizeof(float)};
     }
+    if (textured_lit) attrs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
     VkPipelineVertexInputStateCreateInfo input = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = (is_color || is_ids || is_normals) ? 2 : 1, .pVertexAttributeDescriptions = attrs };
+        .vertexAttributeDescriptionCount = (is_color || is_ids || is_normals || textured_lit) ? 2 : 1, .pVertexAttributeDescriptions = attrs };
     VkPipelineInputAssemblyStateCreateInfo assembly = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
     VkViewport viewport = {0, 0, (float)w, (float)h, 0, 1};
@@ -412,10 +418,13 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
         ds.depthCompareOp = VK_COMPARE_OP_LESS;
     }
     if (is_color || is_lit) {
-        VkDescriptorSetLayoutBinding images = {0, is_lit ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER :
-            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+        VkDescriptorSetLayoutBinding images[] = {
+            {0, is_lit ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+             1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}
+        };
         VkDescriptorSetLayoutCreateInfo descriptor = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = 1, .pBindings = &images };
+            .bindingCount = textured_lit ? 2 : 1, .pBindings = images };
         VK(vkCreateDescriptorSetLayout(d, &descriptor, NULL, &s->images_layout));
         layout_info.setLayoutCount = 1;
         layout_info.pSetLayouts = &s->images_layout;
@@ -535,16 +544,19 @@ static uint32_t stage_color_images(ClaySession *s, const BfVulkanColorImage *ima
     }
     vkUnmapMemory(d, s->images.memory);
     mapped = NULL;
-    VkDescriptorPoolSize storage = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
-    VkDescriptorPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &storage };
-    VK(vkCreateDescriptorPool(d, &pool, NULL, &s->images_pool));
-    VkDescriptorSetAllocateInfo allocate = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        .descriptorPool = s->images_pool, .descriptorSetCount = 1, .pSetLayouts = &s->images_layout };
-    VK(vkAllocateDescriptorSets(d, &allocate, &s->images_set));
+    if (s->mode == RASTER_COLOR) {
+        VkDescriptorPoolSize storage = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+        VkDescriptorPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &storage };
+        VK(vkCreateDescriptorPool(d, &pool, NULL, &s->images_pool));
+        VkDescriptorSetAllocateInfo allocate = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            .descriptorPool = s->images_pool, .descriptorSetCount = 1, .pSetLayouts = &s->images_layout };
+        VK(vkAllocateDescriptorSets(d, &allocate, &s->images_set));
+    }
     VkDescriptorBufferInfo buffer = {s->images.buffer, 0, size};
     VkWriteDescriptorSet write = { .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = s->images_set, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .dstSet = s->images_set, .dstBinding = s->mode == RASTER_LIT_TEXTURE,
+        .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         .pBufferInfo = &buffer };
     vkUpdateDescriptorSets(d, 1, &write, 0, NULL);
     return BF_VK_OK;
@@ -623,7 +635,7 @@ static uint32_t upload_lit(ClaySession *s, const float *vertices, uint64_t count
         vkUnmapMemory(d, s->vb.memory);
         mapped = NULL;
     }
-    s->lit_vertices = (uint32_t)(count/4);
+    s->lit_vertices = (uint32_t)(count/vertex_stride(s->mode));
     VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VK(vkBeginCommandBuffer(s->cmd, &begin));
@@ -637,7 +649,8 @@ done:
 }
 
 static uint32_t lit_session_open(uint32_t backend, uint32_t w, uint32_t h,
-    const float *vertices, uint64_t count, const double *sun, void **session, char *info)
+    const float *vertices, uint64_t count, const double *sun,
+    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
 {
     float light[16];
     double toward[3];
@@ -647,17 +660,31 @@ static uint32_t lit_session_open(uint32_t backend, uint32_t w, uint32_t h,
         snprintf(info, BF_VULKAN_INFO, "invalid saved Sun direction or radiance");
         return BF_VK_FAILED;
     }
-    if (count > BF_VULKAN_MAX_FLOATS || count % 12 || (count && !vertices) ||
-        !lit_shadow_projection(vertices, count, sun ? toward : NULL, light)) {
+    const RasterMode mode = images ? RASTER_LIT_TEXTURE : RASTER_LIT;
+    const uint32_t stride = vertex_stride(mode);
+    if (count > 1000000u * 3u * stride || count % (3 * stride) || (count && !vertices) ||
+        !lit_shadow_projection(vertices, count, stride, sun ? toward : NULL, light)) {
         snprintf(info, BF_VULKAN_INFO, "invalid lit Color world geometry");
         return BF_VK_FAILED;
     }
+    if (images) {
+        for (uint64_t i = 0; i < count; i += stride) {
+            const float id = vertices[i+6];
+            if (!isfinite(vertices[i+4]) || fabsf(vertices[i+4]) > 2e12f ||
+                !isfinite(vertices[i+5]) || fabsf(vertices[i+5]) > 2e12f ||
+                (id != 0 && (!(id >= 1 && id <= image_count) || id != (uint32_t)id || !images[(uint32_t)id-1].rgb))) {
+                snprintf(info, BF_VULKAN_INFO, "invalid lit Color corner UV or image ID");
+                return BF_VK_FAILED;
+            }
+        }
+    }
     void *raw = NULL;
-    uint32_t status = session_open(backend, w, h, RASTER_LIT, sun ? radiance : NULL, &raw, info);
+    uint32_t status = session_open(backend, w, h, mode, sun ? radiance : NULL, &raw, info);
     if (status != BF_VK_OK) return status;
     ClaySession *s = raw;
     memcpy(s->light, light, sizeof(light));
-    status = upload_lit(s, vertices, count, info);
+    if (images) status = stage_color_images(s, images, image_count, info);
+    if (status == BF_VK_OK) status = upload_lit(s, vertices, count, info);
     if (status == BF_VK_OK) *session = s;
     else bf_vulkan_session_close_v1(s);
     return status;
@@ -667,7 +694,7 @@ __attribute__((visibility("default")))
 uint32_t bf_vulkan_lit_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
     const float *vertices, uint64_t count, void **session, char *info)
 {
-    return lit_session_open(backend, w, h, vertices, count, NULL, session, info);
+    return lit_session_open(backend, w, h, vertices, count, NULL, NULL, 0, session, info);
 }
 
 __attribute__((visibility("default")))
@@ -679,7 +706,20 @@ uint32_t bf_vulkan_lit_sun_session_open_v1(uint32_t backend, uint32_t w, uint32_
         snprintf(info, BF_VULKAN_INFO, "missing saved Sun packet");
         return BF_VK_FAILED;
     }
-    return lit_session_open(backend, w, h, vertices, count, sun, session, info);
+    return lit_session_open(backend, w, h, vertices, count, sun, NULL, 0, session, info);
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_texture_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, const double *sun,
+    const BfVulkanColorImage *images, uint32_t image_count, void **session, char *info)
+{
+    if (!images || !image_count || image_count > BF_PREVIEW_TEXTURE_LIMIT) {
+        *session = NULL;
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color image table");
+        return BF_VK_FAILED;
+    }
+    return lit_session_open(backend, w, h, vertices, count, sun, images, image_count, session, info);
 }
 
 static uint32_t session_draw(void *session, const float *vertices, uint64_t count, const float *camera,
@@ -688,7 +728,7 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
     ClaySession *s = session;
     const char *mode = raster_name(s->mode);
     const VkBool32 is_color = s->mode == RASTER_COLOR;
-    const VkBool32 is_lit = s->mode == RASTER_LIT;
+    const VkBool32 is_lit = s->mode == RASTER_LIT || s->mode == RASTER_LIT_TEXTURE;
     const VkBool32 is_depth = s->mode == RASTER_LINEAR_DEPTH;
     const VkBool32 is_ids = s->mode == RASTER_OBJECT_IDS;
     const VkBool32 is_normals = s->mode == RASTER_CAMERA_NORMALS;
