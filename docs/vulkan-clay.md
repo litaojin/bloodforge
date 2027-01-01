@@ -13,6 +13,8 @@ From the checkout root, `make vulkan` builds the native CLI and optional `bin/bl
   --clay --camera Wide --time 1.5 --backend vulkan-software -o room.png
 ./bloodforge stage video core/tests/fixtures/camera-cuts-three-shot.blend \
   --clay --backend vulkan-software --time .5 --end 2.25 --width 160 --height 96 --timings -o cuts.mp4
+./bloodforge stage video examples/room/room.bfs.json \
+  --clay --camera Follow --backend vulkan-software --end .5 --timings -o room.mp4
 ```
 
 A successful run prints the output path and identifies the selected device and hardware/software mode on stderr. The CLI distinguishes a missing module, a module that cannot be loaded (for example, if `libvulkan.so.1` is absent), and a module that lacks the versioned draw ABI. These errors, unsuitable devices, and render failures leave no PNG. Existing no-clobber output rules apply. Device selection takes the first eligible enumerated device; there is no device selector in this slice.
@@ -25,9 +27,9 @@ BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json 
 python3 -m unittest discover -s core/tests -p test_vulkan_clay.py -v
 ```
 
-For MP4, run the same command with `-p test_vulkan_blend_video.py`. FFmpeg with `libx264` is needed to encode; the tests use FFprobe to independently verify timestamps and FFmpeg to decode. Set `BLENDER45_LTS`, `BLENDER52_LTS` and `BLENDER53` to the corresponding authoring executables to exercise the generated raw/Zstandard animation fixtures. Blender is not a runtime dependency.
+For MP4, run the same command with `-p 'test_vulkan_*video.py'`. FFmpeg with `libx264` is needed to encode; the tests use FFprobe to independently verify timestamps and FFmpeg to decode. Set `BLENDER45_LTS`, `BLENDER52_LTS` and `BLENDER53` to the corresponding authoring executables to exercise the generated raw/Zstandard Blender animation fixtures. Blender is not a runtime dependency.
 
-The Linux wait-failure test needs Vulkan headers (export `VULKAN_CPPFLAGS` for a job-local SDK). It forwards two real draws to llvmpipe and injects errors only into the second submission's completion waits.
+The Linux wait-failure tests need Vulkan headers (export `VULKAN_CPPFLAGS` for a job-local SDK). They forward two real draws to llvmpipe and inject errors only into the second submission's completion waits.
 
 BloodForge still prepares and tessellates geometry, clips and projects triangles, and computes flat Clay shades on the host. Vulkan rasterizes the triangle list into an offscreen RGBA8 color image with D32 reverse depth, then transfers completed pixels to a host-visible buffer. BloodForge writes RGB8 PNGs or streams RGB8 frames to FFmpeg. There is no window, surface, graphics API translation, or CPU raster fallback. Software and hardware Vulkan can differ from CPU Clay at subpixel edges and nearly equal depths.
 
@@ -41,9 +43,17 @@ The Vulkan route uses the same saved-scene admission, geometry, motion, camera c
 
 One session per clip retains the selected device, pipeline, attachments, command buffer and bounded reusable vertex/readback buffers. For changing frames the host still clips, projects and shades triangles, uploads the triangle stream anew, and waits for a completed readback before feeding FFmpeg; there is no GPU animation or pipelined readback. `--timings` reports `vulkan_init` once and `vulkan_render` for each rendered frame (host geometry work through completed readback, not GPU draw time alone). The existing static-image reuse may skip redundant draws. This is not a guarantee of a speedup over CPU Clay.
 
-A failed submission wait aborts the frame with the original Vulkan error. Unless the device is already known lost, the module makes one 100 ms fence wait to verify completion for cleanup only. If neither completion nor device loss can be established, the session and its Vulkan resources are left intact until process exit. The module keeps its loader dependency resident, and normal encoder and staging cleanup still runs.
-
 The same dimension, output-frame/pixel, projection and geometry limits apply. The shared scanline charges also count toward the clip-wide 150 million sample limit. `--extended-work` raises the cumulative limits, not the per-frame or Vulkan submission limits. Preflight reports the requested backend and scene admission only; it does not load the module, check the device or draw-time limits, or spawn FFmpeg.
+
+## Native project Clay MP4
+
+Use either `--camera NAME` or `--shots` with `--clay --backend vulkan|vulkan-software`. Named-camera video samples the same project time as CPU Clay, including subframe starts. `--shots` requires a valid shot list and frame-aligned trim endpoints; cuts and tracks sample absolute project frames, but the MP4 starts at presentation time zero. Both routes use the same project evaluator, clipping, FFmpeg/H.264 pipeline and no-clobber publication as CPU Clay. There is no project preflight or Vulkan shot cache.
+
+The clip uses one Vulkan session. Project Clay retains its per-frame scanline work limit without borrowing the `.blend` cumulative raster quota. With `--timings`, `vulkan_render` includes scene sampling through completed readback, while `bloodforge raster:` describes host geometry and work charges only, with CPU coverage and depth writes both zero. An admitted trim can still fail during a later frame or encoding; no partial MP4 is published.
+
+## Vulkan clip failure cleanup
+
+A failed submission wait aborts the frame with the original Vulkan error. Unless the device is already known lost, the module makes one 100 ms fence wait to verify completion for cleanup only. If neither completion nor device loss can be established, the session and its Vulkan resources are left intact until process exit. The module keeps its loader dependency resident, and normal encoder and staging cleanup still runs for both `.blend` and project clips.
 
 ## Render-mode boundaries
 
@@ -54,7 +64,8 @@ The dispatch starts in [`core/main.blood`](../core/main.blood), with preview opt
 | `.blend` and project Clay PNG | `render_blend_mode` in [`blend_preview.blood`](../core/blend_preview.blood) and the project's `draw_project` share `preview_fill` in [`preview_raster.blood`](../core/preview_raster.blood). Both can opt into `vulkan_clay_frame` and the Vulkan raster/readback module. |
 | `.blend` Color PNG | [`static_color.blood`](../core/static_color.blood) handles base color/packed UV sampling. CPU only. |
 | `.blend` Clay MP4 | `render_blend_video` in [`blend_video.blood`](../core/blend_video.blood) prepares saved-scene geometry and camera timelines; `publish_preview_video` in [`preview_video.blood`](../core/preview_video.blood) draws and streams RGB to FFmpeg. CPU by default, or explicit Vulkan. |
-| `.blend` Color/Layout MP4; project Clay/Layout MP4 | CPU only. |
+| Project Clay MP4 | `draw_project` in [`preview_raster.blood`](../core/preview_raster.blood) evaluates the scene for the selected camera and time. [`preview_video.blood`](../core/preview_video.blood) streams CPU or explicit Vulkan frames through the same FFmpeg pipeline. |
+| `.blend` Color/Layout MP4; project Layout MP4 | CPU only. |
 | `.blend` and project Lit Color MP4 | [`preview_egl.blood`](../core/preview_egl.blood) and [`project_preview_egl.blood`](../core/project_preview_egl.blood) submit to [`native/preview_egl.c`](../core/native/preview_egl.c), which owns OpenGL geometry, material/texture, lighting/shadow passes and readback. `egl` and `egl-software` remain unchanged; no Vulkan equivalent yet. |
 | `.blend` and project shot-list depth/normals/IDs | `publish_blend_data_pass` in [`blend_depth.blood`](../core/blend_depth.blood) and `publish_project_data` in [`project_data.blood`](../core/project_data.blood) use CPU numeric rasterization and distinct output formats (`.bdepth`, `.bnormals`, `.bids`). No Vulkan support. |
 | `.blend` Beauty PNG and `.blend`/project Finals EXR | [`blend_beauty.blood`](../core/blend_beauty.blood), [`blend_finals.blood`](../core/blend_finals.blood), and [`project_finals.blood`](../core/project_finals.blood) own scene/camera preparation, resume and publication. [`native/beauty.c`](../core/native/beauty.c) owns CPU tracing; only project shot-list Finals has the separate optional [`native/finals.cu`](../core/native/finals.cu) backend. The Clay raster module does not implement a path tracer. |
