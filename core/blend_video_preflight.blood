@@ -82,7 +82,7 @@ priv fn preflight_blend_video(path: str, move options: PreviewOptions, mut admis
     let data = blend_read(path)?
     let (input, timeline, fps, frames) = prepare_blend_video(move data, mut options, mut admission)?
     // Use the real CPU-side geometry/material preparation, even for lit
-    // Color. Do not open EGL, stage a destination, draw, or spawn FFmpeg.
+    // Color. Do not open a graphics device, stage a destination, draw, or spawn FFmpeg.
     let handle = preview_video_materials(options.color)?
     defer BeautyCpu.destroy(handle)
     let _ = blend_prepare_video_geometry(move input, options.color, false, handle, mut admission)?
@@ -92,7 +92,7 @@ priv fn preflight_blend_video(path: str, move options: PreviewOptions, mut admis
 
 priv fn stage_blend_video_preflight(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } {
     if argv.len() < 3 {
-        std.sys.Stdio.eprintln("usage: bloodforge stage preflight FILE.blend (--clay | --color | --lit-color --backend BACKEND) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
+        std.sys.Stdio.eprintln("usage: bloodforge stage preflight FILE.blend (--clay [--backend vulkan|vulkan-software] | --color | --lit-color --backend egl|egl-software) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
         return 2
     }
     let path = argv[2]
@@ -107,7 +107,11 @@ priv fn stage_blend_video_preflight(argv: Vec<str>) -> u8 needs { std.sys.Fs, st
         }
     }
     let mode = if options.egl_backend != 0 { "lit-color" } else if options.color { "color" } else { "clay" }
-    let backend = match options.egl_backend { 1 => "egl", 2 => "egl-software", _ => "cpu" }
+    let backend = match options.vulkan_backend {
+        1 => "vulkan",
+        2 => "vulkan-software",
+        _ => match options.egl_backend { 1 => "egl", 2 => "egl-software", _ => "cpu" },
+    }
     let report = BlendVideoPreflight { mode, backend }
     let admission = BlendVideoAdmission { enabled: true }
     try {

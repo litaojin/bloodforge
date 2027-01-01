@@ -74,6 +74,7 @@ priv struct BlendCameraMarker {
 priv struct BlendVideoRender {
     handle: u64
     egl: u64 = 0
+    vulkan: u64 = 0
     tracks: Vec<BlendEglTrack> = []
     morphs: Vec<BlendMorphRun> = []
     tints: Vec<BlendEglTint> = []
@@ -917,12 +918,18 @@ priv fn blend_video_frame(source: BlendVideoTimeline, options: PreviewOptions, i
         return egl_preview_frame(state.egl, camera, view, options.width, options.height)?
     }
     let raster = blend_video_raster(camera, view, options, i, mut state)?
+    if state.vulkan != 0 { return vulkan_video_frame(move raster, state.vulkan, options.vulkan_backend)? }
     move raster.frame
 }
 
 priv fn blend_video_raster(camera: PreviewCamera, view: StageMatrix, options: PreviewOptions, i: u64, mut state: BlendVideoRender)
     -> PreviewRaster needs { PreviewTextureRead, std.sys.Stdio } fails { StageError } {
-    let raster = video_raster_buffers(options, state.candidates_left)
+    let raster = if state.vulkan != 0 {
+        PreviewRaster { frame: PreviewFrame { width: options.width, height: options.height, rgb: [] },
+                        depth: [], vulkan: true, vulkan_video: true, measure: options.timings,
+                        sample_limit: std.num.min(PREVIEW_CANDIDATE_PIXELS, state.candidates_left),
+                        vulkan_scale_depth: camera.near / camera.far < std.f32.MIN_POSITIVE.to_f64() }
+    } else { video_raster_buffers(options, state.candidates_left) }
     blend_video_draw_frame(i, camera, view, options.color, mut state, mut raster) catch {
         err => {
             blend_video_work(raster, i, false)

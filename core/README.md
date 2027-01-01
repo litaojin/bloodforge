@@ -10,7 +10,7 @@ blood test
 blood check && blood lint
 ```
 
-The manifest entry is `bloodforge.main`. Run the CLI directly (no `blood run`) when consuming JSON. For the optional Linux build, see [experimental Vulkan Clay stills](../docs/vulkan-clay.md).
+The manifest entry is `bloodforge.main`. Run the CLI directly (no `blood run`) when consuming JSON. For the optional Linux build, see [experimental Vulkan Clay previews](../docs/vulkan-clay.md).
 
 ## `.bf` script
 

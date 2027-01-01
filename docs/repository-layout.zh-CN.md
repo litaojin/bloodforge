@@ -389,6 +389,8 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | 命令行回归测试：video45。 |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
+| [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模 MP4 的动画、截取、时间戳、准入及失败清理。 |
+| [`core/tests/vulkan_wait_inject.c`](../core/tests/vulkan_wait_inject.c) | 在实际 Vulkan 提交后注入等待故障，验证资源清理的安全性。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |
 
@@ -405,7 +407,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`docs/test_verify_candidate_shot.py`](../docs/test_verify_candidate_shot.py) | 命令行回归测试：verify candidate shot。 |
 | [`docs/verify-candidate-linux.py`](../docs/verify-candidate-linux.py) | 在精简环境验证解包后的 Linux 候选程序。 |
 | [`docs/verify-candidate-shot.py`](../docs/verify-candidate-shot.py) | 验证候选程序的完整镜头输出。 |
-| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧的构建、运行、数值范围和模式限制。 |
+| [`docs/vulkan-clay.md`](../docs/vulkan-clay.md) | 实验性 Vulkan 白模静帧及 `.blend` MP4 的构建、运行、数值范围和模式限制。 |
 
 ## `examples/autumn`
 
