@@ -85,15 +85,20 @@ priv fn preflight_blend_video(path: str, move options: PreviewOptions, mut admis
     // Color. Do not open a graphics device, stage a destination, draw, or spawn FFmpeg.
     let handle = preview_video_materials(options.color)?
     defer BeautyCpu.destroy(handle)
-    let _ = blend_prepare_video_geometry(move input, options.color, false, handle, mut admission,
-                                         options.color && options.vulkan_backend != 0)?
+    let prepared = blend_prepare_video_geometry(move input, options.color, false, handle, mut admission,
+                                                options.color && options.vulkan_backend != 0 && !options.vulkan_lit)?
+    if options.vulkan_lit {
+        let defaults = BlendVideoRender { handle: 0 }
+        let limit = if options.extended_work { BLEND_VIDEO_EXTENDED_GEOMETRY } else { defaults.triangles_left }
+        let _ = vulkan_lit_vertices(prepared, frames, limit)?
+    }
     BlendVideoClip { first_frame: timeline.first_frame, last_frame: timeline.first_frame + frames.to_i64() - 1,
                      width: options.width, height: options.height, frames, fps, cameras: timeline.cameras.len() }
 }
 
 priv fn stage_blend_video_preflight(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, BeautyCpu } {
     if argv.len() < 3 {
-        std.sys.Stdio.eprintln("usage: bloodforge stage preflight FILE.blend ((--clay | --color) [--backend vulkan|vulkan-software] | --lit-color --backend egl|egl-software) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
+        std.sys.Stdio.eprintln("usage: bloodforge stage preflight FILE.blend ((--clay | --color) [--backend vulkan|vulkan-software] | --lit-color --backend egl|egl-software|vulkan|vulkan-software) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
         return 2
     }
     let path = argv[2]
@@ -107,7 +112,7 @@ priv fn stage_blend_video_preflight(argv: Vec<str>) -> u8 needs { std.sys.Fs, st
             return 2
         }
     }
-    let mode = if options.egl_backend != 0 { "lit-color" } else if options.color { "color" } else { "clay" }
+    let mode = if options.egl_backend != 0 || options.vulkan_lit { "lit-color" } else if options.color { "color" } else { "clay" }
     let backend = match options.vulkan_backend {
         1 => "vulkan",
         2 => "vulkan-software",

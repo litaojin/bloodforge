@@ -89,6 +89,7 @@ priv fn vulkan_result(status: u32, backend: u32, info: [u8], mode: str = "Clay")
     if status == 10 { fail StageError { reason: "optional Vulkan module lacks the linear depth session ABI; rebuild it with make vulkan" } }
     if status == 11 { fail StageError { reason: "optional Vulkan module lacks the object IDs session ABI; rebuild it with make vulkan" } }
     if status == 12 { fail StageError { reason: "optional Vulkan module lacks the camera normals session ABI; rebuild it with make vulkan" } }
+    if status == 13 { fail StageError { reason: "optional Vulkan module lacks the lit Color session ABI; rebuild it with make vulkan" } }
     if status != 0 { fail StageError { reason: "Vulkan $mode render failed: $detail (no fallback)" } }
     move detail
 }

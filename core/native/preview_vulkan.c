@@ -12,11 +12,19 @@
 #include "object_ids_frag.h"
 #include "camera_normals_vert.h"
 #include "camera_normals_frag.h"
+#include "lit_vert.h"
+#include "lit_frag.h"
+#include "lit_shadow_vert.h"
+#include <float.h>
+#include <math.h>
 
 #define CLAY_COLOR VK_FORMAT_R8G8B8A8_UNORM
 #define CLAY_DEPTH VK_FORMAT_D32_SFLOAT
 #define COLOR_USAGE (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
 #define DEPTH_USAGE VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+#define SHADOW_USAGE (DEPTH_USAGE | VK_IMAGE_USAGE_SAMPLED_BIT)
+#define SHADOW_SIDE 2048u
+#define LIT_STAGES (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
 #define CLAY_RECOVERY_WAIT_NS UINT64_C(100000000)
 
 typedef struct {
@@ -99,7 +107,7 @@ static VkBool32 supports_image(VkPhysicalDevice p, VkFormat format, VkImageUsage
 }
 
 static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w, uint32_t h,
-    VkFormat color_format, VkPhysicalDevice *selected, VkPhysicalDeviceProperties *properties, uint32_t *family)
+    VkFormat color_format, VkBool32 lit, VkPhysicalDevice *selected, VkPhysicalDeviceProperties *properties, uint32_t *family)
 {
     uint32_t count = 0;
     VkResult r = vkEnumeratePhysicalDevices(instance, &count, NULL);
@@ -120,6 +128,9 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
             w > l->maxViewportDimensions[0] || h > l->maxViewportDimensions[1] ||
             !supports_image(p, color_format, COLOR_USAGE, w, h) ||
             !supports_image(p, CLAY_DEPTH, DEPTH_USAGE, w, h)) continue;
+        if (lit && (SHADOW_SIDE > l->maxFramebufferWidth || SHADOW_SIDE > l->maxFramebufferHeight ||
+                    SHADOW_SIDE > l->maxViewportDimensions[0] || SHADOW_SIDE > l->maxViewportDimensions[1] ||
+                    !supports_image(p, CLAY_DEPTH, SHADOW_USAGE, SHADOW_SIDE, SHADOW_SIDE))) continue;
         uint32_t queues = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(p, &queues, NULL);
         if (!queues) continue;
@@ -142,11 +153,11 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
 
 #define VK(call) do { step = #call; result = (call); if (result != VK_SUCCESS) goto done; } while (0)
 
-typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH, RASTER_OBJECT_IDS, RASTER_CAMERA_NORMALS } RasterMode;
+typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH, RASTER_OBJECT_IDS, RASTER_CAMERA_NORMALS, RASTER_LIT } RasterMode;
 
 static const char *raster_name(RasterMode mode)
 {
-    return mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" :
+    return mode == RASTER_LIT ? "lit Color" : mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" :
         mode == RASTER_OBJECT_IDS ? "object IDs" : mode == RASTER_CAMERA_NORMALS ? "camera normals" : "Clay";
 }
 
@@ -174,7 +185,13 @@ typedef struct {
     VkBool32 pending;
     RasterMode mode;
     uint8_t image_present[BF_PREVIEW_TEXTURE_LIMIT];
-    Attachment color, depth;
+    Attachment color, depth, shadow;
+    VkRenderPass shadow_pass;
+    VkFramebuffer shadow_fb;
+    VkPipeline shadow_pipeline;
+    VkSampler shadow_sampler;
+    float light[16];
+    uint32_t lit_vertices;
     HostBuffer vb, readback, images;
     uint64_t capacity;
     VkExtent3D extent;
@@ -207,11 +224,16 @@ void bf_vulkan_session_close_v1(void *session)
         vkDestroyCommandPool(d, s->pool, NULL);
         vkDestroyFence(d, s->fence, NULL);
         vkDestroyPipeline(d, s->pipeline, NULL);
+        vkDestroyPipeline(d, s->shadow_pipeline, NULL);
         vkDestroyPipelineLayout(d, s->layout, NULL);
         vkDestroyDescriptorPool(d, s->images_pool, NULL);
         vkDestroyDescriptorSetLayout(d, s->images_layout, NULL);
         vkDestroyFramebuffer(d, s->fb, NULL);
         vkDestroyRenderPass(d, s->pass, NULL);
+        vkDestroyFramebuffer(d, s->shadow_fb, NULL);
+        vkDestroyRenderPass(d, s->shadow_pass, NULL);
+        vkDestroySampler(d, s->shadow_sampler, NULL);
+        free_attachment(d, &s->shadow);
         free_host_buffer(d, &s->vb);
         free_host_buffer(d, &s->readback);
         free_host_buffer(d, &s->images);
@@ -223,10 +245,13 @@ void bf_vulkan_session_close_v1(void *session)
     free(s);
 }
 
+#include "preview_vulkan_lit.h"
+
 static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMode mode,
     void **session, char *info)
 {
     const VkBool32 is_color = mode == RASTER_COLOR;
+    const VkBool32 is_lit = mode == RASTER_LIT;
     const VkBool32 is_depth = mode == RASTER_LINEAR_DEPTH;
     const VkBool32 is_ids = mode == RASTER_OBJECT_IDS;
     const VkBool32 is_normals = mode == RASTER_CAMERA_NORMALS;
@@ -257,17 +282,18 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = is_normals ? "BloodForge Camera Normals" :
             is_ids ? "BloodForge Object IDs" : is_depth ? "BloodForge Linear Depth" :
-            is_color ? "BloodForge Color" : "BloodForge Clay",
+            is_lit ? "BloodForge Lit Color" : is_color ? "BloodForge Color" : "BloodForge Clay",
         .apiVersion = VK_API_VERSION_1_0 };
     VkInstanceCreateInfo instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app };
     VK(vkCreateInstance(&instance_info, NULL, &s->instance));
-    VK(select_device(s->instance, backend, w, h, color_format, &p, &properties, &family));
+    VK(select_device(s->instance, backend, w, h, color_format, is_lit, &p, &properties, &family));
     if (!p) {
         status = BF_VK_NO_DEVICE;
         snprintf(info, BF_VULKAN_INFO, "%s", is_ids ? "graphics queue and R32_UINT/D32_SFLOAT attachments required"
                                                      : is_depth ? "graphics queue and R32_SFLOAT/D32_SFLOAT attachments required"
                                                      : is_normals ? "graphics queue and RGBA32_SFLOAT/D32_SFLOAT attachments required"
+                                                  : is_lit ? "graphics queue and sampled D32 shadow attachment required"
                                                        : "graphics queue and offscreen color/depth formats required");
         goto done;
     }
@@ -314,14 +340,15 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     VK(vkCreateFramebuffer(d, &fb_info, NULL, &s->fb));
 
     VkShaderModuleCreateInfo shader = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = is_normals ? sizeof(bf_camera_normals_vert) :
+        .codeSize = is_lit ? sizeof(bf_lit_vert) : is_normals ? sizeof(bf_camera_normals_vert) :
             is_ids ? sizeof(bf_object_ids_vert) : is_color ? sizeof(bf_color_vert) : sizeof(bf_clay_vert),
-        .pCode = is_normals ? bf_camera_normals_vert : is_ids ? bf_object_ids_vert : is_color ? bf_color_vert : bf_clay_vert };
+        .pCode = is_lit ? bf_lit_vert : is_normals ? bf_camera_normals_vert :
+            is_ids ? bf_object_ids_vert : is_color ? bf_color_vert : bf_clay_vert };
     VK(vkCreateShaderModule(d, &shader, NULL, &vert));
-    shader.codeSize = is_normals ? sizeof(bf_camera_normals_frag) :
+    shader.codeSize = is_lit ? sizeof(bf_lit_frag) : is_normals ? sizeof(bf_camera_normals_frag) :
         is_ids ? sizeof(bf_object_ids_frag) : is_depth ? sizeof(bf_linear_depth_frag) :
         is_color ? sizeof(bf_color_frag) : sizeof(bf_clay_frag);
-    shader.pCode = is_normals ? bf_camera_normals_frag : is_ids ? bf_object_ids_frag :
+    shader.pCode = is_lit ? bf_lit_frag : is_normals ? bf_camera_normals_frag : is_ids ? bf_object_ids_frag :
         is_depth ? bf_linear_depth_frag : is_color ? bf_color_frag : bf_clay_frag;
     VK(vkCreateShaderModule(d, &shader, NULL, &frag));
     VkPipelineShaderStageCreateInfo stages[] = {
@@ -363,8 +390,15 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     VkPipelineColorBlendStateCreateInfo blend = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .attachmentCount = 1, .pAttachments = &blend_att };
     VkPipelineLayoutCreateInfo layout_info = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-    if (is_color) {
-        VkDescriptorSetLayoutBinding images = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    VkPushConstantRange matrices = {LIT_STAGES, 0, 128}; // Vulkan 1.0 guaranteed minimum
+    if (is_lit) {
+        layout_info.pushConstantRangeCount = 1;
+        layout_info.pPushConstantRanges = &matrices;
+        ds.depthCompareOp = VK_COMPARE_OP_LESS;
+    }
+    if (is_color || is_lit) {
+        VkDescriptorSetLayoutBinding images = {0, is_lit ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER :
+            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo descriptor = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
             .bindingCount = 1, .pBindings = &images };
         VK(vkCreateDescriptorSetLayout(d, &descriptor, NULL, &s->images_layout));
@@ -377,6 +411,7 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
         .pViewportState = &vp, .pRasterizationState = &rast, .pMultisampleState = &ms,
         .pDepthStencilState = &ds, .pColorBlendState = &blend, .layout = s->layout, .renderPass = s->pass };
     VK(vkCreateGraphicsPipelines(d, VK_NULL_HANDLE, 1, &pipe_info, NULL, &s->pipeline));
+    if (is_lit) VK(setup_lit_shadow(s, &pipe_info));
 
     VkCommandPoolCreateInfo pool_info = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .queueFamilyIndex = family };
@@ -523,12 +558,98 @@ uint32_t bf_vulkan_color_session_open_v1(uint32_t backend, uint32_t w, uint32_t 
     return status;
 }
 
-static uint32_t session_draw(void *session, const float *vertices, uint64_t count,
+static uint32_t submit_and_wait(ClaySession *s, char *info)
+{
+    VkDevice d = s->d;
+    VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &s->cmd };
+    VkResult result;
+    const char *step;
+    VK(vkResetFences(d, 1, &s->fence));
+    VK(vkQueueSubmit(s->queue, 1, &submit, s->fence));
+    s->pending = VK_TRUE;
+    step = "vkWaitForFences";
+    result = vkWaitForFences(d, 1, &s->fence, VK_TRUE, UINT64_MAX);
+    if (result != VK_SUCCESS) {
+        // One timed wait on the exact submission, not another unbounded idle wait.
+        VkResult recovery = result;
+        if (result != VK_ERROR_DEVICE_LOST)
+            recovery = vkWaitForFences(d, 1, &s->fence, VK_TRUE, CLAY_RECOVERY_WAIT_NS);
+        if (recovery == VK_SUCCESS || recovery == VK_ERROR_DEVICE_LOST) s->pending = VK_FALSE;
+        else {
+            snprintf(info, BF_VULKAN_INFO,
+                "%s returned VkResult %d; recovery returned VkResult %d, %s session quarantined until process exit",
+                step, (int)result, (int)recovery, raster_name(s->mode));
+            return BF_VK_QUARANTINED;
+        }
+        goto done;
+    }
+    s->pending = VK_FALSE;
+    return BF_VK_OK;
+done:
+    snprintf(info, BF_VULKAN_INFO, "%s returned VkResult %d", step, (int)result);
+    return BF_VK_FAILED;
+}
+
+static uint32_t upload_lit(ClaySession *s, const float *vertices, uint64_t count, char *info)
+{
+    void *mapped = NULL;
+    VkDevice d = s->d;
+    VkResult result;
+    const char *step;
+    if (count) {
+        VK(host_buffer(d, &s->memory, count*sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &s->vb));
+        VK(vkMapMemory(d, s->vb.memory, 0, VK_WHOLE_SIZE, 0, &mapped));
+        memcpy(mapped, vertices, count*sizeof(float));
+        if (!s->vb.coherent) {
+            VkMappedMemoryRange range = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                .memory = s->vb.memory, .size = VK_WHOLE_SIZE };
+            VK(vkFlushMappedMemoryRanges(d, 1, &range));
+        }
+        vkUnmapMemory(d, s->vb.memory);
+        mapped = NULL;
+    }
+    s->lit_vertices = (uint32_t)(count/4);
+    VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+    VK(vkBeginCommandBuffer(s->cmd, &begin));
+    record_lit_shadow(s);
+    VK(vkEndCommandBuffer(s->cmd));
+    return submit_and_wait(s, info);
+done:
+    if (mapped) vkUnmapMemory(d, s->vb.memory);
+    snprintf(info, BF_VULKAN_INFO, "%s returned VkResult %d", step, (int)result);
+    return BF_VK_FAILED;
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_session_open_v1(uint32_t backend, uint32_t w, uint32_t h,
+    const float *vertices, uint64_t count, void **session, char *info)
+{
+    float light[16];
+    *session = NULL;
+    if (count > BF_VULKAN_MAX_FLOATS || count % 12 || (count && !vertices) ||
+        !lit_shadow_projection(vertices, count, light)) {
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color world geometry");
+        return BF_VK_FAILED;
+    }
+    void *raw = NULL;
+    uint32_t status = session_open(backend, w, h, RASTER_LIT, &raw, info);
+    if (status != BF_VK_OK) return status;
+    ClaySession *s = raw;
+    memcpy(s->light, light, sizeof(light));
+    status = upload_lit(s, vertices, count, info);
+    if (status == BF_VK_OK) *session = s;
+    else bf_vulkan_session_close_v1(s);
+    return status;
+}
+
+static uint32_t session_draw(void *session, const float *vertices, uint64_t count, const float *camera,
     uint8_t *output, uint64_t output_size, char *info)
 {
     ClaySession *s = session;
     const char *mode = raster_name(s->mode);
     const VkBool32 is_color = s->mode == RASTER_COLOR;
+    const VkBool32 is_lit = s->mode == RASTER_LIT;
     const VkBool32 is_depth = s->mode == RASTER_LINEAR_DEPTH;
     const VkBool32 is_ids = s->mode == RASTER_OBJECT_IDS;
     const VkBool32 is_normals = s->mode == RASTER_CAMERA_NORMALS;
@@ -539,7 +660,7 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
         return BF_VK_FAILED;
     }
     const uint64_t pixels = (uint64_t)s->extent.width * s->extent.height;
-    if (!output || output_size != (is_normals ? 12 : (is_depth || is_ids) ? 4 : 3) * pixels ||
+    if (is_lit != (camera != NULL) || !output || output_size != (is_normals ? 12 : (is_depth || is_ids) ? 4 : 3) * pixels ||
         (count && !vertices) || count > max_floats || count % (3 * stride)) {
         snprintf(info, BF_VULKAN_INFO, "invalid %s buffer layout or dimensions", mode);
         return BF_VK_FAILED;
@@ -587,19 +708,27 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
     VK(vkBeginCommandBuffer(cmd, &begin));
     VkClearValue clear[] = {{.color.float32 = {28/255.0f, 31/255.0f, 38/255.0f, 1}}, {.depthStencil = {0, 0}}};
+    if (is_lit) {
+        clear[0] = (VkClearValue){.color.float32 = {28/255.0f, 32/255.0f, 40/255.0f, 1}};
+        clear[1].depthStencil.depth = 1;
+    }
     if (is_depth || is_normals) clear[0] = (VkClearValue){.color.float32 = {0}};
     if (is_ids) clear[0] = (VkClearValue){.color.uint32 = {0}};
     VkRenderPassBeginInfo drawing = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = s->pass, .framebuffer = s->fb,
         .renderArea = {{0, 0}, {s->extent.width, s->extent.height}}, .clearValueCount = 2, .pClearValues = clear };
     vkCmdBeginRenderPass(cmd, &drawing, VK_SUBPASS_CONTENTS_INLINE);
-    if (count) {
+    if (count || (is_lit && s->lit_vertices)) {
         const VkDeviceSize offset = 0;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->pipeline);
-        if (is_color)
+        if (is_color || is_lit)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s->layout, 0, 1, &s->images_set, 0, NULL);
+        if (is_lit) {
+            vkCmdPushConstants(cmd, s->layout, LIT_STAGES, 0, 64, camera);
+            vkCmdPushConstants(cmd, s->layout, LIT_STAGES, 64, 64, s->light);
+        }
         vkCmdBindVertexBuffers(cmd, 0, 1, &s->vb.buffer, &offset);
-        vkCmdDraw(cmd, (uint32_t)(count / stride), 1, 0, 0);
+        vkCmdDraw(cmd, is_lit ? s->lit_vertices : (uint32_t)(count / stride), 1, 0, 0);
     }
     vkCmdEndRenderPass(cmd);
     VkBufferImageCopy copy = { .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = s->extent };
@@ -611,28 +740,8 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                          0, NULL, 1, &host, 0, NULL);
     VK(vkEndCommandBuffer(cmd));
-    VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
-    VK(vkResetFences(d, 1, &s->fence));
-    VK(vkQueueSubmit(s->queue, 1, &submit, s->fence));
-    s->pending = VK_TRUE;
-    step = "vkWaitForFences";
-    result = vkWaitForFences(d, 1, &s->fence, VK_TRUE, UINT64_MAX);
-    if (result != VK_SUCCESS) {
-        // One timed wait on the exact submission, not another unbounded idle wait.
-        VkResult recovery = result;
-        if (result != VK_ERROR_DEVICE_LOST)
-            recovery = vkWaitForFences(d, 1, &s->fence, VK_TRUE, CLAY_RECOVERY_WAIT_NS);
-        if (recovery == VK_SUCCESS || recovery == VK_ERROR_DEVICE_LOST) {
-            s->pending = VK_FALSE;
-        } else {
-            snprintf(info, BF_VULKAN_INFO,
-                "%s returned VkResult %d; recovery returned VkResult %d, %s session quarantined until process exit",
-                step, (int)result, (int)recovery, mode);
-            return BF_VK_QUARANTINED;
-        }
-        goto done;
-    }
-    s->pending = VK_FALSE;
+    const uint32_t status = submit_and_wait(s, info);
+    if (status != BF_VK_OK) return status;
     VK(vkMapMemory(d, s->readback.memory, 0, VK_WHOLE_SIZE, 0, &mapped));
     mapped_memory = s->readback.memory;
     if (!s->readback.coherent) {
@@ -677,7 +786,22 @@ __attribute__((visibility("default")))
 uint32_t bf_vulkan_session_draw_v1(void *session, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, char *info)
 {
-    return session_draw(session, vertices, count, rgb, rgb_size, info);
+    return session_draw(session, vertices, count, NULL, rgb, rgb_size, info);
+}
+
+__attribute__((visibility("default")))
+uint32_t bf_vulkan_lit_session_draw_v1(void *session, const float *camera, uint64_t count,
+    uint8_t *rgb, uint64_t rgb_size, char *info)
+{
+    if (!camera || count != 16) {
+        snprintf(info, BF_VULKAN_INFO, "invalid lit Color camera matrix");
+        return BF_VK_FAILED;
+    }
+    for (uint64_t i = 0; i < count; ++i) if (!isfinite(camera[i]) || fabsf(camera[i]) > 1e20f) {
+        snprintf(info, BF_VULKAN_INFO, "lit Color camera matrix outside preview limits");
+        return BF_VK_FAILED;
+    }
+    return session_draw(session, NULL, 0, camera, rgb, rgb_size, info);
 }
 
 __attribute__((visibility("default")))
@@ -700,7 +824,7 @@ uint32_t bf_vulkan_color_v1(uint32_t backend, uint32_t w, uint32_t h,
     void *session = NULL;
     uint32_t status = bf_vulkan_color_session_open_v1(backend, w, h, images, image_count, &session, info);
     if (status != BF_VK_OK) return status;
-    status = session_draw(session, vertices, count, rgb, rgb_size, info);
+    status = session_draw(session, vertices, count, NULL, rgb, rgb_size, info);
     bf_vulkan_session_close_v1(session);
     return status;
 }

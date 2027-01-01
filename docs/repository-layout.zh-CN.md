@@ -95,6 +95,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/blend_video_camera45.blood`](../core/blend_video_camera45.blood) | 采样 4.5 相机姿态与光学参数。 |
 | [`core/blend_video_curve.blood`](../core/blend_video_curve.blood) | 准备曲线动画预览。 |
 | [`core/blend_video_preflight.blood`](../core/blend_video_preflight.blood) | 报告预览准入结果而不绘图。 |
+| [`core/blend_video_vulkan_lit.blood`](../core/blend_video_vulkan_lit.blood) | 为 Vulkan 光照视频准备符合准入的 Blender 场景。 |
 | [`core/blend_video_sun.blood`](../core/blend_video_sun.blood) | 读取保存的预览太阳光。 |
 | [`core/blend_video_tracks.blood`](../core/blend_video_tracks.blood) | 解析视频动画轨道。 |
 | [`core/blend_video_workers.blood`](../core/blend_video_workers.blood) | 调度双帧 CPU 预览。 |
@@ -124,6 +125,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | 原生预览材质定义。 |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Linux 可选 Vulkan 白模光栅化、设备选择及 RGB 像素回读。 |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Vulkan 模块的版本化接口与状态码。 |
+| [`core/native/preview_vulkan_lit.h`](../core/native/preview_vulkan_lit.h) | 配置 Vulkan 方向光和阴影渲染。 |
 | [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | 仅在显式请求时加载可执行文件旁的可选 Vulkan 模块。 |
 
 ## `core/native/shaders`
@@ -138,6 +140,9 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan 无光照彩色顶点着色器，传递反向深度及透视校正所需的 UV 数据。 |
 | [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan 计算着色器：生成摄影机射线、遍历 BVH 并计算两次反弹的光传输。 |
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | 输出以米为单位的 Vulkan 相机轴向线性深度。 |
+| [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | 用方向光阴影贴图为 Vulkan 预览像素着色。 |
+| [`core/native/shaders/lit.vert`](../core/native/shaders/lit.vert) | 为 Vulkan 光照预览的相机通道投影顶点。 |
+| [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | 将几何投影到方向光阴影贴图。 |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | 将深度测试胜出的网格 ID 写入无符号整数附件。 |
 | [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | 传递裁剪后的位置、反向深度及精确的网格定义 ID。 |
 
@@ -233,6 +238,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/fixtures/author_video_bevel_texture.py`](../core/tests/fixtures/author_video_bevel_texture.py) | 生成 video bevel texture 测试场景。 |
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | 生成 video poly 测试场景。 |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | 生成 video quad 测试场景。 |
+| [`core/tests/fixtures/author_vulkan_blend_lit.py`](../core/tests/fixtures/author_vulkan_blend_lit.py) | 生成 Vulkan 光照预览和切镜测试场景。 |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | 没有有效光源的测试场景。 |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | beauty decode exhausted 的 Blender 测试输入。 |
 | [`core/tests/fixtures/beauty-indirect.blend`](../core/tests/fixtures/beauty-indirect.blend) | 验证发光几何间接照明的测试场景。 |
@@ -406,6 +412,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | 命令行回归测试：video45。 |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | 验证 Vulkan `.blend` 深度、场景单位、切镜、首个不透明表面及失败清理。 |
+| [`core/tests/test_vulkan_blend_lit.py`](../core/tests/test_vulkan_blend_lit.py) | 验证 Vulkan `.blend` 方向光、阴影、切镜和失败清理。 |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | 验证 Vulkan `.blend` 物体 ID、保存的标签、共享网格、首个不透明表面、截取及失败清理。 |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模 MP4 的动画、截取、时间戳、准入及失败清理。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |

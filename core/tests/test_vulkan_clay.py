@@ -149,8 +149,8 @@ class VulkanClayTests(unittest.TestCase):
                 ('snapshot', FIXTURES / 'nested.bfs.json', '--color', 'unsupported native preview option'),
                 ('video', FIXTURES / 'nested.bfs.json', '--layout', 'Vulkan requires an explicit project --clay video mode'),
                 ('video', FIXTURES / 'nested.bfs.json', '--color', 'unsupported native preview option'),
-                ('video', SAVED, '--lit-color', 'Vulkan requires an explicit .blend --clay or --color video mode'),
-                ('video', SAVED, '--layout', 'Vulkan requires an explicit .blend --clay or --color video mode'),
+                ('video', FIXTURES / 'nested.bfs.json', '--lit-color', 'Vulkan requires an explicit project --clay video mode'),
+                ('video', SAVED, '--layout', 'Vulkan requires an explicit .blend --clay, --color or --lit-color video mode'),
             ):
                 with self.subTest(command=command, source=source, mode=mode):
                     result = subprocess.run([BIN, 'stage', command, source, mode, '--backend', 'vulkan',
@@ -160,6 +160,15 @@ class VulkanClayTests(unittest.TestCase):
                     self.assertIn(error, result.stderr)
                     self.assertEqual(result.stdout, '')
                     self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_vulkan_lit_refuses_legacy_save_before_loading_module(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([BIN, 'stage', 'video', SAVED, '--lit-color', '--backend', 'vulkan',
+                                     '-o', 'unused.mp4'], cwd=directory, env={'PATH': '/nonexistent'},
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+            self.assertIn('requires a Blender 5.2 save', result.stderr)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_missing_vulkan_module_fails_without_output_and_cpu_still_works(self):
         with tempfile.TemporaryDirectory() as directory:

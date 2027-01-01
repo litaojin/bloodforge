@@ -23,6 +23,10 @@
 /* Six float32 words: NDC x/y, reverse depth, then the original face's
  * signed camera-space normal (XYZ). Output is top-first RGB f32le. */
 #define BF_VULKAN_NORMALS_SESSION_OPEN "bf_vulkan_normals_session_open_v1"
+/* Immutable world-space XYZ and RGB24-as-float. Open uploads and renders the
+ * shadow map; draw takes a 16-float column-major GL-style camera matrix. */
+#define BF_VULKAN_LIT_SESSION_OPEN "bf_vulkan_lit_session_open_v1"
+#define BF_VULKAN_LIT_SESSION_DRAW "bf_vulkan_lit_session_draw_v1"
 #define BF_VULKAN_SESSION_DRAW "bf_vulkan_session_draw_v1"
 #define BF_VULKAN_SESSION_CLOSE "bf_vulkan_session_close_v1"
 #define BF_VULKAN_INFO 320
@@ -34,12 +38,14 @@ enum { BF_VK_OK = 0, BF_VK_MODULE_MISSING, BF_VK_NO_DEVICE, BF_VK_FAILED,
        BF_VK_MODULE_LOAD_FAILED, BF_VK_MODULE_BAD_ABI, BF_VK_MODULE_NO_SESSION, BF_VK_MODULE_NO_COLOR,
        /* Outstanding driver work may race ordinary process-exit destructors. */
        BF_VK_QUARANTINED, BF_VK_MODULE_NO_COLOR_SESSION, BF_VK_MODULE_NO_DEPTH_SESSION,
-       BF_VK_MODULE_NO_IDS_SESSION, BF_VK_MODULE_NO_NORMALS_SESSION };
+       BF_VK_MODULE_NO_IDS_SESSION, BF_VK_MODULE_NO_NORMALS_SESSION, BF_VK_MODULE_NO_LIT_SESSION };
 typedef uint32_t (*BfVulkanDraw)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, uint8_t *rgb, uint64_t rgb_size, char *info);
 /* A session is serial, fixed-size and bound to one device. Discard it after any failed draw. */
 typedef uint32_t (*BfVulkanSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
     void **session, char *info);
+typedef uint32_t (*BfVulkanLitSessionOpen)(uint32_t backend, uint32_t width, uint32_t height,
+    const float *vertices, uint64_t count, void **session, char *info);
 typedef uint32_t (*BfVulkanSessionDraw)(void *session, const float *vertices, uint64_t count,
     uint8_t *rgb, uint64_t rgb_size, char *info);
 typedef void (*BfVulkanSessionClose)(void *session);
