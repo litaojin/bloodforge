@@ -24,7 +24,7 @@ priv fn vulkan_normalize_depth(mut raster: PreviewRaster) fails { StageError } {
         scale *= 2.0
     }
     if low * scale < std.f32.MIN_POSITIVE.to_f64() {
-        let mode = if raster.vulkan_color { "Color" } else { "Clay" }
+        let mode = if raster.vulkan_data_pass == .ObjectIds { "object IDs" } else if raster.vulkan_color { "Color" } else { "Clay" }
         fail StageError { reason: "Vulkan $mode depth range cannot be represented with normal D32 depths; use CPU $mode" }
     }
     let stride = if raster.vulkan_color { PREVIEW_VULKAN_COLOR_STRIDE } else { 4 }
@@ -85,6 +85,7 @@ priv fn vulkan_result(status: u32, backend: u32, info: [u8], mode: str = "Clay")
     if status == 7 { fail StageError { reason: "optional Vulkan module lacks the Color snapshot ABI (bf_vulkan_color_v1); rebuild it with make vulkan" } }
     if status == 9 { fail StageError { reason: "optional Vulkan module lacks the Color video session ABI; rebuild it with make vulkan" } }
     if status == 10 { fail StageError { reason: "optional Vulkan module lacks the linear depth session ABI; rebuild it with make vulkan" } }
+    if status == 11 { fail StageError { reason: "optional Vulkan module lacks the object IDs session ABI; rebuild it with make vulkan" } }
     if status != 0 { fail StageError { reason: "Vulkan $mode render failed: $detail (no fallback)" } }
     move detail
 }

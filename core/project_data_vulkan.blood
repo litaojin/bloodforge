@@ -1,24 +1,34 @@
 namespace bloodforge
 
-priv fn vulkan_project_depth_open(options: PreviewOptions) -> u64
+priv fn vulkan_project_data_mode(pass: PreviewDataPass) -> str {
+    if pass == .ObjectIds { "object IDs" } else { "linear depth" }
+}
+
+priv fn vulkan_project_data_open(options: PreviewOptions) -> u64
     needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let handles = Vec.filled<u64>(1, 0)
     let info = Vec.filled<u8>(320, 0)
     let backend = options.vulkan_backend
-    let status = BeautyCpu.vulkan_depth_open(backend, options.width.to_u32(), options.height.to_u32(),
-                                           mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
-    let device = vulkan_result(status, backend, info.view_of(), "linear depth")?
+    let width = options.width.to_u32()
+    let height = options.height.to_u32()
+    let status = if options.data_pass == .ObjectIds {
+        BeautyCpu.vulkan_ids_open(backend, width, height, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+    } else {
+        BeautyCpu.vulkan_depth_open(backend, width, height, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+    }
+    let device = vulkan_result(status, backend, info.view_of(), vulkan_project_data_mode(options.data_pass))?
     let kind = if backend == 2 { "software" } else { "hardware" }
     std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
     handles[0]
 }
 
-priv fn vulkan_project_depth_raster(options: PreviewOptions, remaining: u64) -> PreviewRaster {
+priv fn vulkan_project_data_raster(options: PreviewOptions, camera: PreviewCamera, remaining: u64) -> PreviewRaster {
     // Reuse f64 camera-space clipping and the candidate-work charge only.
     // No CPU image or ownership buffer exists on this path.
     PreviewRaster { frame: PreviewFrame { width: options.width, height: options.height, rgb: [] },
-                    depth: [], vulkan: true, vulkan_video: true, vulkan_linear_depth: true,
-                    sample_limit: remaining, vulkan_scale_depth: true }
+                    depth: [], vulkan: true, vulkan_video: true, vulkan_data_pass: options.data_pass,
+                    sample_limit: remaining, vulkan_scale_depth: options.data_pass == .LinearDepth ||
+                        camera.near / camera.far < std.f32.MIN_POSITIVE.to_f64() }
 }
 
 priv fn prepare_vulkan_project_depth(mut raster: PreviewRaster, camera: PreviewCamera) fails { StageError } {
@@ -51,17 +61,24 @@ priv fn prepare_vulkan_project_depth(mut raster: PreviewRaster, camera: PreviewC
     raster.vulkan_precise_depths = []
 }
 
-priv fn write_vulkan_project_depth(staging: std.sys.AtomicFile, layout: DataLayout, options: PreviewOptions,
+priv fn write_vulkan_project_data(staging: std.sys.AtomicFile, layout: DataLayout, options: PreviewOptions,
                                    move raster: PreviewRaster, camera: PreviewCamera, session: u64)
     needs { BeautyCpu, std.sys.Fs } fails { StageError, std.sys.IoError } {
-    prepare_vulkan_project_depth(mut raster, camera)?
+    let ids = options.data_pass == .ObjectIds
+    if ids { vulkan_normalize_depth(mut raster)? }
+    else { prepare_vulkan_project_depth(mut raster, camera)? }
     let stride = options.width*4
     let size = stride*options.height
     let bytes = Vec.filled<u8>(size, 0)
     let info = Vec.filled<u8>(320, 0)
     let status = BeautyCpu.vulkan_frame(session, raster.vulkan_vertices.view_of(),
                                        mut bytes.items.slice_mut(0, size), mut info.items.slice_mut(0, 320))
-    let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), "linear depth")?
+    let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), vulkan_project_data_mode(options.data_pass))?
+    if ids {
+        // .bids is already top-first u32le; no PFM prefix or row reversal.
+        std.sys.AtomicFile.write_all(staging, bytes.view_of())?
+        return
+    }
     std.sys.AtomicFile.write_all(staging, layout.pfm.view_of())?
     // Vulkan ABI provides top-first little-endian binary32. PFM is bottom-first.
     let pixels = bytes.view_of()

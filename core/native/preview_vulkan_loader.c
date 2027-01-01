@@ -126,8 +126,10 @@ uint32_t bf_vulkan_color(uint32_t backend, uint32_t width, uint32_t height, uint
 #ifdef __linux__
 /* A non-null image table chooses Color, including untextured Color clips.
  * This discovery adapter can be replaced by built-in entry points. */
+typedef enum { OPEN_CLAY, OPEN_DEPTH, OPEN_IDS } RasterSessionKind;
+
 static uint32_t raster_open(uint32_t backend, uint32_t width, uint32_t height,
-    const BfVulkanColorImage *images, uint32_t image_count, int depth, uint64_t *handle, uint8_t *info)
+    const BfVulkanColorImage *images, uint32_t image_count, RasterSessionKind kind, uint64_t *handle, uint8_t *info)
 {
     *handle = 0;
     void *module = NULL;
@@ -136,18 +138,20 @@ static uint32_t raster_open(uint32_t backend, uint32_t width, uint32_t height,
     BfVulkanSessionOpen open = NULL;
     BfVulkanColorSessionOpen open_color = NULL;
     if (images) open_color = (BfVulkanColorSessionOpen)dlsym(module, BF_VULKAN_COLOR_SESSION_OPEN);
-    else open = (BfVulkanSessionOpen)dlsym(module, depth ? BF_VULKAN_DEPTH_SESSION_OPEN : BF_VULKAN_SESSION_OPEN);
+    else open = (BfVulkanSessionOpen)dlsym(module, kind == OPEN_IDS ? BF_VULKAN_IDS_SESSION_OPEN :
+        kind == OPEN_DEPTH ? BF_VULKAN_DEPTH_SESSION_OPEN : BF_VULKAN_SESSION_OPEN);
     BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_SESSION_DRAW);
     BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
     if ((!open && !open_color) || !draw || !close) {
         dlclose(module);
-        return images ? BF_VK_MODULE_NO_COLOR_SESSION : depth ? BF_VK_MODULE_NO_DEPTH_SESSION : BF_VK_MODULE_NO_SESSION;
+        return images ? BF_VK_MODULE_NO_COLOR_SESSION : kind == OPEN_IDS ? BF_VK_MODULE_NO_IDS_SESSION :
+            kind == OPEN_DEPTH ? BF_VK_MODULE_NO_DEPTH_SESSION : BF_VK_MODULE_NO_SESSION;
     }
     LoadedRasterSession *loaded = malloc(sizeof(*loaded));
     if (!loaded) {
         dlclose(module);
         snprintf((char *)info, BF_VULKAN_INFO, "unable to allocate a loaded %s session",
-                 images ? "Color" : depth ? "linear depth" : "Clay");
+                 images ? "Color" : kind == OPEN_IDS ? "object IDs" : kind == OPEN_DEPTH ? "linear depth" : "Clay");
         return BF_VK_FAILED;
     }
     *loaded = (LoadedRasterSession){ .module = module, .draw = draw, .close = close };
@@ -168,7 +172,7 @@ uint32_t bf_vulkan_open(uint32_t backend, uint32_t width, uint32_t height, uint6
 {
 #ifdef __linux__
     if (handles != 1 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
-    return raster_open(backend, width, height, NULL, 0, 0, handle, info);
+    return raster_open(backend, width, height, NULL, 0, OPEN_CLAY, handle, info);
 #else
     (void)backend; (void)width; (void)height; (void)handle; (void)handles;
     (void)info; (void)info_size;
@@ -181,7 +185,20 @@ uint32_t bf_vulkan_depth_open(uint32_t backend, uint32_t width, uint32_t height,
 {
 #ifdef __linux__
     if (handles != 1 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
-    return raster_open(backend, width, height, NULL, 0, 1, handle, info);
+    return raster_open(backend, width, height, NULL, 0, OPEN_DEPTH, handle, info);
+#else
+    (void)backend; (void)width; (void)height; (void)handle; (void)handles;
+    (void)info; (void)info_size;
+    return BF_VK_MODULE_MISSING;
+#endif
+}
+
+uint32_t bf_vulkan_ids_open(uint32_t backend, uint32_t width, uint32_t height, uint64_t *handle,
+    uint64_t handles, uint8_t *info, uint64_t info_size)
+{
+#ifdef __linux__
+    if (handles != 1 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
+    return raster_open(backend, width, height, NULL, 0, OPEN_IDS, handle, info);
 #else
     (void)backend; (void)width; (void)height; (void)handle; (void)handles;
     (void)info; (void)info_size;
@@ -210,7 +227,7 @@ uint32_t bf_vulkan_color_open(uint32_t backend, uint32_t width, uint32_t height,
         uint32_t status = collect_color_image(scene, index, images, &image_count, info);
         if (status != BF_VK_OK) return status;
     }
-    return raster_open(backend, width, height, images, image_count, 0, handle, info);
+    return raster_open(backend, width, height, images, image_count, OPEN_CLAY, handle, info);
 #else
     (void)backend; (void)width; (void)height; (void)scene; (void)ids; (void)count;
     (void)handle; (void)handles; (void)info; (void)info_size;
