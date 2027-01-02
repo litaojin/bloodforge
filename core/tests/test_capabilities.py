@@ -20,6 +20,8 @@ import unittest
 from test_blender45_inspect import BIN
 from test_vulkan_single import EMBEDDED
 
+NEW_VULKAN_MODES = ('layout-video', 'linear-depth', 'object-ids')
+
 
 class CapabilitiesTests(unittest.TestCase):
     def setUp(self):
@@ -32,7 +34,7 @@ class CapabilitiesTests(unittest.TestCase):
     def run_cli(self, *flags, binary=BIN, code=0):
         before = sorted(self.root.rglob('*'))
         p = subprocess.run([binary, 'capabilities', *flags], env=self.env, cwd=self.root,
-                           text=True, capture_output=True, timeout=65)
+                           text=True, capture_output=True, timeout=85)
         self.assertEqual(p.returncode, code, p.stderr)
         self.assertEqual(sorted(self.root.rglob('*')), before, 'probe wrote files')
         return p
@@ -64,7 +66,8 @@ class CapabilitiesTests(unittest.TestCase):
             mode = modes[key]
             self.assertEqual((mode['route'], mode['inputs'], mode['output']),
                              ('stage video --color --backend vulkan' + suffix, ['blend'], 'mp4'))
-        self.assertEqual(len(modes), 25)
+        self.assert_added_modes(modes)
+        self.assertEqual(len(modes), 31)
         for check in list(backends.values()) + [report['encoder']]:
             self.assertEqual(set(check), {'id', 'kind', 'status', 'reason', 'detail'})
             self.assertIn(check['status'], {'ready', 'unsupported', 'unverified'})
@@ -73,6 +76,20 @@ class CapabilitiesTests(unittest.TestCase):
                                         'reason', 'detail', 'input_admission'})
         self.assertTrue(all(m['input_admission'] == 'input-dependent' for m in modes.values()))
         return backends, modes, report['encoder']
+
+    def assert_added_modes(self, modes):
+        for suffix in ('', '-software'):
+            for name, inputs, output, flags in (
+                ('layout-video', ['blend', 'project'], 'mp4', '--layout'),
+                ('linear-depth', ['project-shots'], 'bdepth', '--shots --linear-depth'),
+                ('object-ids', ['project-shots'], 'bids', '--shots --object-ids'),
+            ):
+                key = (name, 'vulkan-raster' + suffix)
+                with self.subTest(mode=key):
+                    self.assertIn(key, modes, f'missing {key} readiness row')
+                    mode = modes[key]
+                    self.assertEqual((mode['route'], mode['inputs'], mode['output']),
+                                     (f'stage video {flags} --backend vulkan{suffix}', inputs, output))
 
     def test_standalone_cpu_routes_with_empty_path_and_no_vulkan(self):
         isolated = self.root / 'bloodforge'
@@ -89,8 +106,9 @@ class CapabilitiesTests(unittest.TestCase):
             self.assertEqual((backends[key]['status'], backends[key]['reason']),
                              ('unsupported', absent_reason), key)
         for key in ('vulkan-raster', 'vulkan-raster-software'):
-            self.assertEqual((modes['color-video', key]['status'], modes['color-video', key]['reason']),
-                             ('unsupported', absent_reason))
+            for route in ('color-video', *NEW_VULKAN_MODES):
+                mode = modes[route, key]
+                self.assertEqual((mode['status'], mode['reason']), ('unsupported', absent_reason), mode)
         for key in ('clay-still', 'color-still', 'beauty-still', 'linear-depth', 'camera-normals',
                     'object-ids', 'finals-sequence'):
             self.assertEqual((modes[key, 'cpu']['status'], modes[key, 'cpu']['reason']),
@@ -104,6 +122,11 @@ class CapabilitiesTests(unittest.TestCase):
         self.assertIn('ffmpeg_not_found', report.stdout)
         self.assertIn('linear-depth', report.stdout)
         self.assertIn('stage video --color --backend vulkan-software', report.stdout)
+        for suffix in ('', '-software'):
+            for name in NEW_VULKAN_MODES:
+                row = modes[name, 'vulkan-raster' + suffix]
+                self.assertIn(f"{name} [{row['backend']}; {', '.join(row['inputs'])} → {row['output']}]: "
+                              f"{row['status']} ({row['reason']}) — {row['route']}", report.stdout)
 
     def test_usage_does_not_emit_report(self):
         p = self.run_cli('--json', '--json', code=2)
@@ -374,28 +397,39 @@ class CapabilitiesTests(unittest.TestCase):
         self.assertEqual(modes['color-video', 'vulkan-raster-software']['reason'], 'ffmpeg_not_found')
         self.assertEqual(modes['color-video', 'vulkan-raster']['reason'], 'device_unavailable')
         self.assertEqual(modes['finals-frame', 'vulkan-compute-software']['status'], 'ready')
+        for route in NEW_VULKAN_MODES:
+            self.assertEqual(modes[route, 'vulkan-raster']['reason'], 'device_unavailable')
+        self.assertEqual(modes['layout-video', 'vulkan-raster-software']['reason'], 'ffmpeg_not_found')
+        for route in ('linear-depth', 'object-ids'):
+            mode = modes[route, 'vulkan-raster-software']
+            self.assertEqual((mode['status'], mode['reason']), ('ready', 'probe_verified'), mode)
+            self.assertIn('llvmpipe', mode['detail'].lower())
 
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD') and shutil.which('ffmpeg'),
                          'requires a named Mesa ICD and FFmpeg/libx264')
-    def test_software_color_video_requires_both_session_readback_and_ffmpeg(self):
+    def test_software_color_and_layout_require_session_readback_and_ffmpeg(self):
         icd = os.environ['BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD']
         self.env.update(VK_DRIVER_FILES=icd, VK_ICD_FILENAMES=icd, PATH=str(self.root))
         encoder_path = self.root / 'ffmpeg'
         encoder_path.symlink_to(shutil.which('ffmpeg'))
         _, modes, encoder = self.report()
         self.assertEqual(encoder['reason'], 'encode_verified')
-        mode = modes['color-video', 'vulkan-raster-software']
-        self.assertEqual((mode['status'], mode['reason']), ('ready', 'encode_verified'), mode)
-        self.assertIn('llvmpipe', mode['detail'].lower())
+        for route in ('color-video', 'layout-video'):
+            mode = modes[route, 'vulkan-raster-software']
+            self.assertEqual((mode['status'], mode['reason']), ('ready', 'encode_verified'), mode)
+            self.assertIn('llvmpipe', mode['detail'].lower())
         self.assertEqual(modes['color-video', 'vulkan-raster']['reason'], 'device_unavailable')
 
         encoder_path.unlink()
         encoder_path.write_text('#!/bin/sh\nexit 0\n')
         encoder_path.chmod(0o700)
-        _, modes, encoder = self.report()
+        _, failed_modes, encoder = self.report()
         self.assertEqual(encoder['reason'], 'ffmpeg_encode_failed')
-        self.assertEqual(modes['color-video', 'vulkan-raster-software']['reason'], 'ffmpeg_encode_failed')
-        self.assertEqual(modes['color-still', 'vulkan-raster-software']['status'], 'ready')
+        for route in ('color-video', 'layout-video'):
+            self.assertEqual(failed_modes[route, 'vulkan-raster-software']['reason'], 'ffmpeg_encode_failed')
+        for key, mode in modes.items():
+            if mode['output'] != 'mp4':
+                self.assertEqual(failed_modes[key], mode)
 
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD') and
                          os.getenv('BLOODFORGE_TEST_VULKAN_COLOR_PRIOR') and shutil.which('ffmpeg'),
