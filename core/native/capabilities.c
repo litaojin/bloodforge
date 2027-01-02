@@ -391,6 +391,7 @@ static uint32_t probe_raster(uint32_t lane, uint32_t backend, uint8_t *info) {
              (rgb[CENTER]==191 && rgb[CENTER+1]==191 && rgb[CENTER+2]==191))) return BF_CAP_VERIFIED;
         snprintf((char *)info,BF_VULKAN_INFO,"Vulkan triangle readback did not match its expected pixels.");
         return BF_CAP_PROBE_FAILED;
+    case BF_VK_LOADER_UNAVAILABLE:
     case BF_VK_MODULE_MISSING: case BF_VK_MODULE_LOAD_FAILED: case BF_VK_MODULE_BAD_ABI:
     case BF_VK_MODULE_NO_SESSION: case BF_VK_MODULE_NO_COLOR:
         return BF_CAP_BACKEND_UNAVAILABLE;

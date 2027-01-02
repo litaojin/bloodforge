@@ -177,6 +177,7 @@ class VulkanProjectVideoTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'linux' and FFMPEG and shutil.which('cc'),
                          'requires Linux, FFmpeg and a C compiler')
+    @unittest.skipIf(os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') == 'embedded', 'legacy direct-symbol faults')
     def test_second_submission_double_wait_failure_discards_video_without_early_teardown(self):
         self.use_software()
         (self.tools / 'ffmpeg').symlink_to(FFMPEG)
@@ -208,13 +209,16 @@ class VulkanProjectVideoTests(unittest.TestCase):
         self.assertIn('vkWaitForFences returned VkResult -1; recovery returned VkResult -2', result.stderr)
         self.assertIn('Clay session quarantined', result.stderr)
 
-    def test_invalid_cut_trim_and_missing_module_never_start_encoder(self):
+    def test_invalid_cut_trim_and_unavailable_vulkan_never_start_encoder(self):
         binary = self.root / 'bloodforge'
         shutil.copyfile(BIN, binary)
         binary.chmod(0o700)
         initial = set(self.root.iterdir())
-        for trim, diagnostic in ((('--time', '.01'), 'integer scene frames'),
-                                 ((), 'optional Vulkan module unavailable')):
+        missing = str(self.root / 'missing-icd.json')
+        self.env.update(VK_ICD_FILENAMES=missing, VK_DRIVER_FILES=missing)
+        unavailable = ('vkCreateInstance' if os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') == 'embedded'
+                       else 'optional Vulkan module unavailable')
+        for trim, diagnostic in ((('--time', '.01'), 'integer scene frames'), ((), unavailable)):
             result = self.invoke('--clay', '--shots', '--timings', *trim, binary=binary)
             self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
             self.assertIn(diagnostic, result.stderr)

@@ -3,8 +3,13 @@
 #include "capabilities.h"
 
 #ifdef __linux__
+#ifdef BF_VULKAN_EMBEDDED
+#include "vulkan_embed_revision.h"
+#else
 static int vkf_fd=-1;
-static void *vkf_module, *vkf_context;
+static void *vkf_module;
+#endif
+static void *vkf_context;
 static VkfCloseV1 *vkf_close;
 static VkfRenderV1 *vkf_render;
 static VkfRenderPointV1 *vkf_render_point;
@@ -13,10 +18,12 @@ static VkfRenderPointV1 *vkf_render_point;
 void bf_vk_finals_close(void) {
 #ifdef __linux__
     if (vkf_context) vkf_close(vkf_context);
+#ifndef BF_VULKAN_EMBEDDED
     if (vkf_module) dlclose(vkf_module);
     if (vkf_fd>=0) close(vkf_fd);
-    vkf_fd=-1;
-    vkf_context=NULL; vkf_module=NULL; vkf_close=NULL; vkf_render=NULL; vkf_render_point=NULL;
+    vkf_fd=-1; vkf_module=NULL;
+#endif
+    vkf_context=NULL; vkf_close=NULL; vkf_render=NULL; vkf_render_point=NULL;
 #endif
 }
 
@@ -24,7 +31,16 @@ static uint32_t vk_finals_open(uint32_t software,uint32_t point,uint8_t *revisio
                                uint32_t *failure) {
     *failure=BF_CAP_BACKEND_UNAVAILABLE;
 #ifdef __linux__
-    if (vkf_fd>=0 || size!=BF_VKF_REVISION || software>1 || point>1) return 0;
+    if (vkf_context || size!=BF_VKF_REVISION || software>1 || point>1) return 0;
+#ifdef BF_VULKAN_EMBEDDED
+    vkf_context=bf_vk_finals_open_embedded(software,revision,failure);
+    if (!vkf_context) return 0;
+    vkf_close=bf_vk_finals_close_v1;
+    vkf_render=bf_vk_finals_render_v1;
+    vkf_render_point=bf_vk_finals_render_point_v1;
+    memcpy(revision+BF_VKF_EMBEDDED_OFFSET,bf_vk_embed_revision,sizeof bf_vk_embed_revision);
+    return UINT32_MAX; /* No module file descriptor in the embedded build. */
+#else
     char path[4096], fdpath[64];
     const char file[]="bloodforge-vulkan-finals-v1.so";
     ssize_t len=readlink("/proc/self/exe",path,sizeof path);
@@ -66,6 +82,7 @@ static uint32_t vk_finals_open(uint32_t software,uint32_t point,uint8_t *revisio
     return (uint32_t)vkf_fd+1;
 failed:
     bf_vk_finals_close();
+#endif
 #else
     (void)software; (void)point; (void)revision; (void)size;
     fprintf(stderr,"Vulkan finals: optional module is supported only on Linux\n");

@@ -18,6 +18,7 @@ import time
 import unittest
 
 from test_blender45_inspect import BIN
+from test_vulkan_single import EMBEDDED
 
 
 class CapabilitiesTests(unittest.TestCase):
@@ -82,7 +83,8 @@ class CapabilitiesTests(unittest.TestCase):
         self.assertEqual(backends['cpu'], dict(id='cpu', kind='cpu', status='ready',
                                              reason='built_in', detail='Native CPU paths are built in.'))
         self.assertEqual(backends['cuda']['status'], 'unverified')
-        absent_reason = 'backend_unavailable' if sys.platform.startswith('linux') else 'platform_unsupported'
+        absent_reason = ('device_unavailable' if EMBEDDED else
+                         'backend_unavailable' if sys.platform.startswith('linux') else 'platform_unsupported')
         for key in ('vulkan-raster', 'vulkan-raster-software', 'vulkan-compute', 'vulkan-compute-software'):
             self.assertEqual((backends[key]['status'], backends[key]['reason']),
                              ('unsupported', absent_reason), key)
@@ -343,7 +345,7 @@ class CapabilitiesTests(unittest.TestCase):
             self.assertIsNotNone(helper_state, 'FFmpeg helper survived cancellation')
             self.assertEqual((helper_state.si_code, helper_state.si_status), (os.CLD_KILLED, signal.SIGKILL))
 
-    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD'), 'requires built modules and a named Mesa ICD')
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD'), 'requires Vulkan-enabled build and a named Mesa ICD')
     def test_installed_vulkan_backends_without_an_icd(self):
         backends, modes, _ = self.report()
         for lane in ('vulkan-raster', 'vulkan-raster-software', 'vulkan-compute', 'vulkan-compute-software'):
@@ -354,7 +356,7 @@ class CapabilitiesTests(unittest.TestCase):
             self.assertEqual(modes['color-video', key]['reason'], 'device_unavailable')
         self.assertEqual(modes['clay-still', 'cpu']['reason'], 'built_in')
 
-    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD'), 'requires built modules and a named Mesa ICD')
+    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD'), 'requires Vulkan-enabled build and a named Mesa ICD')
     def test_cpu_icd_verifies_software_and_refuses_hardware(self):
         icd = os.environ['BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD']
         self.env.update(VK_DRIVER_FILES=icd, VK_ICD_FILENAMES=icd)
@@ -398,6 +400,7 @@ class CapabilitiesTests(unittest.TestCase):
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD') and
                          os.getenv('BLOODFORGE_TEST_VULKAN_COLOR_PRIOR') and shutil.which('ffmpeg'),
                          'requires a named Mesa ICD, a pre-Color-video module and FFmpeg/libx264')
+    @unittest.skipIf(EMBEDDED, 'legacy adjacent module ABI')
     def test_older_module_can_draw_clay_video_and_color_still_but_not_color_video(self):
         icd = os.environ['BLOODFORGE_TEST_VULKAN_SOFTWARE_ICD']
         self.env.update(VK_DRIVER_FILES=icd, VK_ICD_FILENAMES=icd, PATH=str(self.root))

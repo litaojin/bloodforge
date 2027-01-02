@@ -44,7 +44,7 @@ CPU 终稿无需 GPU。仅在试用**单卡工程终稿**时，才需按 `SHA256
 
 从源码构建时，使用当前 `PATH` 上的 [Blood](https://github.com/anomalyco/blood)、Clang 16+ 和 Make。项目不锁定本地 Blood 版本，开发前也无需升级。构建后的 CLI 不需要 Python；只有编码 MP4 才需要 `PATH` 上带 `libx264` 的 FFmpeg。
 
-Linux 源码构建可选装[实验性 Vulkan 工程终稿模块](docs/vulkan-finals.md)。它可按镜头表渲染最多 64 个选定帧的可续渲序列，另有场景及计算量限制。目前仅在 Mesa llvmpipe 上验证，未验证硬件或发布包。默认仍使用 CPU。
+在 Linux 上从源码运行 `make vulkan`，可将实验性的 [Vulkan 预览](docs/vulkan-clay.md)和[可续渲的工程终稿](docs/vulkan-finals.md)编入一个 `bloodforge` 可执行文件。终稿支持镜头表中选定的 1–64 帧，另有场景及计算量限制。不需要 BloodForge 附带的模块；显式使用 Vulkan 渲染时仍需要系统加载器和驱动。默认仍使用 CPU。目前仅在 Mesa llvmpipe 上验证，尚未验证实体 GPU 或发布包。
 
 ```sh
 make

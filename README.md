@@ -45,7 +45,7 @@ Install BloodForge from https://github.com/litaojin/bloodforge/releases/tag/v0.1
 
 To build from source, use the [Blood](https://github.com/anomalyco/blood) already on your `PATH`, Clang 16+, and Make. The project does not pin a local Blood version or require upgrades before development. Running the built CLI does not require Python; only MP4 needs FFmpeg with `libx264` on `PATH`.
 
-The optional [experimental Vulkan project finals module](docs/vulkan-finals.md) is for Linux source builds. It renders resumable project shot-list sequences of up to 64 selected frames within narrow limits and has only been verified on Mesa llvmpipe, not hardware or release packages. CPU remains the default.
+The optional Linux source build, `make vulkan`, embeds experimental [Vulkan previews](docs/vulkan-clay.md) and [resumable project finals](docs/vulkan-finals.md) in one `bloodforge` executable. Finals accept 1–64 selected shot-list frames within documented scene and work limits. No BloodForge sidecar is needed; explicit Vulkan rendering still needs the system loader and driver. CPU remains the default. Verification is limited to Mesa llvmpipe; physical GPUs and release packages have not been qualified.
 
 ```sh
 make

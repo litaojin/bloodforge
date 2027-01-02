@@ -49,7 +49,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`.gitignore`](../.gitignore) | 排除虚拟环境、缓存、输出目录，以及生成的或本地的场景和视频文件。 |
 | [`CHANGELOG.md`](../CHANGELOG.md) | 记录版本里程碑和已知限制。 |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | 说明贡献流程、测试命令和不应提交的内容。 |
-| [`Makefile`](../Makefile) | 构建 CLI 或可选的 CUDA、Vulkan 模块，并运行测试。 |
+| [`Makefile`](../Makefile) | 构建普通 CLI、内嵌 Vulkan 的 Linux CLI 及开发用模块，并运行测试。 |
 | [`PLAN.md`](../PLAN.md) | 双语版本范围、验证状态及发布包验收条件。 |
 | [`README.md`](../README.md) | 默认英文首页，包含快速开始和兼容范围。 |
 | [`README.zh-CN.md`](../README.zh-CN.md) | 简体中文首页。 |
@@ -117,7 +117,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/beauty.c`](../core/native/beauty.c) | 进程内 CPU BVH 路径追踪器。 |
 | [`core/native/beauty_cuda.h`](../core/native/beauty_cuda.h) | 加载可选 CUDA 模块。 |
 | [`core/native/beauty_trace.h`](../core/native/beauty_trace.h) | CPU 和设备共用的追踪例程。 |
-| [`core/native/beauty_vulkan_finals.h`](../core/native/beauty_vulkan_finals.h) | 加载可选 Vulkan 终稿模块，记录模块标识供续跑校验。 |
+| [`core/native/beauty_vulkan_finals.h`](../core/native/beauty_vulkan_finals.h) | 将主机准备的场景数据交给 Vulkan 终稿渲染器，记录内嵌版本或旧模块的续跑标识。 |
 | [`core/native/capabilities.c`](../core/native/capabilities.c) | 限时执行 EGL 和 Vulkan 微型验证，并在内存中回读结果。 |
 | [`core/native/capabilities.h`](../core/native/capabilities.h) | 原生环境探测的内部接口。 |
 | [`core/native/cuda_abi.h`](../core/native/cuda_abi.h) | 带版本的 CUDA 模块接口。 |
@@ -128,7 +128,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | 原生预览材质定义。 |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Linux 可选 Vulkan 白模光栅化、设备选择及 RGB 像素回读。 |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Vulkan 模块的版本化接口与状态码。 |
-| [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | 仅在显式请求时加载可执行文件旁的可选 Vulkan 模块。 |
+| [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | 将显式 Vulkan 光栅请求转发给内嵌实现或可执行文件旁的旧模块。 |
 
 ## `core/native/shaders`
 
@@ -154,8 +154,11 @@ tools/            可选 Blender 交接工具及其测试
 
 | 文件 | 用途 |
 |---|---|
-| [`core/native/vulkan_finals.c`](../core/native/vulkan_finals.c) | 可选 Linux Vulkan 终稿模块：选择设备、提交计算并读回浮点结果。 |
+| [`core/native/vulkan_dispatch.h`](../core/native/vulkan_dispatch.h) | 为内嵌光栅和计算路径提供从系统加载器解析的 Vulkan 函数表。 |
+| [`core/native/vulkan_finals.c`](../core/native/vulkan_finals.c) | 可选 Linux Vulkan 终稿实现：选择设备、提交计算并读回浮点结果。 |
 | [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | 带版本的 Vulkan 终稿接口及主机与着色器的数据布局。 |
+| [`core/native/vulkan_runtime.c`](../core/native/vulkan_runtime.c) | 按需打开系统 Vulkan 加载器，跟踪无法确认完成的提交。 |
+| [`core/native/vulkan_runtime.h`](../core/native/vulkan_runtime.h) | 内嵌 Vulkan 路径共用的加载器和隔离接口。 |
 
 ## `core`（续）
 
@@ -166,7 +169,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/preview_egl.blood`](../core/preview_egl.blood) | 光照预览 EGL 渲染接口。 |
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | 透视裁剪、深度缓冲光栅化和白模面着色。 |
 | [`core/preview_video.blood`](../core/preview_video.blood) | 采样时间线，将 RGB 帧送入 FFmpeg 编码为 H.264 MP4。 |
-| [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | 缩放极端范围的倒数深度，并将白模三角形传给可选 Vulkan 模块。 |
+| [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | 缩放极端范围的倒数深度，并将三角形传给可选 Vulkan 光栅渲染器。 |
 | [`core/project_data.blood`](../core/project_data.blood) | 准备镜头表清单和数据预算。 |
 | [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | 将原生 Stage 镜头表的帧接入 Vulkan 线性深度与物体 ID 输出。 |
 | [`core/project_finals.blood`](../core/project_finals.blood) | 为 CPU 或 CUDA 终稿烘焙镜头几何。 |
@@ -192,6 +195,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/egl_shadow_check.c`](../core/tests/egl_shadow_check.c) | 验证 EGL 阴影更新。 |
 | [`core/tests/fail_depth_close.c`](../core/tests/fail_depth_close.c) | 注入数据通道关闭失败。 |
 | [`core/tests/fail_finals_decode_alloc.c`](../core/tests/fail_finals_decode_alloc.c) | 注入贴图解码分配失败。 |
+| [`core/tests/fail_project_write.c`](../core/tests/fail_project_write.c) | 仅对指定的项目深度或对象 ID 暂存文件注入写入故障。 |
 
 ## `core/tests/fixtures`
 
@@ -416,6 +420,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | 检查 Vulkan Stage 深度值、覆盖范围、帧时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | 检查 Vulkan Stage 精确物体 ID、切镜和裁剪稳定性、工作量上限及故障清理。 |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
+| [`core/tests/test_vulkan_single.py`](../core/tests/test_vulkan_single.py) | 验证单文件 Linux Vulkan CLI、按需加载、未完成提交的安全清理以及构建与续跑标识。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |
 | [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | 测试 Vulkan 内存分配上限和栅栏等待故障的注入模块。 |
@@ -493,6 +498,8 @@ tools/            可选 Blender 交接工具及其测试
 |---|---|
 | [`tools/README.md`](../tools/README.md) | 单帧 GLB 和可编辑 Blender 交接的双语指南。 |
 | [`tools/blender_handoff.py`](../tools/blender_handoff.py) | 将 Stage 工程烘焙为可编辑 `.blend` 的可选工具。 |
+| [`tools/build_vulkan.py`](../tools/build_vulkan.py) | 将着色器和原生代码编入可复现的单文件 Linux ELF，并生成终稿构建标识。 |
+| [`tools/check_vulkan.sh`](../tools/check_vulkan.sh) | 在 CI 或本机使用 lavapipe 验证独立的 Linux x86-64 Vulkan 可执行文件。 |
 
 ## `tools/tests`
 

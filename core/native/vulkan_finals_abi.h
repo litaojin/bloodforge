@@ -13,6 +13,7 @@
 #define BF_VKF_NODES (2u*BF_VKF_TRIS-1u)
 #define BF_VKF_MATS 512u
 #define BF_VKF_REVISION 128u
+#define BF_VKF_EMBEDDED_OFFSET 96u
 
 typedef struct { float p[3]; uint32_t m; float ab[4], ac[4]; } VkfTri;
 typedef struct { float lo[3]; uint32_t first; float hi[3]; uint32_t count, child[4]; } VkfNode;
@@ -40,4 +41,10 @@ typedef int VkfRenderV1(void *context, const VkfTri *, uint32_t, const VkfNode *
  * must never receive a lit packet or be opened for a job that requires one. */
 typedef int VkfRenderPointV1(void *context, const VkfTri *, uint32_t, const VkfNode *, uint32_t,
                              const VkfMat *, uint32_t, const VkfFrame *, const VkfPoint *, VkfPixel *);
+#ifdef BF_VULKAN_EMBEDDED
+void *bf_vk_finals_open_embedded(uint32_t software, uint8_t revision[BF_VKF_REVISION], uint32_t *failure);
+VkfCloseV1 bf_vk_finals_close_v1;
+VkfRenderV1 bf_vk_finals_render_v1;
+VkfRenderPointV1 bf_vk_finals_render_point_v1;
+#endif
 #endif

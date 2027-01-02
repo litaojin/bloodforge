@@ -1,5 +1,9 @@
 /* Optional headless Vulkan 1.1 compute module, isolated from raster. */
-#include <vulkan/vulkan.h>
+#define BF_VK_COMPUTE
+#include "vulkan_dispatch.h"
+#ifdef BF_VULKAN_EMBEDDED
+#include "capabilities.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +48,9 @@ static int checked(VkResult r,const char *call) {
 EXPORT void bf_vk_finals_close_v1(void *context) {
     Context *c=context;
     if (!c) return;
+#ifdef BF_VULKAN_EMBEDDED
+    if (bf_vk_is_quarantined()) return;
+#endif
     if (c->device) {
         /* Render only returns after a completed fence or device loss. */
         vkDestroyCommandPool(c->device,c->commands,NULL);
@@ -60,7 +67,7 @@ EXPORT void bf_vk_finals_close_v1(void *context) {
         }
         vkDestroyDevice(c->device,NULL);
     }
-    vkDestroyInstance(c->instance,NULL);
+    if (c->instance) vkDestroyInstance(c->instance,NULL);
     free(c);
 }
 
@@ -141,13 +148,29 @@ static void to_hex(char out[33],const uint8_t uuid[16]) {
     out[32]=0;
 }
 
+#ifdef BF_VULKAN_EMBEDDED
+void *bf_vk_finals_open_embedded(uint32_t software,uint8_t revision[BF_VKF_REVISION],uint32_t *failure) {
+    *failure=BF_CAP_DEVICE_UNAVAILABLE;
+#else
 EXPORT void *bf_vk_finals_open_v1(uint32_t software,uint8_t revision[BF_VKF_REVISION]) {
+#endif
     Context *c=calloc(1,sizeof *c);
     if (!c) return NULL;
     VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.pApplicationName="BloodForge finals",
         .apiVersion=VK_API_VERSION_1_1};
     VkInstanceCreateInfo ic={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
+#ifdef BF_VULKAN_EMBEDDED
+    char info[320];
+    if (!bf_vk_global_api(info,sizeof info)) goto dispatch_failed;
+#endif
     if (!VK(vkCreateInstance(&ic,NULL,&c->instance))) goto failed;
+#ifdef BF_VULKAN_EMBEDDED
+    if (!bf_vk_instance_api(c->instance,info,sizeof info)) {
+        if (vkDestroyInstance) vkDestroyInstance(c->instance,NULL);
+        c->instance=VK_NULL_HANDLE;
+        goto dispatch_failed;
+    }
+#endif
     uint32_t count=0, family=0;
     if (!VK(vkEnumeratePhysicalDevices(c->instance,&count,NULL))) goto failed;
     if (!count || count>64) { fprintf(stderr,"Vulkan finals: invalid physical device count %u\n",count); goto failed; }
@@ -190,6 +213,13 @@ EXPORT void *bf_vk_finals_open_v1(uint32_t software,uint8_t revision[BF_VKF_REVI
         .queueFamilyIndex=family,.queueCount=1,.pQueuePriorities=&priority};
     VkDeviceCreateInfo dc={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.queueCreateInfoCount=1,.pQueueCreateInfos=&qi};
     if (!VK(vkCreateDevice(chosen,&dc,NULL,&c->device))) goto failed;
+#ifdef BF_VULKAN_EMBEDDED
+    if (!bf_vk_device_api(c->device,info,sizeof info)) {
+        if (vkDestroyDevice) vkDestroyDevice(c->device,NULL);
+        c->device=VK_NULL_HANDLE;
+        goto dispatch_failed;
+    }
+#endif
     vkGetDeviceQueue(c->device,family,0,&c->queue);
     VkPhysicalDeviceMemoryProperties mem;
     vkGetPhysicalDeviceMemoryProperties(chosen,&mem);
@@ -218,6 +248,11 @@ EXPORT void *bf_vk_finals_open_v1(uint32_t software,uint8_t revision[BF_VKF_REVI
             software?"vulkan-software (CPU device)":"vulkan (hardware device)",p->deviceName,
             device,driver,p->apiVersion,p->driverVersion);
     return c;
+#ifdef BF_VULKAN_EMBEDDED
+dispatch_failed:
+    *failure=BF_CAP_BACKEND_UNAVAILABLE;
+    fprintf(stderr,"Vulkan finals: %s\n",info);
+#endif
 failed:
     bf_vk_finals_close_v1(c);
     return NULL;
@@ -243,10 +278,19 @@ static int dispatch(Context *c,const VkfFrame *frame,uint32_t rows) {
     VkResult result=vkWaitForFences(c->device,1,&c->fence,VK_TRUE,UINT64_C(10000000000));
     if (VK(result)) return 1;
     if (result!=VK_ERROR_DEVICE_LOST) {
+#ifdef BF_VULKAN_EMBEDDED
+        VkResult recovery=vkWaitForFences(c->device,1,&c->fence,VK_TRUE,UINT64_C(100000000));
+        if (recovery!=VK_SUCCESS && recovery!=VK_ERROR_DEVICE_LOST) {
+            fprintf(stderr,"Vulkan finals: fence recovery returned VkResult %d; submission quarantined until process exit\n",
+                    (int)recovery);
+            bf_vk_quarantine();
+        }
+#else
         /* This standalone CLI cannot destroy in-flight resources or wait
          * forever in vkDeviceWaitIdle. No frame/stdout has been published. */
         fflush(stderr);
         _Exit(1);
+#endif
     }
     return 0;
 }

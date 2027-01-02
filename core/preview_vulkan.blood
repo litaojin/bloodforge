@@ -67,7 +67,7 @@ priv fn vulkan_result(status: u32, backend: u32, info: [u8], mode: str = "Clay")
     while end < info.len() && info[end] != 0 { end += 1 }
     let detail = std.text.from_utf8_lossy(info[0..end])
     if status == 1 {
-        fail StageError { reason: "optional Vulkan module unavailable; build with make vulkan on Linux and install it beside bloodforge" }
+        fail StageError { reason: "optional Vulkan module unavailable in this build; use the Linux executable from make vulkan" }
     }
     if status == 2 {
         let kind = if backend == 2 { "software" } else { "hardware" }
@@ -77,15 +77,15 @@ priv fn vulkan_result(status: u32, backend: u32, info: [u8], mode: str = "Clay")
         fail StageError { reason: "could not load optional Vulkan module; check the executable location, module and its shared-library dependencies" }
     }
     if status == 5 {
-        fail StageError { reason: "optional Vulkan module lacks the required draw ABI (bf_vulkan_draw_v1); rebuild it with make vulkan" }
+        fail StageError { reason: "optional Vulkan module lacks the required draw ABI (bf_vulkan_draw_v1); use the executable from make vulkan" }
     }
     if status == 6 {
-        fail StageError { reason: "optional Vulkan module lacks the Clay video session ABI; rebuild it with make vulkan" }
+        fail StageError { reason: "optional Vulkan module lacks the Clay video session ABI; use the executable from make vulkan" }
     }
-    if status == 7 { fail StageError { reason: "optional Vulkan module lacks the Color snapshot ABI (bf_vulkan_color_v1); rebuild it with make vulkan" } }
-    if status == 9 { fail StageError { reason: "optional Vulkan module lacks the Color video session ABI; rebuild it with make vulkan" } }
-    if status == 11 { fail StageError { reason: "optional Vulkan module lacks the linear depth session ABI; rebuild it with make vulkan" } }
-    if status == 12 { fail StageError { reason: "optional Vulkan module lacks the object IDs session ABI; rebuild it with make vulkan" } }
+    if status == 7 { fail StageError { reason: "optional Vulkan module lacks the Color snapshot ABI (bf_vulkan_color_v1); use the executable from make vulkan" } }
+    if status == 9 { fail StageError { reason: "optional Vulkan module lacks the Color video session ABI; use the executable from make vulkan" } }
+    if status == 11 { fail StageError { reason: "optional Vulkan module lacks the linear depth session ABI; use the executable from make vulkan" } }
+    if status == 12 { fail StageError { reason: "optional Vulkan module lacks the object IDs session ABI; use the executable from make vulkan" } }
     if status != 0 { fail StageError { reason: "Vulkan $mode render failed: $detail (no fallback)" } }
     move detail
 }

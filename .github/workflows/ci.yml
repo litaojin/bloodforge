@@ -6,7 +6,7 @@ jobs:
   linux:
     name: Linux / native BloodForge
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       BLOOD_CI_VERSION: '0.0.26'
     steps:
@@ -48,11 +48,18 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP"
           install_blender() {
-            local series="$1" version="$2" digest="$3" variable="$4" archive
+            local series="$1" version="$2" digest="$3" variable="$4" archive path
+            local -a curl_opts=(--proto '=https' --proto-redir '=https' --fail --silent --show-error
+                               --location --connect-timeout 15 --max-time 240 --retry 1 --retry-max-time 30)
             archive="blender-$version-linux-x64.tar.xz"
-            curl -fsSL --retry 3 --max-time 120 \
-              "https://download.blender.org/release/Blender$series/$archive" -o "$archive"
-            printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+            path="release/Blender$series/$archive"
+            if ! curl "${curl_opts[@]}" "https://download.blender.org/$path" -o "$archive"; then
+              # Blender-listed mirror: https://projects.blender.org/infrastructure/mirror/wiki
+              printf 'Blender origin unavailable for %s; trying the UC Berkeley OCF mirror\n' "$archive" >&2
+              rm -f -- "$archive"
+              curl "${curl_opts[@]}" "https://mirrors.ocf.berkeley.edu/blender/$path" -o "$archive"
+            fi
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --strict -
             tar -xJf "$archive"
             rm "$archive"
             local blender="$RUNNER_TEMP/blender-$version-linux-x64/blender"
@@ -61,10 +68,8 @@ jobs:
           }
           install_blender 4.5 4.5.18 1109ac2261edee8d1074283ddefc6f150a7590e1d6c73ac00144ce64cc81ffad BLENDER45_LTS
           install_blender 5.2 5.2.6 cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e BLENDER52_LTS
-      - name: Verify native runtime
+      - name: Verify toolchain and fixture authors
         shell: bash
-        env:
-          BLOODFORGE_TEST_EGL: '1'
         run: |
           set -euo pipefail
           version=$(blood --version)
@@ -75,4 +80,18 @@ jobs:
             exit 1
           fi
           test -x "$BLENDER45_LTS" && test -x "$BLENDER52_LTS" || exit 1
-          make test
+      - name: Verify native runtime
+        shell: bash
+        env:
+          BLOODFORGE_TEST_EGL: '1'
+        run: make test
+      - name: Install Vulkan build and test dependencies
+        shell: bash
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev glslang-tools mesa-vulkan-drivers strace b3sum
+      - name: Verify embedded Linux Vulkan on llvmpipe
+        shell: bash
+        env:
+          BLOODFORGE_TEST_NO_LOADER_SANDBOX: docker
+        run: bash tools/check_vulkan.sh "$RUNNER_TEMP/bf-vulkan-standalone"

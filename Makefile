@@ -17,15 +17,20 @@ cuda: core
 	strip --strip-unneeded bin/bloodforge-cuda-v1.so.new
 	mv bin/bloodforge-cuda-v1.so.new bin/bloodforge-cuda-v1.so
 
-# Linux-only optional module. None of its inputs are required by core/test.
+# Linux-only opt-in. SDK headers and GLSLANG are build-time inputs only.
 GLSLANG ?= glslangValidator
+VULKAN_CC ?= $(if $(BLOOD_CC),$(BLOOD_CC),$(CC))
+VULKAN_EXE ?= $(CURDIR)/bin/bloodforge
 VULKAN_CPPFLAGS ?=
 VULKAN_LIBS ?= -l:libvulkan.so.1
 VULKAN_OUT ?= $(CURDIR)/bin
 VULKAN_GEN = $(VULKAN_OUT)/vulkan-shaders
 .PHONY: vulkan vulkan-module
-vulkan: core vulkan-module
+vulkan:
+	GLSLANG="$(GLSLANG)" VULKAN_CC="$(VULKAN_CC)" VULKAN_CPPFLAGS="$(VULKAN_CPPFLAGS)" AR="$(AR)" BLOOD="$(BLOOD)" \
+		$(PYTHON) tools/build_vulkan.py core "$(VULKAN_EXE)"
 
+# Legacy module-only targets for comparison and existing ABI fault tests.
 vulkan-module:
 	mkdir -p "$(VULKAN_GEN)"
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_clay_vert -o "$(VULKAN_GEN)/clay_vert.h" core/native/shaders/clay.vert

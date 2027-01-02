@@ -44,7 +44,7 @@ bin/bloodforge stage export examples/room/room.bfs.json -o out/room.glb
 bin/bloodforge stage inspect out/room.glb --time 1.5
 ```
 
-Project snapshots require `--camera NAME` and sample project time without selecting a shot. Clay snapshots default to CPU; explicit `--backend vulkan` and `--backend vulkan-software` use the [optional Linux Vulkan module](../docs/vulkan-clay.md) without fallback.
+Project snapshots require `--camera NAME` and sample project time without selecting a shot. Clay snapshots default to CPU; in the [optional Linux Vulkan build](../docs/vulkan-clay.md), explicit `--backend vulkan` and `--backend vulkan-software` do not fall back.
 
 For video choose either a single-camera override (ignores any validated cuts) or `--shots`. To try the latter, copy the room directory and add this top-level member to the copy of `room.bfs.json`:
 
@@ -57,7 +57,7 @@ For video choose either a single-camera override (ignores any validated cuts) or
 
 Run `bin/bloodforge stage video COPY/room.bfs.json --clay --shots --time 1 --end 3 -o out/walk.mp4` for just the second shot; omit both trims for the edit. The ordered list must cover `[0, duration × fps)` exactly once with nonempty integer ranges, existing camera names and unique IDs (`[A-Za-z_][A-Za-z0-9_-]*`). Duration and both trims in seconds must land on frames. Frame 24 samples all tracks at one second even when it opens the output. The list controls native preview, project numeric passes, project finals and camera selection for frozen GLB export.
 
-Project Clay video defaults to CPU. On Linux source builds, add `--backend vulkan` or `--backend vulkan-software` with either camera selection to use the [optional Vulkan module](../docs/vulkan-clay.md#native-project-clay-mp4), without fallback. Cuts, trims and no-clobber publication are unchanged.
+Project Clay video defaults to CPU. With the [optional Linux Vulkan build](../docs/vulkan-clay.md#native-project-clay-mp4), add `--backend vulkan` or `--backend vulkan-software` with either camera selection, without fallback. Cuts, trims and no-clobber publication are unchanged.
 
 `--clay` previews geometry and samples camera and object animation with uniform face shading. On Linux, project video also supports experimental `--lit-color --backend egl` or explicitly selected `egl-software`. It uploads mesh geometry and textures once, then samples the same camera and parent-child animation as clay. It uses the first authored directional light and first authored point light in node order (linear RGB color × intensity), plus a fixed ambient term. The directional light emits along local −Z and its world-space shadow map redraws when mesh transforms or its direction change. When neither light is present, the built-in directional light is used. Additional directionals, additional points and spots are reported and skipped; transparency, metallic and roughness shading are not evaluated. `--timings` includes transform sampling, any shadow redraw, draw and readback in each `egl_render` frame; input, preparation, static upload and encoding are measured separately.
 
@@ -333,7 +333,7 @@ Unsupported configurations and geometry-changing stacks fall back to the authore
 
 ## Project finals (source build)
 
-CPU remains the default. The separate [experimental Linux Vulkan finals module](../docs/vulkan-finals.md) supports bounded, resumable `.bfs.json --shots` sequences of up to 64 selected frames with opaque untextured solids and at most one authored point light without `range`. Point lights use hard ray shadows. Only Mesa llvmpipe software Vulkan has been verified; this does not establish hardware or release-package support. The example below uses CPU.
+CPU remains the default. The [experimental Linux Vulkan finals renderer](../docs/vulkan-finals.md) is embedded in the same `make vulkan` executable as Vulkan previews. It supports bounded, resumable `.bfs.json --shots` sequences of 1–64 selected frames with opaque untextured solids and at most one authored point light without `range`. Point lights use hard ray shadows. Only Mesa llvmpipe software Vulkan has been verified; this does not establish hardware or release-package support. The 144-frame example below uses CPU.
 
 Use a new job directory for each edit. This Night Shift example traces 144 square-pixel frames at 24 fps without Blender, EGL or FFmpeg. Four samples per pixel show the motion but can look noisy.
 
