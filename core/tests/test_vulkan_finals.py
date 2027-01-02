@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import struct
@@ -15,6 +16,7 @@ import unittest
 import test_project_finals as project_finals
 from test_blend_finals import BIN, read_exr
 
+EMBEDDED = os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') == 'embedded'
 
 @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_ICD'), 'opt in with a Mesa ICD manifest')
 class VulkanFinals(unittest.TestCase):
@@ -224,7 +226,8 @@ class VulkanFinals(unittest.TestCase):
             st = p.stat()
             return st.st_ino, st.st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest()
         before = snapshot(record), snapshot(path)
-        self.assertIn('renderer=vulkan-software-stage-solid-1:', record.read_text())
+        policy = 'stage-embedded' if EMBEDDED else 'stage-solid'
+        self.assertRegex(record.read_text(), rf'(?m)^renderer=vulkan-software-{policy}-1:[0-9a-f]{{64}}:[0-9a-f]{{64}}$')
         self.run_cli('--resume', '-o', self.out)
         self.assertEqual(before, (snapshot(record), snapshot(path)))
         for d, backend in [(cpu, 'vulkan-software'), (self.out, 'cpu')]:
@@ -238,7 +241,7 @@ class VulkanFinals(unittest.TestCase):
         self.assertEqual(original, path.read_bytes())
         self.assertEqual(before[0], snapshot(record))
         saved = record.read_bytes()
-        record.write_bytes(saved.replace(b'stage-solid-1:', b'stage-solid-2:'))
+        record.write_bytes(saved.replace(f'{policy}-1:'.encode(), f'{policy}-2:'.encode()))
         retained = snapshot(record), snapshot(path)
         self.assertIn('job mismatch', self.run_cli('--resume', '-o', self.out, code=1).stderr)
         self.assertEqual(retained, (snapshot(record), snapshot(path)))
@@ -257,10 +260,15 @@ class VulkanFinals(unittest.TestCase):
         record = (self.out / 'job.txt').read_bytes()
         fields = dict(line.split('=', 1) for line in record.decode().splitlines())
         self.assertEqual([fields[k] for k in ('fps', 'first', 'frames')], ['8', '2', '6'])
-        module = Path(BIN).resolve().with_name('bloodforge-vulkan-finals-v1.so')
         policy, code_hash, runtime = fields['renderer'].split(':')
-        self.assertEqual(policy, 'vulkan-software-stage-solid-1')
-        self.assertEqual(code_hash, digest(module.read_bytes()).decode())
+        if EMBEDDED:
+            self.assertEqual(policy, 'vulkan-software-stage-embedded-1')
+            self.assertRegex(code_hash, r'^[0-9a-f]{64}$')
+            self.assertNotEqual(code_hash, '0'*64)  # Zero is only used during the first link.
+        else:
+            self.assertEqual(policy, 'vulkan-software-stage-solid-1')
+            module = Path(BIN).resolve().with_name('bloodforge-vulkan-finals-v1.so')
+            self.assertEqual(code_hash, digest(module.read_bytes()).decode())
         self.assertRegex(runtime, r'^[0-9a-f]{64}$')
         self.assertIn(fields['renderer'], p.stderr)
         self.assertRegex(p.stderr, r'device_uuid=[0-9a-f]{32} driver_uuid=[0-9a-f]{32}')
@@ -271,14 +279,18 @@ class VulkanFinals(unittest.TestCase):
             self.assertEqual(tags['bfRowsBlake3'], ('string', digest(path.read_bytes()[-(8+12*w)*h:])))
             self.assertEqual(tags['bfJob'], ('string', job))
 
-        # A different recorded runtime cannot reuse even an intact prefix.
+        # Neither a different recorded build/module nor a different runtime
+        # can reuse even an intact prefix.
         record_path = self.out / 'job.txt'
-        record_path.write_bytes(record.replace(runtime.encode(), b'0'*64))
-        keep = self.retained_files(self.out)
-        p = self.run_cli('--time', '.25', '--resume', '-o', self.out, code=1)
-        self.assertIn('job mismatch', p.stderr)
-        self.assertNotIn('completed compute/fence/readback', p.stderr)
-        self.assertEqual(keep, self.retained_files(self.out))
+        for which, renderer in [('build', f'{policy}:{"0"*64}:{runtime}'),
+                                ('runtime', f'{policy}:{code_hash}:{"0"*64}')]:
+            with self.subTest(which=which):
+                record_path.write_bytes(record.replace(fields['renderer'].encode(), renderer.encode()))
+                keep = self.retained_files(self.out)
+                p = self.run_cli('--time', '.25', '--resume', '-o', self.out, code=1)
+                self.assertIn('job mismatch', p.stderr)
+                self.assertNotIn('completed compute/fence/readback', p.stderr)
+                self.assertEqual(keep, self.retained_files(self.out))
 
     def test_hdr_indirect_and_primary_miss(self):
         self.geom.write_text(self.geom.read_text().replace('Back 7 7', 'Back 6 6'))
@@ -505,6 +517,7 @@ class VulkanFinals(unittest.TestCase):
         self.assertEqual(json.loads(self.run_cli('--probe').stdout)['frames'], 8)
 
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_UNLIT_CORE'), 'requires frozen unlit CLI and adjacent module')
+    @unittest.skipIf(EMBEDDED, 'legacy adjacent module compatibility')
     def test_frozen_unlit_module_and_checkpoint_compatibility(self):
         legacy = Path(os.environ['BLOODFORGE_TEST_VULKAN_UNLIT_CORE'])
         mixed = self.root / 'new-core-old-module' / 'bloodforge'
@@ -540,6 +553,7 @@ class VulkanFinals(unittest.TestCase):
         self.assertNotIn('device_uuid=', p.stderr)
         self.assertFalse(refused.exists())
 
+    @unittest.skipIf(EMBEDDED, 'legacy module load and ABI failures')
     def test_module_missing_invalid_and_abi(self):
         exe = self.root / 'portable' / 'bloodforge'
         exe.parent.mkdir()
@@ -567,6 +581,7 @@ class VulkanFinals(unittest.TestCase):
                     module.unlink()
 
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_RETILE_SO'), 'requires alternative tile module')
+    @unittest.skipIf(EMBEDDED, 'legacy module identity (embedded: test_vulkan_single)')
     def test_odd_dimensions_and_tiling_identity(self):
         self.args[self.args.index('--width')+1] = '65'
         self.args[self.args.index('--height')+1] = '67'
@@ -587,26 +602,48 @@ class VulkanFinals(unittest.TestCase):
         size = (8+12*65)*67
         self.assertEqual(orig.read_bytes()[-size:], retile.read_bytes()[-size:])
 
-    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_FAULT_SO'), 'requires preload fault shim')
+    def fault_environment(self):
+        if not EMBEDDED:
+            shim = os.getenv('BLOODFORGE_TEST_VULKAN_FAULT_SO')
+            if not shim:
+                self.skipTest('set BLOODFORGE_TEST_VULKAN_FAULT_SO for legacy direct-symbol faults')
+            return dict(self.env, LD_PRELOAD=shim)
+
+        real = os.getenv('BLOODFORGE_TEST_REAL_VULKAN_LOADER')
+        if not real:
+            self.skipTest('set BLOODFORGE_TEST_REAL_VULKAN_LOADER for embedded proc-table faults')
+        self.assertTrue(Path(real).is_absolute() and Path(real).is_file(), real)
+        proxy = self.root / 'libvulkan.so.1'
+        subprocess.run([*shlex.split(os.getenv('CC', 'cc')), '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                        '-Wl,-soname,libvulkan.so.1', '-DBF_TEST_EMBEDDED=1',
+                        *shlex.split(os.getenv('VULKAN_CPPFLAGS', '')),
+                        Path(__file__).with_name('vulkan_finals_faults.c'), '-ldl', '-o', proxy], check=True)
+        paths = [str(self.root)]
+        if self.env.get('LD_LIBRARY_PATH'):
+            paths.append(self.env['LD_LIBRARY_PATH'])
+        return dict(self.env, LD_LIBRARY_PATH=os.pathsep.join(paths), BF_TEST_REAL_VULKAN_LOADER=real)
+
     def test_limits_and_failed_dispatch_never_publish_frame(self):
-        shim = os.environ['BLOODFORGE_TEST_VULKAN_FAULT_SO']
+        fault_env = self.fault_environment()
         for fault, expected in [('limit', 'storage buffer range'), ('allocation', 'storage allocation exceeds'),
                                 ('timeout', '(timeout)'), ('lost', '(device lost)')]:
             with self.subTest(fault=fault):
                 out = self.root / fault
-                env = dict(self.env, LD_PRELOAD=shim, BF_TEST_VKF_FAULT=fault)
-                self.assertIn(expected, self.run_cli('-o', out, env=env, code=1).stderr)
+                env = dict(fault_env, BF_TEST_VKF_FAULT=fault)
+                p = self.run_cli('-o', out, env=env, code=1)
+                self.assertIn(expected, p.stderr)
                 if fault in ('limit', 'allocation'):
                     self.assertFalse(out.exists())
                 else:
+                    self.assertIn(f'injected {fault} after real fence 1', p.stderr)
                     self.assertEqual({p.name for p in out.iterdir()}, {'job.txt', '.job.txt.lock'})
                     checkpoint = (out / 'job.txt').read_bytes()
                     self.run_cli('--resume', '-o', out)
                     self.assertEqual(checkpoint, (out / 'job.txt').read_bytes())
                     self.assertEqual(read_exr(out / 'frame-000000.exr')[:2], (64, 64))
 
-    @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_FAULT_SO'), 'requires preload fault shim')
     def test_late_fence_fault_preserves_only_completed_frames(self):
+        fault_env = self.fault_environment()
         self.sequence_fixture(point=True)
         full = self.root / 'full'
         p = self.run_cli('-o', full)
@@ -616,8 +653,7 @@ class VulkanFinals(unittest.TestCase):
         for fault, reason in [('timeout', '(timeout)'), ('lost', '(device lost)')]:
             with self.subTest(fault=fault):
                 out = self.root / fault
-                env = dict(self.env, LD_PRELOAD=os.environ['BLOODFORGE_TEST_VULKAN_FAULT_SO'],
-                           BF_TEST_VKF_FAULT=fault, BF_TEST_VKF_WAIT_AT=wait)
+                env = dict(fault_env, BF_TEST_VKF_FAULT=fault, BF_TEST_VKF_WAIT_AT=wait)
                 p = self.run_cli('-o', out, env=env, code=1)
                 self.assertIn(f'injected {fault} after real fence {wait}', p.stderr)
                 self.assertIn(reason, p.stderr)

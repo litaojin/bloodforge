@@ -10,7 +10,7 @@ blood test
 blood check && blood lint
 ```
 
-The manifest entry is `bloodforge.main`. Run the CLI directly (no `blood run`) when consuming JSON. For the optional Linux build, see [experimental Vulkan Clay and unlit Color previews](../docs/vulkan-clay.md).
+The manifest entry is `bloodforge.main`. Run the CLI directly (no `blood run`) when consuming JSON. `make vulkan` builds the optional single-file Linux CLI with [experimental Vulkan previews](../docs/vulkan-clay.md) and [resumable project finals sequences](../docs/vulkan-finals.md). `make core` and `make test` continue to build the ordinary CLI without the Vulkan SDK.
 
 ## `.bf` script
 

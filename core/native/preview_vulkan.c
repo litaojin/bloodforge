@@ -1,4 +1,4 @@
-#include <vulkan/vulkan.h>
+#include "vulkan_dispatch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,7 +191,7 @@ void bf_vulkan_session_close_v1(void *session)
 {
     ClaySession *s = session;
     // An unconfirmed submission owns all these resources until process exit.
-    // The module pins its loader dependency; Vulkan uses no application callbacks
+    // The loader remains resident; Vulkan uses no application callbacks
     // or borrowed frame memory (the vertices were copied before submission).
     if (!s || s->pending) return;
     VkDevice d = s->d;
@@ -242,7 +242,7 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     VkShaderModule vert = VK_NULL_HANDLE, frag = VK_NULL_HANDLE;
     uint32_t status = BF_VK_FAILED;
     VkResult result;
-    const char *step;
+    const char *step = NULL;
 
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = is_ids ? "BloodForge Object IDs" : is_depth ? "BloodForge Linear Depth" :
@@ -250,12 +250,24 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
         .apiVersion = VK_API_VERSION_1_0 };
     VkInstanceCreateInfo instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app };
+#ifdef BF_VULKAN_EMBEDDED
+    if (!bf_vk_global_api(info, BF_VULKAN_INFO)) { status = BF_VK_LOADER_UNAVAILABLE; goto done; }
+#endif
     step = "vkCreateInstance(&instance_info, NULL, &s->instance)";
     result = vkCreateInstance(&instance_info, NULL, &s->instance);
     if (result != VK_SUCCESS) {
         if (result == VK_ERROR_INCOMPATIBLE_DRIVER) status = BF_VK_NO_DRIVER;
         goto done;
     }
+#ifdef BF_VULKAN_EMBEDDED
+    if (!bf_vk_instance_api(s->instance, info, BF_VULKAN_INFO)) {
+        status = BF_VK_LOADER_UNAVAILABLE;
+        step = NULL;
+        if (vkDestroyInstance) vkDestroyInstance(s->instance, NULL);
+        s->instance = VK_NULL_HANDLE;
+        goto done;
+    }
+#endif
     VK(select_device(s->instance, backend, w, h, color_format, &p, &properties, &family));
     if (!p) {
         status = BF_VK_NO_DEVICE;
@@ -270,6 +282,15 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
     VkDeviceCreateInfo dinfo = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &qinfo };
     VK(vkCreateDevice(p, &dinfo, NULL, &s->d));
+#ifdef BF_VULKAN_EMBEDDED
+    if (!bf_vk_device_api(s->d, info, BF_VULKAN_INFO)) {
+        status = BF_VK_LOADER_UNAVAILABLE;
+        step = NULL;
+        if (vkDestroyDevice) vkDestroyDevice(s->d, NULL);
+        s->d = VK_NULL_HANDLE;
+        goto done;
+    }
+#endif
     d = s->d;
     vkGetDeviceQueue(d, family, 0, &s->queue);
     vkGetPhysicalDeviceMemoryProperties(p, &s->memory);
@@ -388,7 +409,7 @@ done:
         vkDestroyShaderModule(d, vert, NULL);
         vkDestroyShaderModule(d, frag, NULL);
     }
-    if (status == BF_VK_FAILED || status == BF_VK_NO_DRIVER)
+    if (step && (status == BF_VK_FAILED || status == BF_VK_NO_DRIVER))
         snprintf(info, BF_VULKAN_INFO, "%s returned VkResult %d", step, (int)result);
     if (status != BF_VK_OK) bf_vulkan_session_close_v1(s);
     return status;

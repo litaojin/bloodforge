@@ -161,6 +161,7 @@ class VulkanClayTests(unittest.TestCase):
                     self.assertEqual(result.stdout, '')
                     self.assertEqual(list(Path(directory).iterdir()), [])
 
+    @unittest.skipIf(os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') == 'embedded', 'legacy module absence')
     def test_missing_vulkan_module_fails_without_output_and_cpu_still_works(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -178,6 +179,7 @@ class VulkanClayTests(unittest.TestCase):
                              SAVED_PNG_SHA256)
 
     @unittest.skipUnless(sys.platform == 'linux' and CC, 'requires Linux and a C compiler')
+    @unittest.skipIf(os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') == 'embedded', 'legacy module load failure')
     def test_vulkan_module_with_missing_dependency_reports_load_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -190,6 +192,7 @@ class VulkanClayTests(unittest.TestCase):
                 'could not load optional Vulkan module', remove_after_link=dependency)
 
     @unittest.skipUnless(sys.platform == 'linux' and CC, 'requires Linux and a C compiler')
+    @unittest.skipIf(os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') == 'embedded', 'legacy module ABI')
     def test_vulkan_module_without_draw_symbol_reports_abi_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             self.check_vulkan_module_failure(
@@ -366,7 +369,7 @@ class VulkanClayTests(unittest.TestCase):
                     self.assertEqual(result.stdout, '')
                     self.assertEqual(set(root.iterdir()), initial)
 
-    def test_project_vulkan_missing_module_and_no_clobber(self):
+    def test_project_vulkan_no_clobber_and_legacy_missing_module(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             scene = self.project(root, 'box Box 1 1 1\nmove Box 0 0 -3\n')
@@ -375,11 +378,12 @@ class VulkanClayTests(unittest.TestCase):
             binary.chmod(0o700)
             original = set(root.iterdir())
             args = ('--clay', '--camera', 'Cam')
-            result = self.run_snapshot(root, *args, '--backend', 'vulkan-software', binary=binary, source=scene)
-            self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn('optional Vulkan module unavailable', result.stderr)
-            self.assertEqual(result.stdout, '')
-            self.assertEqual(set(root.iterdir()), original)
+            if os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') != 'embedded':
+                result = self.run_snapshot(root, *args, '--backend', 'vulkan-software', binary=binary, source=scene)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('optional Vulkan module unavailable', result.stderr)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(set(root.iterdir()), original)
 
             output = root / 'still.png'
             for dangling in (False, True):

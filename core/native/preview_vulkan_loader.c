@@ -18,13 +18,19 @@ typedef struct {
 } LoadedRasterSession;
 
 /* The CLI runs one serial Vulkan render, without fallback. */
+#ifdef BF_VULKAN_EMBEDDED
+#include "vulkan_runtime.h"
+#define mark_quarantined() bf_vk_quarantine()
+#define is_quarantined() bf_vk_is_quarantined()
+#define RESOLVE(module, type, name) (name)
+static void close_module(void *module) { (void)module; }
+static uint32_t open_module(void **out) { *out = NULL; return BF_VK_OK; }
+#else
 static int quarantined;
-
-static void release_module(void *module, uint32_t status)
-{
-    if (status == BF_VK_QUARANTINED) quarantined = 1;
-    if (!quarantined) dlclose(module);
-}
+#define mark_quarantined() (quarantined = 1)
+#define is_quarantined() quarantined
+#define RESOLVE(module, type, name) ((type)dlsym(module, #name))
+static void close_module(void *module) { dlclose(module); }
 
 static uint32_t open_module(void **out)
 {
@@ -47,6 +53,8 @@ static uint32_t open_module(void **out)
     return BF_VK_OK;
 }
 
+#endif
+
 /* The caller checks the one-based index; duplicate references are free. */
 static uint32_t collect_color_image(uint64_t scene, uint32_t index, BfVulkanColorImage *images,
     uint32_t *image_count, uint8_t *info)
@@ -63,6 +71,12 @@ static uint32_t collect_color_image(uint64_t scene, uint32_t index, BfVulkanColo
     if (*image_count < index) *image_count = index;
     return BF_VK_OK;
 }
+
+static void release_module(void *module, uint32_t status)
+{
+    if (status == BF_VK_QUARANTINED) mark_quarantined();
+    if (!is_quarantined()) close_module(module);
+}
 #endif
 
 uint32_t bf_vulkan_clay(uint32_t backend, uint32_t width, uint32_t height,
@@ -74,7 +88,7 @@ uint32_t bf_vulkan_clay(uint32_t backend, uint32_t width, uint32_t height,
     void *module = NULL;
     uint32_t status = open_module(&module);
     if (status != BF_VK_OK) return status;
-    BfVulkanDraw draw = (BfVulkanDraw)dlsym(module, BF_VULKAN_RENDER);
+    BfVulkanDraw draw = RESOLVE(module, BfVulkanDraw, bf_vulkan_draw_v1);
     status = draw ? draw(backend, width, height, vertices, count, rgb, rgb_size,
                          (char *)info) : BF_VK_MODULE_BAD_ABI;
     release_module(module, status);
@@ -111,7 +125,7 @@ uint32_t bf_vulkan_color(uint32_t backend, uint32_t width, uint32_t height, uint
     void *module = NULL;
     uint32_t status = open_module(&module);
     if (status != BF_VK_OK) return status;
-    BfVulkanColor draw = (BfVulkanColor)dlsym(module, BF_VULKAN_COLOR);
+    BfVulkanColor draw = RESOLVE(module, BfVulkanColor, bf_vulkan_color_v1);
     status = draw ? draw(backend, width, height, vertices, count, images, image_count,
                          rgb, rgb_size, (char *)info) : BF_VK_MODULE_NO_COLOR;
     release_module(module, status);
@@ -137,19 +151,20 @@ static uint32_t raster_open(uint32_t backend, uint32_t width, uint32_t height,
     if (status != BF_VK_OK) return status;
     BfVulkanSessionOpen open = NULL;
     BfVulkanColorSessionOpen open_color = NULL;
-    if (images) open_color = (BfVulkanColorSessionOpen)dlsym(module, BF_VULKAN_COLOR_SESSION_OPEN);
-    else open = (BfVulkanSessionOpen)dlsym(module, kind == OPEN_IDS ? BF_VULKAN_IDS_SESSION_OPEN :
-        kind == OPEN_DEPTH ? BF_VULKAN_DEPTH_SESSION_OPEN : BF_VULKAN_SESSION_OPEN);
-    BfVulkanSessionDraw draw = (BfVulkanSessionDraw)dlsym(module, BF_VULKAN_SESSION_DRAW);
-    BfVulkanSessionClose close = (BfVulkanSessionClose)dlsym(module, BF_VULKAN_SESSION_CLOSE);
+    if (images) open_color = RESOLVE(module, BfVulkanColorSessionOpen, bf_vulkan_color_session_open_v1);
+    else if (kind == OPEN_IDS) open = RESOLVE(module, BfVulkanSessionOpen, bf_vulkan_ids_session_open_v1);
+    else if (kind == OPEN_DEPTH) open = RESOLVE(module, BfVulkanSessionOpen, bf_vulkan_depth_session_open_v1);
+    else open = RESOLVE(module, BfVulkanSessionOpen, bf_vulkan_session_open_v1);
+    BfVulkanSessionDraw draw = RESOLVE(module, BfVulkanSessionDraw, bf_vulkan_session_draw_v1);
+    BfVulkanSessionClose close = RESOLVE(module, BfVulkanSessionClose, bf_vulkan_session_close_v1);
     if ((!open && !open_color) || !draw || !close) {
-        dlclose(module);
+        close_module(module);
         return images ? BF_VK_MODULE_NO_COLOR_SESSION : kind == OPEN_IDS ? BF_VK_MODULE_NO_IDS_SESSION :
             kind == OPEN_DEPTH ? BF_VK_MODULE_NO_DEPTH_SESSION : BF_VK_MODULE_NO_SESSION;
     }
     LoadedRasterSession *loaded = malloc(sizeof(*loaded));
     if (!loaded) {
-        dlclose(module);
+        close_module(module);
         snprintf((char *)info, BF_VULKAN_INFO, "unable to allocate a loaded %s session",
                  images ? "Color" : kind == OPEN_IDS ? "object IDs" : kind == OPEN_DEPTH ? "linear depth" : "Clay");
         return BF_VK_FAILED;
@@ -242,7 +257,7 @@ uint32_t bf_vulkan_frame(uint64_t handle, const float *vertices, uint64_t count,
     LoadedRasterSession *loaded = (LoadedRasterSession *)(uintptr_t)handle;
     if (!loaded || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
     uint32_t status = loaded->draw(loaded->session, vertices, count, rgb, rgb_size, (char *)info);
-    if (status == BF_VK_QUARANTINED) quarantined = 1;
+    if (status == BF_VK_QUARANTINED) mark_quarantined();
     return status;
 #else
     (void)handle; (void)vertices; (void)count; (void)rgb; (void)rgb_size;
@@ -257,7 +272,7 @@ void bf_vulkan_close(uint64_t handle)
     LoadedRasterSession *loaded = (LoadedRasterSession *)(uintptr_t)handle;
     if (!loaded) return;
     loaded->close(loaded->session);
-    if (!quarantined) dlclose(loaded->module);
+    if (!is_quarantined()) close_module(loaded->module);
     free(loaded);
 #else
     (void)handle;
@@ -270,6 +285,9 @@ void bf_vulkan_close(uint64_t handle)
 void bf_vulkan_exit_if_quarantined(void)
 {
 #ifdef __linux__
-    if (quarantined) _Exit(1);
+    if (is_quarantined()) {
+        fflush(stderr);
+        _Exit(1);
+    }
 #endif
 }

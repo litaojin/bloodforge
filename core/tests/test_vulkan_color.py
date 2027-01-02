@@ -135,6 +135,7 @@ class VulkanColorTests(unittest.TestCase):
                                      1, (name, x, y, tuple(rgb[at:at+3]), band['rgb']))
 
     @unittest.skipUnless(CC and ICD, 'requires Linux SDK and the named software ICD')
+    @unittest.skipIf(os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') == 'embedded', 'legacy direct-symbol faults')
     def test_color_first_submission_wait_failure_keeps_descriptor_resources_safe(self):
         sdk = shlex.split(os.environ.get('VULKAN_CPPFLAGS', ''))
         headers = subprocess.run([CC, *sdk, '-E', '-x', 'c', '-'], input='#include <vulkan/vulkan.h>\n',
@@ -193,9 +194,11 @@ class VulkanColorTests(unittest.TestCase):
         path.unlink()
         binary = self.root / 'bare-cli'
         shutil.copy2(BIN, binary)
-        for kwargs, message in (({'backend': 'vulkan'}, 'no eligible Vulkan hardware device'),
-                                ({'icd': str(self.root / 'missing.json')}, 'no fallback'),
-                                ({'binary': binary}, 'optional Vulkan module unavailable')):
+        cases = [({'backend': 'vulkan'}, 'no eligible Vulkan hardware device'),
+                 ({'icd': str(self.root / 'missing.json')}, 'no fallback')]
+        if os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') != 'embedded':
+            cases.append(({'binary': binary}, 'optional Vulkan module unavailable'))
+        for kwargs, message in cases:
             result = self.render('color', **kwargs)
             self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
             self.assertIn(message, result.stderr)

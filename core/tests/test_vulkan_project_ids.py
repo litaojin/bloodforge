@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 
+from test_vulkan_single import EMBEDDED, MISSING_BACKEND, wait_shim_flags
 from test_project_passes import BIN
 from test_vulkan_project_depth import FPS, H, W, intersections
 
@@ -135,7 +136,9 @@ class VulkanProjectIds(unittest.TestCase):
         binary = self.root / 'bloodforge'
         shutil.copy2(BIN, binary)
         initial = set(self.root.iterdir())
-        self.assert_refused(self.invoke(binary=binary), 'optional Vulkan module unavailable', initial)
+        missing = str(self.root / 'missing-icd.json')
+        self.env.update(VK_DRIVER_FILES=missing, VK_ICD_FILENAMES=missing)
+        self.assert_refused(self.invoke(binary=binary), MISSING_BACKEND, initial)
         self.assert_refused(self.invoke('--time', '.01', binary=binary), 'integer scene frames', initial)
         self.assert_refused(self.invoke('--camera', 'A', shots=False), 'requires native .blend video or project video with --shots', initial, 2)
         self.assert_refused(self.invoke(backend='auto'), '--backend must be', initial, 2)
@@ -187,11 +190,12 @@ class VulkanProjectIds(unittest.TestCase):
                                  capture_output=True, text=True)
         if headers.returncode:
             self.skipTest('set VULKAN_CPPFLAGS to the Vulkan headers')
-        shim = self.root / 'vulkan-wait-inject.so'
-        subprocess.run(['cc', *sdk, '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+        flags, fault_env = wait_shim_flags(self)
+        shim = self.root / ('libvulkan.so.1' if EMBEDDED else 'vulkan-wait-inject.so')
+        subprocess.run(['cc', *sdk, *flags, '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
                         Path(__file__).with_name('vulkan_wait_inject.c'), '-ldl', '-o', shim], check=True)
         initial = set(self.root.iterdir())
-        self.env.update(LD_PRELOAD=str(shim), BF_TEST_VULKAN_WAIT_MODE='unknown')
+        self.env.update(fault_env, LD_PRELOAD=str(shim), BF_TEST_VULKAN_WAIT_MODE='unknown')
         result = self.invoke('--end', '.375')
         self.assert_refused(result, 'object IDs session quarantined', initial)
         self.assertEqual(re.findall(r'^wait inject: submit ([0-9]+) \([1-9][0-9]* nonempty draws\)$',

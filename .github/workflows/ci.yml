@@ -6,7 +6,7 @@ jobs:
   linux:
     name: Linux / native BloodForge
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       BLOOD_CI_VERSION: '0.0.26'
     steps:
@@ -61,10 +61,8 @@ jobs:
           }
           install_blender 4.5 4.5.18 1109ac2261edee8d1074283ddefc6f150a7590e1d6c73ac00144ce64cc81ffad BLENDER45_LTS
           install_blender 5.2 5.2.6 cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e BLENDER52_LTS
-      - name: Verify native runtime
+      - name: Verify toolchain and fixture authors
         shell: bash
-        env:
-          BLOODFORGE_TEST_EGL: '1'
         run: |
           set -euo pipefail
           version=$(blood --version)
@@ -75,4 +73,16 @@ jobs:
             exit 1
           fi
           test -x "$BLENDER45_LTS" && test -x "$BLENDER52_LTS" || exit 1
-          make test
+      - name: Verify native runtime
+        shell: bash
+        env:
+          BLOODFORGE_TEST_EGL: '1'
+        run: make test
+      - name: Install Vulkan build and test dependencies
+        shell: bash
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev glslang-tools mesa-vulkan-drivers strace bubblewrap b3sum
+      - name: Verify embedded Linux Vulkan on llvmpipe
+        shell: bash
+        run: bash tools/check_vulkan.sh "$RUNNER_TEMP/bf-vulkan-standalone"

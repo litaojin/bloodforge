@@ -390,7 +390,11 @@ priv fn stage_finals(argv: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Be
         StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage: $reason"); return 2 }
     }
     render_finals(path, mut options) catch {
-        StageError { reason } => { std.sys.Stdio.eprintln("bloodforge stage: $reason"); return 1 },
+        StageError { reason } => {
+            std.sys.Stdio.eprintln("bloodforge stage: $reason")
+            if finals_vulkan(options.backend) { BeautyCpu.vulkan_exit_if_quarantined() }
+            return 1
+        },
         std.sys.IoError { path: failed_path, kind } => {
             std.sys.Stdio.eprintln("bloodforge stage: finals I/O error ($kind): $failed_path")
             return 1

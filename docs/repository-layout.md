@@ -49,7 +49,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`.gitignore`](../.gitignore) | Keeps environments, caches, output directories, and generated or personal scene/media files out of Git. |
 | [`CHANGELOG.md`](../CHANGELOG.md) | Release milestones and known limits. |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Contribution workflow, test commands, and guidance on what not to commit. |
-| [`Makefile`](../Makefile) | Build the CLI or optional CUDA and Vulkan modules, and run tests. |
+| [`Makefile`](../Makefile) | Builds the ordinary CLI, embedded Linux Vulkan CLI, and developer modules; runs tests. |
 | [`PLAN.md`](../PLAN.md) | Bilingual release scope, verification status, and package gates. |
 | [`README.md`](../README.md) | English landing page, quick start, and compatibility summary. |
 | [`README.zh-CN.md`](../README.zh-CN.md) | Simplified Chinese version of the landing page. |
@@ -117,7 +117,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/beauty.c`](../core/native/beauty.c) | In-process CPU BVH path tracer. |
 | [`core/native/beauty_cuda.h`](../core/native/beauty_cuda.h) | Load the optional CUDA module. |
 | [`core/native/beauty_trace.h`](../core/native/beauty_trace.h) | Shared CPU and device tracing routines. |
-| [`core/native/beauty_vulkan_finals.h`](../core/native/beauty_vulkan_finals.h) | Load the optional Vulkan finals module and identify it for resume. |
+| [`core/native/beauty_vulkan_finals.h`](../core/native/beauty_vulkan_finals.h) | Bridges host-built scene data into Vulkan finals and records the embedded or legacy renderer identity for resume. |
 | [`core/native/capabilities.c`](../core/native/capabilities.c) | Bounded EGL and Vulkan synthetic probes with in-memory readback. |
 | [`core/native/capabilities.h`](../core/native/capabilities.h) | Private native capability probe contract. |
 | [`core/native/cuda_abi.h`](../core/native/cuda_abi.h) | Versioned CUDA module interface. |
@@ -128,7 +128,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | Native preview material definitions. |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Optional Linux Vulkan Clay rasterizer, device selection, and RGB readback. |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Versioned interface and status codes for the Vulkan module. |
-| [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | Loads the optional Vulkan module beside the executable on explicit requests. |
+| [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | Dispatches explicit Vulkan raster requests to embedded code or to the legacy adjacent module. |
 
 ## `core/native/shaders`
 
@@ -154,8 +154,11 @@ Supported scene and rendering workflows do not require `bpy`.
 
 | File | Purpose |
 |---|---|
+| [`core/native/vulkan_dispatch.h`](../core/native/vulkan_dispatch.h) | Vulkan function tables resolved from the host loader for the embedded raster and compute paths. |
 | [`core/native/vulkan_finals.c`](../core/native/vulkan_finals.c) | Optional Linux Vulkan finals device selection, compute dispatch, and float readback. |
 | [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | Versioned Vulkan finals interface and host/shader data layout. |
+| [`core/native/vulkan_runtime.c`](../core/native/vulkan_runtime.c) | Lazily opens the system Vulkan loader and tracks submissions whose completion is unknown. |
+| [`core/native/vulkan_runtime.h`](../core/native/vulkan_runtime.h) | Internal loader and quarantine interface shared by the embedded Vulkan paths. |
 
 ## `core` (continued)
 
@@ -166,7 +169,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/preview_egl.blood`](../core/preview_egl.blood) | EGL rendering interface for lit previews. |
 | [`core/preview_raster.blood`](../core/preview_raster.blood) | Perspective clipping, depth-buffer rasterization and clay face shading. |
 | [`core/preview_video.blood`](../core/preview_video.blood) | Samples the timeline and streams RGB frames to FFmpeg for H.264 MP4. |
-| [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | Normalizes extreme reciprocal depths and hands Clay triangles to the optional Vulkan module. |
+| [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | Normalizes extreme reciprocal depths and hands triangles to the optional Vulkan rasterizer. |
 | [`core/project_data.blood`](../core/project_data.blood) | Prepare shot-list manifests and data budgets. |
 | [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | Adapts native Stage shot-list frames to Vulkan depth and object ID outputs. |
 | [`core/project_finals.blood`](../core/project_finals.blood) | Bake shot geometry for CPU or CUDA finals. |
@@ -416,6 +419,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | Checks Vulkan Stage depth values, coverage, frame clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
+| [`core/tests/test_vulkan_single.py`](../core/tests/test_vulkan_single.py) | Verifies the standalone Linux Vulkan CLI, lazy loading, pending-work cleanup, and build/checkpoint identity. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | Independently inspect EXR sequences. |
 | [`core/tests/vulkan_finals_faults.c`](../core/tests/vulkan_finals_faults.c) | Test shim for Vulkan allocation limits and fence failures. |
@@ -493,6 +497,8 @@ Supported scene and rendering workflows do not require `bpy`.
 |---|---|
 | [`tools/README.md`](../tools/README.md) | Bilingual guide to frozen-frame GLB and editable Blender handoff. |
 | [`tools/blender_handoff.py`](../tools/blender_handoff.py) | Optional companion that bakes a Stage project into an editable `.blend`. |
+| [`tools/build_vulkan.py`](../tools/build_vulkan.py) | Builds shaders and native code into one reproducible Linux ELF with a finals build identity. |
+| [`tools/check_vulkan.sh`](../tools/check_vulkan.sh) | Verifies the standalone Linux x86-64 Vulkan executable in CI or locally using lavapipe. |
 
 ## `tools/tests`
 

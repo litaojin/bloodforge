@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 
+from test_vulkan_single import EMBEDDED, MISSING_BACKEND, wait_shim_flags
 from test_blend_color import ray_pixel
 from test_blend_video import BIN, FFMPEG, FFPROBE, FIXTURES, inside
 from test_blender52_moving_passes import cross, dot, interior_labels, winner_labels
@@ -187,6 +188,7 @@ class VulkanBlendVideoTests(unittest.TestCase):
                 self.assertEqual(*outputs)
 
     @unittest.skipUnless(os.getenv('BLOODFORGE_TEST_VULKAN_COLOR_PRIOR'), 'set a frozen baseline executable')
+    @unittest.skipIf(EMBEDDED, 'legacy adjacent module ABI')
     def test_color_video_refuses_older_real_snapshot_and_clay_module(self):
         self.use_software_icd()
         module = 'bloodforge-vulkan-v1.so'
@@ -258,11 +260,14 @@ class VulkanBlendVideoTests(unittest.TestCase):
         self.check_preflight_matches_video('--color')
 
     def check_preflight_matches_video(self, mode):
-        # An isolated copy has neither module nor encoder. A scene refusal must win.
+        # An isolated copy has neither Vulkan ICD nor encoder. A scene refusal must win.
         binary = self.cwd / 'bloodforge'
         shutil.copyfile(BIN, binary)
         binary.chmod(0o700)
-        env = {'PATH': '/nonexistent'}
+        missing = str(self.cwd / 'missing-icd.json')
+        env = {'PATH': '/nonexistent', 'VK_ICD_FILENAMES': missing, 'VK_DRIVER_FILES': missing}
+        unavailable = ('vkCreateInstance' if os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') == 'embedded'
+                       else 'optional Vulkan module unavailable')
         for backend in ('vulkan', 'vulkan-software'):
             args = (mode, '--backend', backend, '--time', '.5', '--width', '160', '--height', '96')
             src = 'camera-cuts-orthographic'
@@ -279,7 +284,7 @@ class VulkanBlendVideoTests(unittest.TestCase):
             self.assertFalse(report['admitted'])
             self.assertIn('requires a perspective camera', report['diagnostic'])
             self.assertEqual(report['context']['object'], 'Fixed tight')
-            for end, diagnostic in (('2.25', report['diagnostic']), ('2', 'optional Vulkan module unavailable')):
+            for end, diagnostic in (('2.25', report['diagnostic']), ('2', unavailable)):
                 video = self.invoke('video', src, *args, '--end', end, '--timings', '-o', 'never.mp4',
                                     binary=binary, env=env)
                 self.assertEqual(video.returncode, 1, video.stderr)
@@ -311,6 +316,7 @@ class VulkanBlendVideoTests(unittest.TestCase):
                 self.assertEqual({p.name for p in self.cwd.iterdir()}, {'tools'})
 
     @unittest.skipUnless(sys.platform == 'linux' and CC, 'requires Linux and a C compiler')
+    @unittest.skipIf(os.getenv('BLOODFORGE_TEST_VULKAN_LAYOUT') == 'embedded', 'legacy module ABI')
     def test_video_requires_session_abi_even_if_still_draw_symbol_is_present(self):
         binary = self.cwd / 'bloodforge'
         shutil.copyfile(BIN, binary)
@@ -386,15 +392,16 @@ class VulkanBlendVideoTests(unittest.TestCase):
                                  text=True, capture_output=True)
         if headers.returncode:
             self.skipTest('Vulkan headers unavailable; set VULKAN_CPPFLAGS for the test SDK')
-        shim = self.cwd / 'vulkan-wait-inject.so'
-        subprocess.run([CC, *sdk, '-Werror', '-Wall', '-Wextra', '-shared', '-fPIC',
+        flags, fault_env = wait_shim_flags(self)
+        shim = self.cwd / ('libvulkan.so.1' if EMBEDDED else 'vulkan-wait-inject.so')
+        subprocess.run([CC, *sdk, *flags, '-Werror', '-Wall', '-Wextra', '-shared', '-fPIC',
                         Path(__file__).with_name('vulkan_wait_inject.c'), '-ldl', '-o', shim], check=True)
         faults = [(unknown_mode, -1, 2), ('lost', -4, 1), ('recover', -1, 2)]
         if unknown_mode == 'pending':
             faults.append(('pending-timeout', -1, 2))
         for mode, error, attempts in faults:
             with self.subTest(mode=mode):
-                env = {**self.env, 'LD_PRELOAD': str(shim), 'BF_TEST_VULKAN_WAIT_MODE': mode}
+                env = {**self.env, **fault_env, 'LD_PRELOAD': str(shim), 'BF_TEST_VULKAN_WAIT_MODE': mode}
                 result = self.invoke('video', scene, color_flag, '--backend',
                                      'vulkan-software', '--width', '160', '--height', '96', '--end', '.75',
                                      '--timings', '-o', 'never.mp4', env=env)
@@ -434,7 +441,8 @@ class VulkanBlendVideoTests(unittest.TestCase):
                     self.assertNotIn('wait inject: destroy device', result.stderr)
                     if mode.startswith('pending'):
                         for i in (1, 2):
-                            self.assertIn(f'wait inject: real fence not ready before wait {i}', result.stderr)
+                            detail = 'fence VK_NOT_READY' if EMBEDDED else 'real fence not ready'
+                            self.assertIn(f'wait inject: {detail} before wait {i}', result.stderr)
                 else:
                     self.assertIn(f'wait inject: destroy device after {attempts} wait attempts', result.stderr)
                     self.assertNotIn('pending at process exit', result.stderr)

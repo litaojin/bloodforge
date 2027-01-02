@@ -12,39 +12,121 @@
 static unsigned submits, draws, waits;
 static VkQueue pending;
 static VkFence submission_fence;
+#ifndef BF_TEST_EMBEDDED
 static VkDevice device;
 static VkEvent blocker;
+#endif
 static void *loader;
+#ifdef BF_TEST_EMBEDDED
+static VkDevice submission_device;
+static VkEvent gate;
+static VkCommandBuffer gated_command;
+static void *shim_handle;
+static unsigned dispatches;
+#endif
 
 static void *real(const char *name)
 {
+#ifdef BF_TEST_EMBEDDED
+    const char *path = getenv("BF_TEST_REAL_VULKAN_LOADER");
+    if (!path || path[0] != '/') abort();
+    if (!loader) loader = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+#else
     if (!loader) loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
     if (!loader) abort();
     void *p = dlsym(loader, name);
     if (!p) abort();
     return p;
 }
 
+#ifndef BF_TEST_EMBEDDED
 static int blocks_submission(const char *mode)
 {
     return mode && (!strcmp(mode, "pending") || !strcmp(mode, "pending-timeout"));
 }
 
+#endif
+static unsigned fault_index(void)
+{
+    return getenv("BF_TEST_VULKAN_WAIT_FIRST") ? 1u : 2u;
+}
+
+#ifdef BF_TEST_EMBEDDED
+/* Hold the actual command buffer before any draw or dispatch. The CPU alone
+ * can release this event; until then the real submission's fence cannot signal. */
+VKAPI_ATTR void VKAPI_CALL vkGetDeviceQueue(VkDevice d, uint32_t family, uint32_t index, VkQueue *q)
+{
+    submission_device = d;
+    ((PFN_vkGetDeviceQueue)real("vkGetDeviceQueue"))(d, family, index, q);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer cmd, const VkCommandBufferBeginInfo *info)
+{
+    VkResult r = ((PFN_vkBeginCommandBuffer)real("vkBeginCommandBuffer"))(cmd, info);
+    if (r == VK_SUCCESS && submits + 1 == fault_index()) {
+        VkEventCreateInfo create = { .sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO };
+        if (gate || !submission_device ||
+            ((PFN_vkCreateEvent)real("vkCreateEvent"))(submission_device, &create, NULL, &gate) != VK_SUCCESS)
+            abort();
+        ((PFN_vkCmdWaitEvents)real("vkCmdWaitEvents"))(cmd, 1, &gate, VK_PIPELINE_STAGE_HOST_BIT,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, NULL, 0, NULL, 0, NULL);
+        gated_command = cmd;
+    }
+    return r;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdDispatch(VkCommandBuffer cmd, uint32_t x, uint32_t y, uint32_t z)
+{
+    if (x && y && z) ++dispatches;
+    ((PFN_vkCmdDispatch)real("vkCmdDispatch"))(cmd, x, y, z);
+}
+
+static void require_pending(const char *where)
+{
+    if (!gate || !pending ||
+        ((PFN_vkGetFenceStatus)real("vkGetFenceStatus"))(submission_device, submission_fence) != VK_NOT_READY) {
+        fprintf(stderr, "wait inject: real fence was not VK_NOT_READY %s\n", where);
+        abort();
+    }
+    fprintf(stderr, "wait inject: fence VK_NOT_READY %s\n", where);
+}
+
+static void release_gate(void)
+{
+    if (gate && ((PFN_vkSetEvent)real("vkSetEvent"))(submission_device, gate) != VK_SUCCESS)
+        abort();
+}
+#endif
+
 static VkResult complete(VkResult r)
 {
-    if (r == VK_SUCCESS || r == VK_ERROR_DEVICE_LOST) pending = VK_NULL_HANDLE;
+    if (r == VK_SUCCESS || r == VK_ERROR_DEVICE_LOST) {
+        pending = VK_NULL_HANDLE;
+#ifdef BF_TEST_EMBEDDED
+        if (gate) {
+            ((PFN_vkDestroyEvent)real("vkDestroyEvent"))(submission_device, gate, NULL);
+            gate = VK_NULL_HANDLE;
+        }
+#endif
+    }
     return r;
 }
 
 static void drain(void)
 {
     /* Never forward invalid teardown to the real driver, even on a RED run. */
+#ifdef BF_TEST_EMBEDDED
+    release_gate();
+#else
     if (pending && blocker && ((PFN_vkSetEvent)real("vkSetEvent"))(device, blocker) != VK_SUCCESS)
         abort();
+#endif
     if (pending && complete(((PFN_vkQueueWaitIdle)real("vkQueueWaitIdle"))(pending)) != VK_SUCCESS)
         abort();
 }
 
+#ifndef BF_TEST_EMBEDDED
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *info,
     const VkAllocationCallbacks *a, VkDevice *d)
 {
@@ -68,6 +150,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer cmd, const V
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, NULL, 0, NULL, 0, NULL);
     return r;
 }
+
+#endif
 
 VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSets(VkDevice d, uint32_t writes,
     const VkWriteDescriptorSet *write, uint32_t copies, const VkCopyDescriptorSet *copy)
@@ -93,10 +177,19 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(VkCommandBuffer cmd, VkPipeli
 
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *info, VkFence f)
 {
+#ifdef BF_TEST_EMBEDDED
+    if (submits + 1 == fault_index() &&
+        (!gate || n != 1 || info->commandBufferCount != 1 || info->pCommandBuffers[0] != gated_command))
+        abort();
+#endif
     VkResult r = ((PFN_vkQueueSubmit)real("vkQueueSubmit"))(q, n, info, f);
     if (r == VK_SUCCESS) {
         pending = q;
         submission_fence = f;
+#ifdef BF_TEST_EMBEDDED
+        if (dispatches) fprintf(stderr, "wait inject: %u nonempty compute dispatches\n", dispatches);
+        dispatches = 0;
+#endif
         fprintf(stderr, "wait inject: submit %u (%u nonempty draws)\n", ++submits, draws);
         draws = 0;
     }
@@ -105,7 +198,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue q, uint32_t n, const VkSubm
 
 static int faulting_submission(void)
 {
-    return pending && submits == (getenv("BF_TEST_VULKAN_WAIT_FIRST") ? 1u : 2u);
+    return pending && submits == fault_index();
 }
 
 static int inject(VkResult *out)
@@ -114,6 +207,12 @@ static int inject(VkResult *out)
     const char *mode = getenv("BF_TEST_VULKAN_WAIT_MODE");
     if (!mode) abort();
     ++waits;
+#ifdef BF_TEST_EMBEDDED
+    char where[32];
+    snprintf(where, sizeof(where), "before wait %u", waits);
+    require_pending(where);
+    if (waits > 1 && !strcmp(mode, "recover")) release_gate();
+#endif
     if (!strcmp(mode, "lost")) {
         drain(); /* Model the result, not an actual llvmpipe device loss. */
         *out = VK_ERROR_DEVICE_LOST;
@@ -144,6 +243,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice d, uint32_t n, const VkF
         if (waits != 0) {
             fprintf(stderr, "wait inject: recovery fence timeout %llu ns\n", (unsigned long long)timeout);
         }
+#ifndef BF_TEST_EMBEDDED
         if (blocks_submission(mode)) {
             if (!blocker || ((PFN_vkGetFenceStatus)real("vkGetFenceStatus"))(d, f[0]) != VK_NOT_READY) abort();
             fprintf(stderr, "wait inject: real fence not ready before wait %u\n", waits + 1);
@@ -151,8 +251,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice d, uint32_t n, const VkF
             /* Complete the real draw before hiding the first wait's result.
              * Keep pending until the caller observes the same-fence retry.
              * Cold shader compilation must not race its 100 ms deadline. */
-            if (timeout != UINT64_MAX || wait(d, n, f, all, timeout) != VK_SUCCESS) abort();
+            if (wait(d, n, f, all, timeout) != VK_SUCCESS) abort();
         }
+#endif
     }
     VkResult r;
     if (inject(&r)) return r;
@@ -178,6 +279,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice d)
 static void check_teardown(const char *op)
 {
     if (pending) {
+#ifdef BF_TEST_EMBEDDED
+        if (gate) require_pending("at unsafe teardown");
+#endif
         fprintf(stderr, "wait inject: EARLY %s\n", op);
         drain();
     }
@@ -205,15 +309,116 @@ WATCH_DESTROY(vkFreeMemory, VkDeviceMemory)
 VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice d, const VkAllocationCallbacks *a)
 {
     check_teardown("vkDestroyDevice");
+#ifndef BF_TEST_EMBEDDED
     if (blocker) ((PFN_vkDestroyEvent)real("vkDestroyEvent"))(d, blocker, NULL);
+#endif
     fprintf(stderr, "wait inject: destroy device after %u wait attempts\n", waits);
     ((PFN_vkDestroyDevice)real("vkDestroyDevice"))(d, a);
 }
 
+#ifdef BF_TEST_EMBEDDED
+static PFN_vkGetDeviceProcAddr real_gdpa;
+
+VKAPI_ATTR void VKAPI_CALL vkUnmapMemory(VkDevice d, VkDeviceMemory memory)
+{
+    check_teardown("vkUnmapMemory");
+    ((PFN_vkUnmapMemory)real("vkUnmapMemory"))(d, memory);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(VkInstance instance, const VkAllocationCallbacks *a)
+{
+    check_teardown("vkDestroyInstance");
+    ((PFN_vkDestroyInstance)real("vkDestroyInstance"))(instance, a);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL fail_submit(VkQueue queue, uint32_t count,
+        const VkSubmitInfo *submits, VkFence fence)
+{
+    (void)queue; (void)count; (void)submits; (void)fence;
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL test_gdpa(VkDevice d, const char *name)
+{
+    const char *missing = getenv("BF_TEST_VULKAN_MISSING_ENTRY");
+    if (missing && !strcmp(name, missing)) return NULL;
+    const char *submit = getenv("BF_TEST_VULKAN_FAIL_SUBMIT");
+    if (submit && !strcmp(name, "vkQueueSubmit"))
+        return (PFN_vkVoidFunction)fail_submit;
+    if (missing || submit) return real_gdpa(d, name);
+#define INJECT(fn) if (!strcmp(name, #fn)) return (PFN_vkVoidFunction)fn;
+    INJECT(vkGetDeviceQueue)
+    INJECT(vkBeginCommandBuffer)
+    INJECT(vkCmdDispatch)
+    INJECT(vkCmdDraw)
+    INJECT(vkCmdBindDescriptorSets)
+    INJECT(vkUpdateDescriptorSets)
+    INJECT(vkQueueSubmit)
+    INJECT(vkWaitForFences)
+    INJECT(vkQueueWaitIdle)
+    INJECT(vkDeviceWaitIdle)
+    INJECT(vkDestroyCommandPool)
+    INJECT(vkDestroyBuffer)
+    INJECT(vkDestroyFence)
+    INJECT(vkDestroyPipeline)
+    INJECT(vkDestroyPipelineLayout)
+    INJECT(vkDestroyDescriptorPool)
+    INJECT(vkDestroyDescriptorSetLayout)
+    INJECT(vkDestroyFramebuffer)
+    INJECT(vkDestroyRenderPass)
+    INJECT(vkDestroyImageView)
+    INJECT(vkDestroyImage)
+    INJECT(vkFreeMemory)
+    INJECT(vkUnmapMemory)
+    INJECT(vkDestroyDevice)
+#undef INJECT
+    return real_gdpa(d, name);
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char *name)
+{
+    const char *missing = getenv("BF_TEST_VULKAN_MISSING_ENTRY");
+    if (missing && !strcmp(name, missing)) return NULL;
+    PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)real("vkGetInstanceProcAddr");
+    if (!missing && !getenv("BF_TEST_VULKAN_FAIL_SUBMIT") && !strcmp(name, "vkDestroyInstance"))
+        return (PFN_vkVoidFunction)vkDestroyInstance;
+    if (!strcmp(name, "vkGetDeviceProcAddr")) {
+        real_gdpa = (PFN_vkGetDeviceProcAddr)gipa(instance, name);
+        if (!real_gdpa) abort();
+        return (PFN_vkVoidFunction)test_gdpa;
+    }
+    return gipa(instance, name);
+}
+
+/* The test's preload reference would mask an unsafe dlclose of the same
+ * loader handle. Watch the call itself as well as actual finalization. */
+void *dlopen(const char *path, int mode)
+{
+    void *(*open_real)(const char *, int) = dlsym(RTLD_NEXT, "dlopen");
+    if (!open_real) abort();
+    void *handle = open_real(path, mode);
+    if (path && !strcmp(path, "libvulkan.so.1")) shim_handle = handle;
+    return handle;
+}
+
+int dlclose(void *handle)
+{
+    if (pending && (handle == loader || handle == shim_handle))
+        check_teardown("dlclose Vulkan loader");
+    int (*close_real)(void *) = dlsym(RTLD_NEXT, "dlclose");
+    if (!close_real) abort();
+    return close_real(handle);
+}
+#endif
+
 static int find_module(struct dl_phdr_info *info, size_t size, void *found)
 {
     (void)size;
+#ifdef BF_TEST_EMBEDDED
+    if (strcmp(info->dlpi_name, getenv("BF_TEST_REAL_VULKAN_LOADER"))) return 0;
+#else
     if (!strstr(info->dlpi_name, "/bloodforge-vulkan-v1.so")) return 0;
+#endif
     *(int *)found = 1;
     return 1;
 }
@@ -228,6 +433,9 @@ static void report_pending(void)
 
 void _Exit(int status)
 {
+#ifdef BF_TEST_EMBEDDED
+    if (pending) require_pending("at immediate exit");
+#endif
     report_pending();
     fprintf(stderr, "wait inject: immediate exit status=%d\n", status);
     void (*exit_real)(int) = dlsym(RTLD_NEXT, "_Exit");
@@ -238,6 +446,7 @@ void _Exit(int status)
 __attribute__((destructor)) static void at_exit(void)
 {
     // An older module/CLI might exit normally despite pending commands.
+    if (pending) fprintf(stderr, "wait inject: UNSAFE exit destructor\n");
     report_pending();
     drain();
 }
