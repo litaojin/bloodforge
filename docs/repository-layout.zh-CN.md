@@ -140,6 +140,8 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan 无光照彩色顶点着色器，传递反向深度及透视校正所需的 UV 数据。 |
 | [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan 计算着色器：生成摄影机射线、遍历 BVH 并计算两次反弹的光传输。 |
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | 输出以米为单位的 Vulkan 相机轴向线性深度。 |
+| [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | 将深度测试胜出的网格 ID 写入无符号整数附件。 |
+| [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | 传递裁剪后的位置、反向深度及精确的网格定义 ID。 |
 
 ## `core/native/vendor`
 
@@ -166,7 +168,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/preview_video.blood`](../core/preview_video.blood) | 采样时间线，将 RGB 帧送入 FFmpeg 编码为 H.264 MP4。 |
 | [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | 缩放极端范围的倒数深度，并将白模三角形传给可选 Vulkan 模块。 |
 | [`core/project_data.blood`](../core/project_data.blood) | 准备镜头表清单和数据预算。 |
-| [`core/project_depth_vulkan.blood`](../core/project_depth_vulkan.blood) | 将原生 Stage 镜头表的帧接入 Vulkan 线性深度输出。 |
+| [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | 将原生 Stage 镜头表的帧接入 Vulkan 线性深度与物体 ID 输出。 |
 | [`core/project_finals.blood`](../core/project_finals.blood) | 为 CPU 或 CUDA 终稿烘焙镜头几何。 |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | 为 EGL 准备工程姿态和灯光。 |
 | [`core/shot_cache.blood`](../core/shot_cache.blood) | 生成并校验镜头 RGB 缓存键和记录。 |
@@ -412,6 +414,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_finals.py`](../core/tests/test_vulkan_finals.py) | 检查软件 Vulkan 终稿的准入、EXR 读回、续跑和错误处理。 |
 | [`core/tests/test_vulkan_layout_video.py`](../core/tests/test_vulkan_layout_video.py) | 检查 Blender 存档和原生工程的 Vulkan Layout MP4：精确的 RGB 安全框、截取与切镜时间、拒绝行为及 CPU 字节一致性。 |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | 检查 Vulkan Stage 深度值、覆盖范围、帧时钟和故障清理。 |
+| [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | 检查 Vulkan Stage 精确物体 ID、切镜和裁剪稳定性、工作量上限及故障清理。 |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
 | [`core/tests/verify_finals.py`](../core/tests/verify_finals.py) | 独立检查 EXR 序列。 |

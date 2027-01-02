@@ -34,7 +34,7 @@ priv struct PreviewRaster {
     vulkan: bool = false
     vulkan_video: bool = false
     vulkan_color: bool = false
-    vulkan_linear_depth: bool = false
+    vulkan_data_pass: PreviewDataPass = .Off
     vulkan_vertices: Vec<f32> = []
     vulkan_scale_depth: bool = false
     vulkan_precise_depths: Vec<f64> = []
@@ -190,7 +190,10 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     let columns = x1 - x0
     let rows = y1 - y0
     let vulkan = raster.vulkan
-    let limit_error = if raster.vulkan_linear_depth { "project data: Vulkan linear depth raster work limit exceeded" }
+    let limit_error = if raster.vulkan_data_pass != .Off {
+                          let mode = vulkan_project_data_mode(raster.vulkan_data_pass)
+                          "project data: Vulkan $mode raster work limit exceeded"
+                      }
                       else if raster.vulkan_video && raster.vulkan_color { "Vulkan Color video raster work limit exceeded" }
                       else if raster.vulkan_video { "Vulkan Clay video raster work limit exceeded" }
                       else { "preview raster work limit exceeded" }
@@ -310,16 +313,19 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
         // allocation cap is independent of the shared raster work budget.
         if raster.vulkan_vertices.len() >= PREVIEW_VULKAN_MAX_FLOATS {
             let route = if raster.vulkan_video { "video" } else { "snapshot" }
-            let mode = if raster.vulkan_linear_depth { "linear depth" } else { "Clay" }
+            let mode = if raster.vulkan_data_pass != .Off { vulkan_project_data_mode(raster.vulkan_data_pass) } else { "Clay" }
             fail StageError { reason: "Vulkan $mode $route vertex storage limit exceeded; use CPU $mode" }
         }
-        let gray = (paint.rgb & 255).to_f64() / 255.0
+        // The ID shader reads the fourth word as uint via VK_FORMAT_R32_UINT.
+        // from_bits packs it into the shared upload stream without float arithmetic.
+        let tag = if raster.vulkan_data_pass == .ObjectIds { std.f32.from_bits(object_id) }
+                  else { ((paint.rgb & 255).to_f64() / 255.0).to_f32() }
         for p in [a, b, c] {
             raster.vulkan_vertices.push((2.0*p[0]/width.to_f64() - 1.0).to_f32())
             raster.vulkan_vertices.push((2.0*p[1]/height.to_f64() - 1.0).to_f32())
             if raster.vulkan_scale_depth { raster.vulkan_precise_depths.push(p[2]) }
             raster.vulkan_vertices.push(if raster.vulkan_scale_depth { 0.0 } else { p[2].to_f32() })
-            raster.vulkan_vertices.push(gray.to_f32())
+            raster.vulkan_vertices.push(tag)
         }
     }
 }
@@ -498,7 +504,7 @@ priv fn draw_project(mut raster: PreviewRaster, doc: std.json.DocNode, project: 
     let view = preview_view(stage.matrices[camera.index])?
     for i in 0..project.meshes.objects.len() {
         let mesh = project.meshes.objects[i]
-        if !raster.object_ids.is_empty() { raster.draw_object_id = (i+1).to_u32() }
+        if !raster.object_ids.is_empty() || raster.vulkan_data_pass == .ObjectIds { raster.draw_object_id = (i+1).to_u32() }
         let .Some(index) = indices.lookup(mesh.name) else { fail StageError { reason: "mesh has no stage node" } }
         let model_view = compose(view, stage.matrices[index])
         let mesh_basis = basis(mesh)
