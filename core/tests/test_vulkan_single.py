@@ -8,8 +8,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+import uuid
 
 from test_blend_finals import read_exr
 from test_blender45_inspect import BIN
@@ -37,6 +39,12 @@ def wait_shim_flags(test):
 @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('bash'), 'requires Linux and Bash')
 class VulkanGateICD(unittest.TestCase):
     def test_software_icd_selection(self):
+        self.check_icd_and_preflight('bwrap')
+
+    def test_docker_preflight_does_not_require_bubblewrap(self):
+        self.check_icd_and_preflight('docker')
+
+    def check_icd_and_preflight(self, backend):
         gate = NATIVE_TESTS.parents[1] / 'tools' / 'check_vulkan.sh'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -54,9 +62,12 @@ class VulkanGateICD(unittest.TestCase):
                 'blood': 'echo "blood 0.0.26"',
                 'clang': 'echo "test compiler"',
                 'ffmpeg': 'exit 97', 'ffprobe': 'exit 97', 'readelf': 'exit 97', 'strace': 'exit 97', 'ldd': 'exit 97',
-                # Emulate the hosted loopback restriction at the process boundary.
-                # Stop before the first build once the gate requests the right sandbox.
-                'bwrap': 'test "$*" = "--unshare-all --share-net --ro-bind / / /bin/true" || exit 1\nexit 73',
+                # Stop before building at the selected backend; the other one
+                # is deliberately unusable (as on the hosted runner for bwrap).
+                'bwrap': 'test "$NO_LOADER_TEST_BACKEND" = bwrap || exit 1\n'
+                         'test "$*" = "--unshare-all --ro-bind / / /bin/true" || exit 1\nexit 73',
+                'docker': 'test "$NO_LOADER_TEST_BACKEND" = docker || exit 1\n'
+                          'test "$*" = "version --format {{.Server.Version}}" || exit 1\nexit 73',
             }.items():
                 exe = tools / cmd
                 exe.write_text(f'#!/bin/sh\n{body}\n')
@@ -74,6 +85,7 @@ class VulkanGateICD(unittest.TestCase):
             )):
                 with self.subTest(listing=listing, override=custom):
                     env = {'PATH': f'{tools}:{os.defpath}', 'TEST_PACKAGE_FILES': '\n'.join(map(str, listing)),
+                           'NO_LOADER_TEST_BACKEND': backend, 'BLOODFORGE_TEST_NO_LOADER_SANDBOX': backend,
                            'BLOODFORGE_TEST_REAL_VULKAN_LOADER': str(override),
                            'VK_DRIVER_FILES': str(hardware), 'VK_ICD_FILENAMES': str(hardware)}
                     if custom is not None:
@@ -209,15 +221,17 @@ class SingleVulkan(unittest.TestCase):
                 shutil.rmtree(self.out)
 
     def test_no_system_loader_in_minimal_runtime(self):
-        bwrap, ldd = shutil.which('bwrap'), shutil.which('ldd')
-        if not (bwrap and ldd):
-            if EMBEDDED:
-                self.fail('the embedded no-loader gate requires bwrap and ldd')
+        backend = os.getenv('BLOODFORGE_TEST_NO_LOADER_SANDBOX', 'bwrap')
+        self.assertIn(backend, ('bwrap', 'docker'))
+        sandbox, ldd = shutil.which(backend), shutil.which('ldd')
+        if not (sandbox and ldd):
+            if EMBEDDED or backend == 'docker':
+                self.fail(f'the required no-loader gate needs {backend} and ldd')
             self.skipTest('requires bwrap and ldd')
-        # Match tools/check_vulkan.sh: retain network only, never the host root.
-        sandbox = [bwrap, '--unshare-all', '--share-net']
-        if not EMBEDDED:
-            namespace = subprocess.run([*sandbox, '--ro-bind', '/', '/', '/bin/true'],
+        uid, gid = os.getuid(), os.getgid()
+        self.assertNotEqual(uid, 0, 'run this gate from an unprivileged user account')
+        if backend == 'bwrap' and not EMBEDDED:
+            namespace = subprocess.run([sandbox, '--unshare-all', '--ro-bind', '/', '/', '/bin/true'],
                                        capture_output=True, text=True, timeout=10)
             if namespace.returncode and any(reason in namespace.stderr for reason in
                     ('Operation not permitted', 'No permissions to create a new namespace', 'Permission denied')):
@@ -225,45 +239,90 @@ class SingleVulkan(unittest.TestCase):
             self.assertEqual(namespace.returncode, 0, namespace.stderr)
         sysroot = self.root / 'minimal'
         sysroot.mkdir()
-        for elf in (self.exe, '/bin/sh'):
+        (sysroot / 'bin').mkdir()
+        tools = {'sh': '/bin/sh'}
+        if backend == 'docker':
+            tools['env'] = '/usr/bin/env'
+        for elf in (self.exe, *tools.values()):
             for path in re.findall(r'(/\S+) \(0x', subprocess.check_output([ldd, elf], text=True)):
                 dst = sysroot / path.removeprefix('/')
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, dst)
-        (sysroot / 'bin').mkdir()
-        shutil.copy2('/bin/sh', sysroot / 'bin/sh')
+        for name, source in tools.items():
+            shutil.copy2(source, sysroot / 'bin' / name)
         self.assertFalse(any(sysroot.rglob('*vulkan*')))
         for directory in ('dev', 'work'):
             (sysroot / directory).mkdir()
-        for filename in ('bloodforge', 'scene.blend'):
-            (sysroot / filename).touch()
         wdir = self.root / 'sandbox-work'
         wdir.mkdir()
         outside = self.root / 'outside-sentinel'
         outside.touch()
         (sysroot / 'inside-sentinel').touch()
-        cmd = [*sandbox, '--ro-bind', sysroot, '/', '--dev', '/dev',
-               '--bind', wdir, '/work', '--chdir', '/work', '--clearenv', '--setenv', 'PATH', '/nonexistent',
-               '--ro-bind', self.exe, '/bloodforge', '--ro-bind', SOURCE, '/scene.blend']
-        control = subprocess.run([*cmd, '/bin/sh', '-ec',
-                                  'test "$(pwd -P)" = /work && test -f /inside-sentinel && '
-                                  'test ! -e "$1" && test ! -e /proc/self && test ! -e /dev/dri && '
-                                  '! ( : > /root-write-probe ) 2>/dev/null', 'sh', outside],
-                                 cwd=self.root, capture_output=True, text=True, timeout=10)
+        probe = sysroot / 'root-write-probe'
+        probe.touch()
+        probe.chmod(0o666)  # Failure must come from the read-only mount, not the mode bits.
+        control_script = ('test "$(pwd -P)" = /work && test "$PATH" = /nonexistent && '
+                          'test -f /inside-sentinel && test ! -e "$1" && test ! -e /dev/dri && '
+                          'test -x /bloodforge && test -r /scene.blend && '
+                          'test -f /root-write-probe && ! ( : >> /root-write-probe ) 2>/dev/null')
+        if backend == 'docker':
+            # Import only our staged root; no registry image, build context, or
+            # live host ELF/fixture binds. The sole host bind is the output dir.
+            shutil.copy2(self.exe, sysroot / 'bloodforge')
+            shutil.copy2(SOURCE, sysroot / 'scene.blend')
+            with tempfile.TemporaryFile(dir=self.root) as root_tar:
+                with tarfile.open(fileobj=root_tar, mode='w') as archive:
+                    archive.add(sysroot, arcname='.')
+                root_tar.seek(0)
+                image = subprocess.check_output([sandbox, 'import', '-'], stdin=root_tar,
+                                                text=True, timeout=60).strip()
+            self.assertRegex(image, r'^sha256:[0-9a-f]{64}$')
+            self.addCleanup(subprocess.run, [sandbox, 'image', 'rm', image],
+                            check=True, capture_output=True, timeout=30)
+            cmd = [sandbox, 'run', '--rm', '--pull=never', '--log-driver=none', '--network=none',
+                   '--ipc=none', '--init=false', '--read-only', '--cap-drop=ALL',
+                   '--security-opt=no-new-privileges', '--user', f'{uid}:{gid}',
+                   '--mount', f'type=bind,src={wdir},dst=/work', '--workdir', '/work',
+                   '--entrypoint', '/bin/env', image, '-i', 'PATH=/nonexistent']
+            # Docker provides private proc/sys mounts; prove PID, UID and the
+            # lack of non-loopback interfaces before running the product.
+            control_script += (' && test "$$" = 1 && test -d /sys/class/net/lo && '
+                               'for dev in /sys/class/net/*; do test "$dev" = /sys/class/net/lo || exit 1; done && '
+                               'while read -r key real effective rest; do '
+                               'if test "$key" = Uid:; then test "$real" = "$2" && test "$effective" = "$2"; exit; fi; '
+                               'done < /proc/self/status && exit 1')
+        else:
+            for filename in ('bloodforge', 'scene.blend'):
+                (sysroot / filename).touch()
+            cmd = [sandbox, '--unshare-all', '--ro-bind', sysroot, '/', '--dev', '/dev',
+                   '--bind', wdir, '/work', '--chdir', '/work', '--clearenv', '--setenv', 'PATH', '/nonexistent',
+                   '--ro-bind', self.exe, '/bloodforge', '--ro-bind', SOURCE, '/scene.blend']
+            control_script += ' && test ! -e /proc/self'
+
+        def run(*args, timeout=30):
+            name = f'bf-no-loader-{uuid.uuid4().hex}'
+            argv = [*cmd, *args] if backend == 'bwrap' else [*cmd[:2], '--name', name, *cmd[2:], *args]
+            try:
+                return subprocess.run(argv, cwd=self.root, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if backend == 'docker':
+                    subprocess.run([sandbox, 'rm', '-f', name], capture_output=True, timeout=10)
+                raise
+
+        control = run('/bin/sh', '-ec', control_script, 'sh', outside, str(uid), timeout=10)
         self.assertEqual(control.returncode, 0, f'no-loader mount control failed: {control.stderr}')
-        cmd += ['/bloodforge']
         camera = json.loads(ORACLE.read_text())['camera']
         for name, flags, code in [('cpu.png', (), 0), ('no.png', ('--backend', 'vulkan-software'), 1)]:
-            p = subprocess.run([*cmd, 'stage', 'snapshot', '/scene.blend', '--clay', '--fixed-camera', camera,
-                                '-o', name, *flags], cwd=self.root, capture_output=True, text=True, timeout=30)
+            p = run('/bloodforge', 'stage', 'snapshot', '/scene.blend', '--clay', '--fixed-camera', camera,
+                    '-o', name, *flags)
             self.assertEqual(p.returncode, code, p.stderr)
             if code:
                 self.assertIn('system Vulkan loader libvulkan.so.1 unavailable', p.stderr)
                 self.assertEqual(p.stdout, '')
         self.assertEqual(sorted(x.name for x in wdir.iterdir()), ['cpu.png'])
         self.assertTrue(png_rgb(wdir / 'cpu.png')[2])
-        p = subprocess.run([*cmd, 'capabilities', '--json'], cwd=self.root,
-                           capture_output=True, text=True, timeout=30, check=True)
+        p = run('/bloodforge', 'capabilities', '--json')
+        self.assertEqual(p.returncode, 0, p.stderr)
         backends = {row['id']: row for row in json.loads(p.stdout)['backends']}
         self.assertEqual(backends['cpu']['status'], 'ready')
         for key in ('vulkan-raster-software', 'vulkan-compute-software'):

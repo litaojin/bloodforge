@@ -47,11 +47,14 @@ fi
 printf 'Software Vulkan ICD: %s\n' "$icd"
 loader=${BLOODFORGE_TEST_REAL_VULKAN_LOADER:-/usr/lib/x86_64-linux-gnu/libvulkan.so.1}
 test -r "$loader"
-for tool in ffmpeg ffprobe readelf strace bwrap ldd; do command -v "$tool"; done
-# The loader-absence check needs a private filesystem, not a private network.
-# Hosted Ubuntu can create the mount sandbox but deny loopback initialization.
-# Fail the gate if the required sandbox cannot start.
-bwrap --unshare-all --share-net --ro-bind / / /bin/true
+for tool in ffmpeg ffprobe readelf strace ldd; do command -v "$tool"; done
+export BLOODFORGE_TEST_NO_LOADER_SANDBOX=${BLOODFORGE_TEST_NO_LOADER_SANDBOX-bwrap}
+printf 'No-loader sandbox: %s\n' "$BLOODFORGE_TEST_NO_LOADER_SANDBOX"
+case "$BLOODFORGE_TEST_NO_LOADER_SANDBOX" in
+  docker) docker version --format '{{.Server.Version}}' ;;
+  bwrap) bwrap --unshare-all --ro-bind / / /bin/true ;;
+  *) printf 'No-loader sandbox must be docker or bwrap.\n' >&2; exit 1 ;;
+esac
 build() {
   local lane="$1" source="$2"; shift 2
   mkdir -p "$lane/home" "$lane/tmp" "$lane/product"

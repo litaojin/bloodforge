@@ -89,7 +89,9 @@ jobs:
         shell: bash
         run: |
           sudo apt-get install -y --no-install-recommends \
-            libvulkan-dev glslang-tools mesa-vulkan-drivers strace bubblewrap b3sum
+            libvulkan-dev glslang-tools mesa-vulkan-drivers strace b3sum
       - name: Verify embedded Linux Vulkan on llvmpipe
         shell: bash
+        env:
+          BLOODFORGE_TEST_NO_LOADER_SANDBOX: docker
         run: bash tools/check_vulkan.sh "$RUNNER_TEMP/bf-vulkan-standalone"
