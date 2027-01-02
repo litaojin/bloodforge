@@ -134,6 +134,8 @@ tools/            可选 Blender 交接工具及其测试
 
 | 文件 | 用途 |
 |---|---|
+| [`core/native/shaders/camera_normals.frag`](../core/native/shaders/camera_normals.frag) | 将有符号的绕序法线写入 Vulkan 浮点附件。 |
+| [`core/native/shaders/camera_normals.vert`](../core/native/shaders/camera_normals.vert) | 以平面顶点属性传递相机空间面法线。 |
 | [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | 输出平面灰度着色的 Vulkan 白模片元着色器。 |
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | 接收主机投影坐标及反向深度的 Vulkan 白模顶点着色器。 |
 | [`core/native/shaders/color.frag`](../core/native/shaders/color.frag) | Vulkan 无光照彩色片元着色器，在线性光空间重复采样打包纹理并输出 RGB。 |
@@ -171,7 +173,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/preview_video.blood`](../core/preview_video.blood) | 采样时间线，将 RGB 帧送入 FFmpeg 编码为 H.264 MP4。 |
 | [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | 缩放极端范围的倒数深度，并将三角形传给可选 Vulkan 光栅渲染器。 |
 | [`core/project_data.blood`](../core/project_data.blood) | 准备镜头表清单和数据预算。 |
-| [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | 将原生 Stage 镜头表的帧接入 Vulkan 线性深度与物体 ID 输出。 |
+| [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | 将原生 Stage 镜头表的帧接入 Vulkan 线性深度、相机法线及物体 ID 输出。 |
 | [`core/project_finals.blood`](../core/project_finals.blood) | 为 CPU 或 CUDA 终稿烘焙镜头几何。 |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | 为 EGL 准备工程姿态和灯光。 |
 | [`core/shot_cache.blood`](../core/shot_cache.blood) | 生成并校验镜头 RGB 缓存键和记录。 |
@@ -419,6 +421,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_vulkan_layout_video.py`](../core/tests/test_vulkan_layout_video.py) | 检查 Blender 存档和原生工程的 Vulkan Layout MP4：精确的 RGB 安全框、截取与切镜时间、拒绝行为及 CPU 字节一致性。 |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | 检查 Vulkan Stage 深度值、覆盖范围、帧时钟和故障清理。 |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | 检查 Vulkan Stage 精确物体 ID、切镜和裁剪稳定性、工作量上限及故障清理。 |
+| [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | 检查 Vulkan Stage 有符号相机法线、精确遮罩和 ID、镜头裁剪及故障清理。 |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | 检查 Vulkan 原生工程白模 MP4 的动画、切镜、时间戳、工作量上限及失败清理。 |
 | [`core/tests/test_vulkan_single.py`](../core/tests/test_vulkan_single.py) | 验证单文件 Linux Vulkan CLI、按需加载、未完成提交的安全清理以及构建与续跑标识。 |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | 验证图像解码与内存分配上限的 C 测试程序。 |
