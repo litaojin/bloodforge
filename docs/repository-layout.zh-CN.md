@@ -195,6 +195,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/egl_shadow_check.c`](../core/tests/egl_shadow_check.c) | 验证 EGL 阴影更新。 |
 | [`core/tests/fail_depth_close.c`](../core/tests/fail_depth_close.c) | 注入数据通道关闭失败。 |
 | [`core/tests/fail_finals_decode_alloc.c`](../core/tests/fail_finals_decode_alloc.c) | 注入贴图解码分配失败。 |
+| [`core/tests/fail_project_write.c`](../core/tests/fail_project_write.c) | 仅对指定的项目深度或对象 ID 暂存文件注入写入故障。 |
 
 ## `core/tests/fixtures`
 

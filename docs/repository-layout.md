@@ -195,6 +195,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/egl_shadow_check.c`](../core/tests/egl_shadow_check.c) | Check EGL shadow updates. |
 | [`core/tests/fail_depth_close.c`](../core/tests/fail_depth_close.c) | Inject data-pass close failure. |
 | [`core/tests/fail_finals_decode_alloc.c`](../core/tests/fail_finals_decode_alloc.c) | Inject allocation failure during texture decoding. |
+| [`core/tests/fail_project_write.c`](../core/tests/fail_project_write.c) | Inject write faults only on the selected project depth or object-ID staging file. |
 
 ## `core/tests/fixtures`
 

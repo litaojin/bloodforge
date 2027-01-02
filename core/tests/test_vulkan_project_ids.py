@@ -4,10 +4,8 @@ import math
 import os
 from pathlib import Path
 import re
-import resource
 import shlex
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -16,7 +14,7 @@ import unittest
 
 from test_vulkan_single import EMBEDDED, MISSING_BACKEND, wait_shim_flags
 from test_project_passes import BIN
-from test_vulkan_project_depth import FPS, H, W, intersections
+from test_vulkan_project_depth import FPS, H, W, check_project_write_failure, intersections
 
 
 class VulkanProjectIds(unittest.TestCase):
@@ -153,13 +151,9 @@ class VulkanProjectIds(unittest.TestCase):
         self.assert_refused(self.invoke(), 'vkCreateInstance', initial)
 
     def test_atomic_failure_and_no_clobber(self):
-        def limit():
-            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-            resource.setrlimit(resource.RLIMIT_FSIZE, (28000, 28000))  # fails after frame one
-
         self.software()
+        check_project_write_failure(self, 'never.bids', W*H*4)
         initial = set(self.root.iterdir())
-        self.assert_refused(self.invoke(preexec_fn=limit), 'write preview', initial)
         output = self.root / 'never.bids'
         output.write_bytes(b'keep')
         initial.add(output)

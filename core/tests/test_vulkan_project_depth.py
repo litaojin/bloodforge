@@ -57,6 +57,46 @@ def decode(path):
     return header, meta, frames
 
 
+def check_project_write_failure(test, output, stride):
+    shim = test.root / 'fail_project_write.so'
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
+                    Path(__file__).with_name('fail_project_write.c'), '-ldl', '-o', shim], check=True)
+    initial = set(test.root.iterdir())
+    target = test.root.resolve() / output
+    flags = ('--end', '.25')  # exactly two frames, including the frame whose write fails
+    with patch.dict(test.env, LD_PRELOAD=str(shim), BF_TEST_WRITE_OUTPUT=str(target),
+                    BF_TEST_WRITE_AFTER='0'):
+        # The shim is active with an immediate write fault armed, but a different
+        # destination and the real Vulkan driver must still run to completion.
+        control = test.root / f'control{target.suffix}'
+        result = test.invoke(*flags, out=control.name)
+        test.assertEqual((result.returncode, result.stdout), (0, control.name+'\n'), result.stderr)
+        test.assertEqual(result.stderr.count('Vulkan software: llvmpipe'), 1, result.stderr)
+        test.assertNotIn('Validation Error', result.stderr)
+        test.assertNotIn('write fault:', result.stderr)
+        data = control.read_bytes()
+        control.unlink()
+        header_end = 12 + struct.unpack_from('<I', data, 8)[0]
+        test.assertEqual(len(data), header_end + 2*stride)
+        test.assertEqual(json.loads(data[12:header_end])['frame_bytes'], stride)
+        after = header_end + stride
+
+        # Deny the first write, then separately let the header and first frame
+        # land. On frame two, exercise EINTR and a real short write before ENOSPC.
+        for offset, receipts in ((0, ['ENOSPC at 0 (destination absent)']),
+                                 (after, [f'EINTR at {after}', f'short write at {after}: 7 bytes',
+                                          f'ENOSPC at {after+7} (destination absent)'])):
+            with test.subTest(write_after=offset):
+                fault_target = target if offset else target.with_name(f'first-{output}')
+                test.env['BF_TEST_WRITE_OUTPUT'] = str(fault_target)
+                test.env['BF_TEST_WRITE_AFTER'] = str(offset)
+                result = test.invoke(*flags, out=fault_target.name)
+                test.assert_refused(result, 'write preview', initial)
+                test.assertEqual(result.stderr.count('Vulkan software: llvmpipe'), 1, result.stderr)
+                test.assertNotIn('Validation Error', result.stderr)
+                test.assertEqual(re.findall(r'^write fault: (.*)$', result.stderr, re.MULTILINE), receipts)
+
+
 class VulkanProjectDepth(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -231,16 +271,9 @@ class VulkanProjectDepth(unittest.TestCase):
         self.assert_refused(self.invoke(backend='auto'), '--backend must be', initial, status=2)
 
     def test_late_scene_and_file_failure_leave_no_output(self):
-        import resource
-        import signal
-
-        def limit():
-            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-            resource.setrlimit(resource.RLIMIT_FSIZE, (20000, 20000))  # second PFM
-
         self.software()
+        check_project_write_failure(self, 'never.bdepth', len(f'Pf\n{W} {H}\n-1.0\n') + W*H*4)
         initial = set(self.root.iterdir())
-        self.assert_refused(self.invoke(preexec_fn=limit), 'write preview', initial)
         self.project['nodes'].append(dict(name='Scaled', scale=[1, 2, 1]))
         self.project['nodes'][1]['parent'] = 'Scaled'
         self.save()
