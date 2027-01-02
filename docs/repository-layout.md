@@ -134,6 +134,8 @@ Supported scene and rendering workflows do not require `bpy`.
 
 | File | Purpose |
 |---|---|
+| [`core/native/shaders/camera_normals.frag`](../core/native/shaders/camera_normals.frag) | Writes the signed winding normal to a Vulkan float attachment. |
+| [`core/native/shaders/camera_normals.vert`](../core/native/shaders/camera_normals.vert) | Passes the camera-space face normal as a flat vertex attribute. |
 | [`core/native/shaders/clay.frag`](../core/native/shaders/clay.frag) | Vulkan Clay fragment shader for flat grayscale output. |
 | [`core/native/shaders/clay.vert`](../core/native/shaders/clay.vert) | Vulkan Clay vertex shader for host-projected positions and reverse depth. |
 | [`core/native/shaders/color.frag`](../core/native/shaders/color.frag) | Vulkan unlit Color fragment shader for wrapped, linear-light packed texture filtering and RGB output. |
@@ -171,7 +173,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/preview_video.blood`](../core/preview_video.blood) | Samples the timeline and streams RGB frames to FFmpeg for H.264 MP4. |
 | [`core/preview_vulkan.blood`](../core/preview_vulkan.blood) | Normalizes extreme reciprocal depths and hands triangles to the optional Vulkan rasterizer. |
 | [`core/project_data.blood`](../core/project_data.blood) | Prepare shot-list manifests and data budgets. |
-| [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | Adapts native Stage shot-list frames to Vulkan depth and object ID outputs. |
+| [`core/project_data_vulkan.blood`](../core/project_data_vulkan.blood) | Adapts native Stage shot-list frames to Vulkan depth, camera normals and object ID outputs. |
 | [`core/project_finals.blood`](../core/project_finals.blood) | Bake shot geometry for CPU or CUDA finals. |
 | [`core/project_preview_egl.blood`](../core/project_preview_egl.blood) | Prepare project poses and lights for EGL. |
 | [`core/shot_cache.blood`](../core/shot_cache.blood) | Key and verify reusable shot RGB records. |
@@ -419,6 +421,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_vulkan_layout_video.py`](../core/tests/test_vulkan_layout_video.py) | Checks saved and project Vulkan Layout MP4, exact safe-frame RGB, trim and cut clocks, refusals and CPU parity. |
 | [`core/tests/test_vulkan_project_depth.py`](../core/tests/test_vulkan_project_depth.py) | Checks Vulkan Stage depth values, coverage, frame clocks, and failure cleanup. |
 | [`core/tests/test_vulkan_project_ids.py`](../core/tests/test_vulkan_project_ids.py) | Checks exact Vulkan Stage object IDs, cut/trim stability, work limits and failure cleanup. |
+| [`core/tests/test_vulkan_project_normals.py`](../core/tests/test_vulkan_project_normals.py) | Checks signed Vulkan Stage camera normals, exact masks and IDs, shot trims and failure cleanup. |
 | [`core/tests/test_vulkan_project_video.py`](../core/tests/test_vulkan_project_video.py) | Checks Vulkan project Clay MP4 motion, cuts, timestamps, work limits and cleanup. |
 | [`core/tests/test_vulkan_single.py`](../core/tests/test_vulkan_single.py) | Verifies the standalone Linux Vulkan CLI, lazy loading, pending-work cleanup, and build/checkpoint identity. |
 | [`core/tests/texture_decode.c`](../core/tests/texture_decode.c) | C harness for image decoding and allocation limits. |

@@ -227,7 +227,7 @@ class VulkanProjectVideoTests(unittest.TestCase):
 
     def test_other_modes_cannot_select_vulkan(self):
         initial = set(self.root.iterdir())
-        for flags in ((), ('--layout', '--clay'), ('--lit-color',), ('--camera-normals',)):
+        for flags in ((), ('--layout', '--clay'), ('--lit-color',)):
             result = self.invoke('--shots', *flags)
             self.assertEqual((result.returncode, result.stdout), (2, ''), result.stderr)
             self.assertIn('requires an explicit project --clay or --layout video mode', result.stderr)
