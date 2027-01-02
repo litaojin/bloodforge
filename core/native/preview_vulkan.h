@@ -12,12 +12,13 @@
 #define BF_VULKAN_INFO 320
 #define BF_VULKAN_MAX_FLOATS (1000000u * 3u * 4u)
 #define BF_VULKAN_COLOR_STRIDE 8u
+#define BF_VULKAN_NORMAL_STRIDE 6u
 #define BF_VULKAN_COLOR_MAX_FLOATS (1000000u * 3u * BF_VULKAN_COLOR_STRIDE)
 enum { BF_VK_OK = 0, BF_VK_MODULE_MISSING, BF_VK_NO_DEVICE, BF_VK_FAILED,
        BF_VK_MODULE_LOAD_FAILED, BF_VK_MODULE_BAD_ABI, BF_VK_MODULE_NO_SESSION, BF_VK_MODULE_NO_COLOR,
        /* Outstanding driver work may race ordinary process-exit destructors. */
        BF_VK_QUARANTINED, BF_VK_MODULE_NO_COLOR_SESSION, BF_VK_NO_DRIVER, BF_VK_MODULE_NO_DEPTH_SESSION,
-       BF_VK_MODULE_NO_IDS_SESSION, BF_VK_LOADER_UNAVAILABLE };
+       BF_VK_MODULE_NO_IDS_SESSION, BF_VK_LOADER_UNAVAILABLE, BF_VK_MODULE_NO_NORMALS_SESSION };
 typedef uint32_t (*BfVulkanDraw)(uint32_t backend, uint32_t width, uint32_t height,
     const float *vertices, uint64_t count, uint8_t *rgb, uint64_t rgb_size, char *info);
 /* A session is serial, fixed-size and bound to one device. Discard it after any failed draw. */
@@ -49,6 +50,8 @@ uint32_t bf_vulkan_color_session_open_v1(uint32_t, uint32_t, uint32_t,
     const BfVulkanColorImage *, uint32_t, void **, char *);
 uint32_t bf_vulkan_depth_session_open_v1(uint32_t, uint32_t, uint32_t, void **, char *);
 uint32_t bf_vulkan_ids_session_open_v1(uint32_t, uint32_t, uint32_t, void **, char *);
+/* NDC x/y, reverse depth, signed winding normal XYZ. Draw returns top-first RGB f32le. */
+uint32_t bf_vulkan_normals_session_open_v1(uint32_t, uint32_t, uint32_t, void **, char *);
 void bf_vulkan_session_close_v1(void *);
 
 #endif

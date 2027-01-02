@@ -9,10 +9,16 @@ jobs:
     timeout-minutes: 20
     env:
       BLOOD_CI_VERSION: '0.0.26'
+      BLENDER45_VERSION: '4.5.18'
+      BLENDER45_SHA256: '1109ac2261edee8d1074283ddefc6f150a7590e1d6c73ac00144ce64cc81ffad'
+      BLENDER52_VERSION: '5.2.6'
+      BLENDER52_SHA256: 'cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Test Blender archive verification and download recovery
+        run: python3 tools/tests/test_blender_lts_download.py -v
       - name: Install tools
         shell: bash
         run: |
@@ -42,32 +48,38 @@ jobs:
           codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
             -of default=noprint_wrappers=1:nokey=1 "$probe")
           test "$codec" = h264
+      - name: Restore Blender LTS archives
+        id: blender-cache
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          # Keep the same path list and order as save: paths affect the cache version.
+          path: |
+            ${{ runner.temp }}/blender-lts-archives/blender-${{ env.BLENDER45_VERSION }}-linux-x64.tar.xz
+            ${{ runner.temp }}/blender-lts-archives/blender-${{ env.BLENDER52_VERSION }}-linux-x64.tar.xz
+          key: blender-lts-linux-x64-v1-${{ env.BLENDER45_VERSION }}-${{ env.BLENDER45_SHA256 }}-${{ env.BLENDER52_VERSION }}-${{ env.BLENDER52_SHA256 }}
       - name: Install checksum-pinned Blender LTS fixture authors
         shell: bash
+        env:
+          BLENDER_CACHE_HIT: ${{ steps.blender-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          install_blender() {
-            local series="$1" version="$2" digest="$3" variable="$4" archive path
-            local -a curl_opts=(--proto '=https' --proto-redir '=https' --fail --silent --show-error
-                               --location --connect-timeout 15 --max-time 240 --retry 1 --retry-max-time 30)
-            archive="blender-$version-linux-x64.tar.xz"
-            path="release/Blender$series/$archive"
-            if ! curl "${curl_opts[@]}" "https://download.blender.org/$path" -o "$archive"; then
-              # Blender-listed mirror: https://projects.blender.org/infrastructure/mirror/wiki
-              printf 'Blender origin unavailable for %s; trying the UC Berkeley OCF mirror\n' "$archive" >&2
-              rm -f -- "$archive"
-              curl "${curl_opts[@]}" "https://mirrors.ocf.berkeley.edu/blender/$path" -o "$archive"
-            fi
-            printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --strict -
-            tar -xJf "$archive"
-            rm "$archive"
-            local blender="$RUNNER_TEMP/blender-$version-linux-x64/blender"
-            test -x "$blender"
-            printf '%s=%s\n' "$variable" "$blender" >> "$GITHUB_ENV"
-          }
-          install_blender 4.5 4.5.18 1109ac2261edee8d1074283ddefc6f150a7590e1d6c73ac00144ce64cc81ffad BLENDER45_LTS
-          install_blender 5.2 5.2.6 cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e BLENDER52_LTS
+          cache="${RUNNER_TEMP:?}/blender-lts-archives"
+          # The cache action can restore a prefix match even without restore-keys.
+          if [[ "$BLENDER_CACHE_HIT" != true ]]; then
+            rm -rf -- "$cache"
+            mkdir -- "$cache"
+          fi
+          blender45=$(bash tools/install_blender_lts.sh "$BLENDER45_VERSION" "$BLENDER45_SHA256" "$cache")
+          blender52=$(bash tools/install_blender_lts.sh "$BLENDER52_VERSION" "$BLENDER52_SHA256" "$cache")
+          printf 'BLENDER45_LTS=%s\nBLENDER52_LTS=%s\n' "$blender45" "$blender52" >> "$GITHUB_ENV"
+      - name: Save verified Blender LTS archives
+        if: steps.blender-cache.outputs.cache-primary-key != '' && steps.blender-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ${{ runner.temp }}/blender-lts-archives/blender-${{ env.BLENDER45_VERSION }}-linux-x64.tar.xz
+            ${{ runner.temp }}/blender-lts-archives/blender-${{ env.BLENDER52_VERSION }}-linux-x64.tar.xz
+          key: ${{ steps.blender-cache.outputs.cache-primary-key }}
       - name: Verify toolchain and fixture authors
         shell: bash
         run: |
