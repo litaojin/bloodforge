@@ -53,8 +53,10 @@ class VulkanGateICD(unittest.TestCase):
                 'dpkg-query': 'test "$*" = "-L mesa-vulkan-drivers:amd64" || exit 97\nprintf "%s\\n" "$TEST_PACKAGE_FILES"',
                 'blood': 'echo "blood 0.0.26"',
                 'clang': 'echo "test compiler"',
-                'ffmpeg': 'exit 97', 'ffprobe': 'exit 97', 'readelf': 'exit 97', 'strace': 'exit 97',
-                'bwrap': 'exit 73',  # Stop before the first build.
+                'ffmpeg': 'exit 97', 'ffprobe': 'exit 97', 'readelf': 'exit 97', 'strace': 'exit 97', 'ldd': 'exit 97',
+                # Emulate the hosted loopback restriction at the process boundary.
+                # Stop before the first build once the gate requests the right sandbox.
+                'bwrap': 'test "$*" = "--unshare-all --share-net --ro-bind / / /bin/true" || exit 1\nexit 73',
             }.items():
                 exe = tools / cmd
                 exe.write_text(f'#!/bin/sh\n{body}\n')
@@ -209,19 +211,27 @@ class SingleVulkan(unittest.TestCase):
     def test_no_system_loader_in_minimal_runtime(self):
         bwrap, ldd = shutil.which('bwrap'), shutil.which('ldd')
         if not (bwrap and ldd):
+            if EMBEDDED:
+                self.fail('the embedded no-loader gate requires bwrap and ldd')
             self.skipTest('requires bwrap and ldd')
-        namespace = subprocess.run([bwrap, '--unshare-all', '--ro-bind', '/', '/', '/bin/true'],
-                                   capture_output=True, text=True, timeout=10)
-        if namespace.returncode and any(reason in namespace.stderr for reason in
-                ('Operation not permitted', 'No permissions to create a new namespace', 'Permission denied')):
-            self.skipTest(f'runner does not permit Bubblewrap namespaces: {namespace.stderr.strip()}')
-        self.assertEqual(namespace.returncode, 0, namespace.stderr)
+        # Match tools/check_vulkan.sh: retain network only, never the host root.
+        sandbox = [bwrap, '--unshare-all', '--share-net']
+        if not EMBEDDED:
+            namespace = subprocess.run([*sandbox, '--ro-bind', '/', '/', '/bin/true'],
+                                       capture_output=True, text=True, timeout=10)
+            if namespace.returncode and any(reason in namespace.stderr for reason in
+                    ('Operation not permitted', 'No permissions to create a new namespace', 'Permission denied')):
+                self.skipTest(f'runner does not permit Bubblewrap namespaces: {namespace.stderr.strip()}')
+            self.assertEqual(namespace.returncode, 0, namespace.stderr)
         sysroot = self.root / 'minimal'
         sysroot.mkdir()
-        for path in re.findall(r'(/\S+) \(0x', subprocess.check_output([ldd, self.exe], text=True)):
-            dst = sysroot / path.removeprefix('/')
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, dst)
+        for elf in (self.exe, '/bin/sh'):
+            for path in re.findall(r'(/\S+) \(0x', subprocess.check_output([ldd, elf], text=True)):
+                dst = sysroot / path.removeprefix('/')
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, dst)
+        (sysroot / 'bin').mkdir()
+        shutil.copy2('/bin/sh', sysroot / 'bin/sh')
         self.assertFalse(any(sysroot.rglob('*vulkan*')))
         for directory in ('dev', 'work'):
             (sysroot / directory).mkdir()
@@ -229,9 +239,19 @@ class SingleVulkan(unittest.TestCase):
             (sysroot / filename).touch()
         wdir = self.root / 'sandbox-work'
         wdir.mkdir()
-        cmd = [bwrap, '--unshare-all', '--ro-bind', sysroot, '/', '--dev', '/dev',
+        outside = self.root / 'outside-sentinel'
+        outside.touch()
+        (sysroot / 'inside-sentinel').touch()
+        cmd = [*sandbox, '--ro-bind', sysroot, '/', '--dev', '/dev',
                '--bind', wdir, '/work', '--chdir', '/work', '--clearenv', '--setenv', 'PATH', '/nonexistent',
-               '--ro-bind', self.exe, '/bloodforge', '--ro-bind', SOURCE, '/scene.blend', '/bloodforge']
+               '--ro-bind', self.exe, '/bloodforge', '--ro-bind', SOURCE, '/scene.blend']
+        control = subprocess.run([*cmd, '/bin/sh', '-ec',
+                                  'test "$(pwd -P)" = /work && test -f /inside-sentinel && '
+                                  'test ! -e "$1" && test ! -e /proc/self && test ! -e /dev/dri && '
+                                  '! ( : > /root-write-probe ) 2>/dev/null', 'sh', outside],
+                                 cwd=self.root, capture_output=True, text=True, timeout=10)
+        self.assertEqual(control.returncode, 0, f'no-loader mount control failed: {control.stderr}')
+        cmd += ['/bloodforge']
         camera = json.loads(ORACLE.read_text())['camera']
         for name, flags, code in [('cpu.png', (), 0), ('no.png', ('--backend', 'vulkan-software'), 1)]:
             p = subprocess.run([*cmd, 'stage', 'snapshot', '/scene.blend', '--clay', '--fixed-camera', camera,

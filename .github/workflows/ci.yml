@@ -48,11 +48,18 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP"
           install_blender() {
-            local series="$1" version="$2" digest="$3" variable="$4" archive
+            local series="$1" version="$2" digest="$3" variable="$4" archive path
+            local -a curl_opts=(--proto '=https' --proto-redir '=https' --fail --silent --show-error
+                               --location --connect-timeout 15 --max-time 240 --retry 1 --retry-max-time 30)
             archive="blender-$version-linux-x64.tar.xz"
-            curl -fsSL --retry 3 --max-time 120 \
-              "https://download.blender.org/release/Blender$series/$archive" -o "$archive"
-            printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+            path="release/Blender$series/$archive"
+            if ! curl "${curl_opts[@]}" "https://download.blender.org/$path" -o "$archive"; then
+              # Blender-listed mirror: https://projects.blender.org/infrastructure/mirror/wiki
+              printf 'Blender origin unavailable for %s; trying the UC Berkeley OCF mirror\n' "$archive" >&2
+              rm -f -- "$archive"
+              curl "${curl_opts[@]}" "https://mirrors.ocf.berkeley.edu/blender/$path" -o "$archive"
+            fi
+            printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --strict -
             tar -xJf "$archive"
             rm "$archive"
             local blender="$RUNNER_TEMP/blender-$version-linux-x64/blender"

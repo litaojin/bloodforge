@@ -47,9 +47,11 @@ fi
 printf 'Software Vulkan ICD: %s\n' "$icd"
 loader=${BLOODFORGE_TEST_REAL_VULKAN_LOADER:-/usr/lib/x86_64-linux-gnu/libvulkan.so.1}
 test -r "$loader"
-for tool in ffmpeg ffprobe readelf strace bwrap; do command -v "$tool"; done
-# Fail the gate instead of silently skipping the actual loader-absent run.
-bwrap --unshare-all --ro-bind / / /bin/true
+for tool in ffmpeg ffprobe readelf strace bwrap ldd; do command -v "$tool"; done
+# The loader-absence check needs a private filesystem, not a private network.
+# Hosted Ubuntu can create the mount sandbox but deny loopback initialization.
+# Fail the gate if the required sandbox cannot start.
+bwrap --unshare-all --share-net --ro-bind / / /bin/true
 build() {
   local lane="$1" source="$2"; shift 2
   mkdir -p "$lane/home" "$lane/tmp" "$lane/product"
