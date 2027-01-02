@@ -1,6 +1,6 @@
 namespace bloodforge
 
-priv fn vulkan_project_data_mode(pass: PreviewDataPass) -> str {
+priv fn vulkan_data_mode(pass: PreviewDataPass) -> str {
     match pass {
         .ObjectIds => "object IDs",
         .CameraNormals => "camera normals",
@@ -8,7 +8,7 @@ priv fn vulkan_project_data_mode(pass: PreviewDataPass) -> str {
     }
 }
 
-priv fn vulkan_project_data_open(options: PreviewOptions) -> u64
+priv fn vulkan_data_open(options: PreviewOptions, blend: bool = false) -> u64
     needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
     let handles = Vec.filled<u64>(1, 0)
     let info = Vec.filled<u8>(320, 0)
@@ -20,29 +20,31 @@ priv fn vulkan_project_data_open(options: PreviewOptions) -> u64
     } else if options.data_pass == .CameraNormals {
         BeautyCpu.vulkan_normals_open(backend, width, height, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
     } else {
-        BeautyCpu.vulkan_depth_open(backend, width, height, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+        let keys: u32 = if blend { 1 } else { 0 }
+        BeautyCpu.vulkan_depth_open(backend, width, height, keys, mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
     }
-    let device = vulkan_result(status, backend, info.view_of(), vulkan_project_data_mode(options.data_pass))?
+    let device = vulkan_result(status, backend, info.view_of(), vulkan_data_mode(options.data_pass))?
     let kind = if backend == 2 { "software" } else { "hardware" }
     std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
     handles[0]
 }
 
-priv fn vulkan_project_data_raster(options: PreviewOptions, camera: PreviewCamera, remaining: u64) -> PreviewRaster {
+priv fn vulkan_data_raster(options: PreviewOptions, camera: PreviewCamera, remaining: u64,
+                           blend: bool = false) -> PreviewRaster {
     // Reuse f64 camera-space clipping and the candidate-work charge only.
     // No CPU image or ownership buffer exists on this path.
     PreviewRaster { frame: PreviewFrame { width: options.width, height: options.height, rgb: [] },
-                    depth: [], vulkan: true, vulkan_video: true, vulkan_data_pass: options.data_pass,
+                    depth: [], vulkan: true, vulkan_video: true, vulkan_data_pass: options.data_pass, vulkan_blend_data: blend,
                     sample_limit: remaining, vulkan_scale_depth: options.data_pass == .LinearDepth ||
                         camera.near / camera.far < std.f32.MIN_POSITIVE.to_f64() }
 }
 
-priv fn prepare_vulkan_project_depth(mut raster: PreviewRaster, camera: PreviewCamera) fails { StageError } {
+priv fn prepare_vulkan_depth(mut raster: PreviewRaster, near_m: f64, far_m: f64) fails { StageError } {
     if raster.vulkan_precise_depths.is_empty() { return }
-    let low = camera.far
-    let high = camera.near
+    let low = far_m
+    let high = near_m
     for inv in raster.vulkan_precise_depths {
-        let meters = camera.near / inv
+        let meters = near_m / inv
         low = std.num.min(low, meters)
         high = std.num.max(high, meters)
     }
@@ -61,17 +63,19 @@ priv fn prepare_vulkan_project_depth(mut raster: PreviewRaster, camera: PreviewC
         fail StageError { reason: "Vulkan linear depth range cannot be represented with normal D32 depths; omit --backend to use CPU" }
     }
     for i in 0..raster.vulkan_precise_depths.len() {
-        raster.vulkan_vertices[4*i+2] = (numerator / (camera.near / raster.vulkan_precise_depths[i])).to_f32()
-        raster.vulkan_vertices[4*i+3] = numerator.to_f32()
+        raster.vulkan_vertices[4*i+2] = (numerator / (near_m / raster.vulkan_precise_depths[i])).to_f32()
+        if !raster.vulkan_blend_data { raster.vulkan_vertices[4*i+3] = numerator.to_f32() }
     }
-    raster.vulkan_precise_depths = []
+    if !raster.vulkan_blend_data { raster.vulkan_precise_depths = [] }
 }
 
-priv fn write_vulkan_project_data(staging: std.sys.AtomicFile, layout: DataLayout, options: PreviewOptions,
-                                   move raster: PreviewRaster, camera: PreviewCamera, session: u64)
+priv fn write_vulkan_data(staging: std.sys.AtomicFile, layout: DataLayout, options: PreviewOptions,
+                          move raster: PreviewRaster, camera: PreviewCamera, session: u64, meters_per_unit: f64 = 1.0)
     needs { BeautyCpu, std.sys.Fs } fails { StageError, std.sys.IoError } {
     let ids = options.data_pass == .ObjectIds
-    if options.data_pass == .LinearDepth { prepare_vulkan_project_depth(mut raster, camera)? }
+    // Vertices retain near/Z in source units. Scaling the reconstruction's
+    // near plane produces metres without changing the original clip space.
+    if options.data_pass == .LinearDepth { prepare_vulkan_depth(mut raster, camera.near * meters_per_unit, camera.far * meters_per_unit)? }
     else { vulkan_normalize_depth(mut raster)? }
     let stride = options.width * (if options.data_pass == .CameraNormals { 12 } else { 4 })
     let size = stride*options.height
@@ -79,7 +83,18 @@ priv fn write_vulkan_project_data(staging: std.sys.AtomicFile, layout: DataLayou
     let info = Vec.filled<u8>(320, 0)
     let status = BeautyCpu.vulkan_frame(session, raster.vulkan_vertices.view_of(),
                                        mut bytes.items.slice_mut(0, size), mut info.items.slice_mut(0, 320))
-    let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), vulkan_project_data_mode(options.data_pass))?
+    let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), vulkan_data_mode(options.data_pass))?
+    if raster.vulkan_blend_data && options.data_pass == .LinearDepth {
+        // Each uint is the exact clipped triangle chosen by Vulkan, or zero
+        // for background. Only reconstruct its diagnostic value; never retest
+        // coverage or compare the depth of a second triangle.
+        let resolved = BeautyCpu.vulkan_resolve_depth(options.width.to_u32(), options.height.to_u32(),
+            camera.near * meters_per_unit, raster.vulkan_depth_xy.view_of(), raster.vulkan_precise_depths.view_of(),
+            mut bytes.items.slice_mut(0, size))
+        if resolved != 0 {
+            fail StageError { reason: "Vulkan linear depth cannot certify the winning triangle's pixel-center depth; omit --backend to use CPU" }
+        }
+    }
     if ids {
         // .bids is already top-first u32le; no PFM prefix or row reversal.
         std.sys.AtomicFile.write_all(staging, bytes.view_of())?

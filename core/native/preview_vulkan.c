@@ -142,11 +142,13 @@ static VkResult select_device(VkInstance instance, uint32_t backend, uint32_t w,
 
 #define VK(call) do { step = #call; result = (call); if (result != VK_SUCCESS) goto done; } while (0)
 
-typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH, RASTER_OBJECT_IDS, RASTER_CAMERA_NORMALS } RasterMode;
+typedef enum { RASTER_CLAY, RASTER_COLOR, RASTER_LINEAR_DEPTH, RASTER_OBJECT_IDS, RASTER_CAMERA_NORMALS,
+               RASTER_DEPTH_KEYS } RasterMode;
 
 static const char *raster_name(RasterMode mode)
 {
-    return mode == RASTER_COLOR ? "Color" : mode == RASTER_LINEAR_DEPTH ? "linear depth" :
+    return mode == RASTER_COLOR ? "Color" :
+        (mode == RASTER_LINEAR_DEPTH || mode == RASTER_DEPTH_KEYS) ? "linear depth" :
         mode == RASTER_OBJECT_IDS ? "object IDs" : mode == RASTER_CAMERA_NORMALS ? "camera normals" : "Clay";
 }
 
@@ -228,7 +230,7 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
 {
     const VkBool32 is_color = mode == RASTER_COLOR;
     const VkBool32 is_depth = mode == RASTER_LINEAR_DEPTH;
-    const VkBool32 is_ids = mode == RASTER_OBJECT_IDS;
+    const VkBool32 is_ids = mode == RASTER_OBJECT_IDS || mode == RASTER_DEPTH_KEYS;
     const VkBool32 is_normals = mode == RASTER_CAMERA_NORMALS;
     const VkFormat color_format = is_normals ? VK_FORMAT_R32G32B32A32_SFLOAT :
         is_ids ? VK_FORMAT_R32_UINT : is_depth ? VK_FORMAT_R32_SFLOAT : CLAY_COLOR;
@@ -256,7 +258,8 @@ static uint32_t session_open(uint32_t backend, uint32_t w, uint32_t h, RasterMod
 
     VkApplicationInfo app = { .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
         .pApplicationName = is_normals ? "BloodForge Camera Normals" :
-            is_ids ? "BloodForge Object IDs" : is_depth ? "BloodForge Linear Depth" :
+            mode == RASTER_OBJECT_IDS ? "BloodForge Object IDs" :
+            (is_depth || mode == RASTER_DEPTH_KEYS) ? "BloodForge Linear Depth" :
             is_color ? "BloodForge Color" : "BloodForge Clay",
         .apiVersion = VK_API_VERSION_1_0 };
     VkInstanceCreateInfo instance_info = { .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -447,6 +450,12 @@ uint32_t bf_vulkan_depth_session_open_v1(uint32_t backend, uint32_t w, uint32_t 
 }
 
 __attribute__((visibility("default")))
+uint32_t bf_vulkan_depth_keys_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
+{
+    return session_open(backend, w, h, RASTER_DEPTH_KEYS, session, info);
+}
+
+__attribute__((visibility("default")))
 uint32_t bf_vulkan_ids_session_open_v1(uint32_t backend, uint32_t w, uint32_t h, void **session, char *info)
 {
     return session_open(backend, w, h, RASTER_OBJECT_IDS, session, info);
@@ -557,7 +566,7 @@ static uint32_t session_draw(void *session, const float *vertices, uint64_t coun
     const char *mode = raster_name(s->mode);
     const VkBool32 is_color = s->mode == RASTER_COLOR;
     const VkBool32 is_depth = s->mode == RASTER_LINEAR_DEPTH;
-    const VkBool32 is_ids = s->mode == RASTER_OBJECT_IDS;
+    const VkBool32 is_ids = s->mode == RASTER_OBJECT_IDS || s->mode == RASTER_DEPTH_KEYS;
     const VkBool32 is_normals = s->mode == RASTER_CAMERA_NORMALS;
     const uint32_t stride = vertex_stride(s->mode);
     const uint64_t max_floats = is_color ? BF_VULKAN_COLOR_MAX_FLOATS : BF_VULKAN_MAX_FLOATS;

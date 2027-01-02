@@ -285,7 +285,7 @@ uint32_t bf_vulkan_color(uint32_t backend, uint32_t w, uint32_t h, uint64_t scen
     uint64_t count, uint8_t *rgb, uint64_t rgb_size, uint8_t *info, uint64_t info_size);
 uint32_t bf_vulkan_open(uint32_t backend, uint32_t w, uint32_t h, uint64_t *handle,
     uint64_t handles, uint8_t *info, uint64_t info_size);
-uint32_t bf_vulkan_depth_open(uint32_t backend, uint32_t w, uint32_t h, uint64_t *handle,
+uint32_t bf_vulkan_depth_open(uint32_t backend, uint32_t w, uint32_t h, uint32_t keys, uint64_t *handle,
     uint64_t handles, uint8_t *info, uint64_t info_size);
 uint32_t bf_vulkan_ids_open(uint32_t backend, uint32_t w, uint32_t h, uint64_t *handle,
     uint64_t handles, uint8_t *info, uint64_t info_size);
@@ -398,7 +398,8 @@ static uint32_t probe_numeric(uint32_t lane, uint32_t backend, uint8_t *info) {
         for (unsigned i=0; i<6; ++i) memcpy(&tri[4*i+3], &tags[i/3], sizeof tags[0]);
     }
     uint64_t ctx=0;
-    uint32_t status=(ids ? bf_vulkan_ids_open : bf_vulkan_depth_open)(backend,SIDE,SIDE,&ctx,1,info,BF_VULKAN_INFO);
+    uint32_t status=ids ? bf_vulkan_ids_open(backend,SIDE,SIDE,&ctx,1,info,BF_VULKAN_INFO)
+        : bf_vulkan_depth_open(backend,SIDE,SIDE,0,&ctx,1,info,BF_VULKAN_INFO);
     if (status!=BF_VK_OK) return status;
     uint8_t pixels[4*SIDE*SIDE]={0};
     status=bf_vulkan_frame(ctx,tri,sizeof tri/sizeof *tri,pixels,sizeof pixels,info,BF_VULKAN_INFO);

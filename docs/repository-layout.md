@@ -156,6 +156,7 @@ Supported scene and rendering workflows do not require `bpy`.
 
 | File | Purpose |
 |---|---|
+| [`core/native/vulkan_depth_resolve.c`](../core/native/vulkan_depth_resolve.c) | Reconstructs saved Blender axial depth at the logical pixel center from Vulkan's winning triangle key. |
 | [`core/native/vulkan_dispatch.h`](../core/native/vulkan_dispatch.h) | Vulkan function tables resolved from the host loader for the embedded raster and compute paths. |
 | [`core/native/vulkan_finals.c`](../core/native/vulkan_finals.c) | Optional Linux Vulkan finals device selection, compute dispatch, and float readback. |
 | [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | Versioned Vulkan finals interface and host/shader data layout. |
@@ -414,6 +415,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_two_segment_bevel.py`](../core/tests/test_two_segment_bevel.py) | CLI regression checks: two segment bevel. |
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | CLI regression checks: video45. |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
+| [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | Verifies Vulkan `.blend` depth, scene units, cuts, first-opaque visibility, and failure cleanup. |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay and Color MP4 motion, trim, timestamps and admission, plus submission failure cleanup including Layout. |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | Checks saved Vulkan Color PNG materials, packed UVs, occlusion, wait failures, no-clobber and CPU parity. |
