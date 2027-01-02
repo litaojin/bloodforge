@@ -35,7 +35,7 @@ priv fn vulkan_data_raster(options: PreviewOptions, camera: PreviewCamera, remai
     // No CPU image or ownership buffer exists on this path.
     PreviewRaster { frame: PreviewFrame { width: options.width, height: options.height, rgb: [] },
                     depth: [], vulkan: true, vulkan_video: true, vulkan_data_pass: options.data_pass, vulkan_blend_data: blend,
-                    sample_limit: remaining, vulkan_scale_depth: options.data_pass == .LinearDepth ||
+                    sample_limit: remaining, vulkan_scale_depth: blend || options.data_pass == .LinearDepth ||
                         camera.near / camera.far < std.f32.MIN_POSITIVE.to_f64() }
 }
 
@@ -50,8 +50,9 @@ priv fn prepare_vulkan_depth(mut raster: PreviewRaster, near_m: f64, far_m: f64)
     }
     let normal = std.f32.MIN_POSITIVE.to_f64()
     let max_meters = std.f32.MAX.to_f64()
+    let mode = vulkan_data_mode(raster.vulkan_data_pass)
     if low < normal || high > max_meters {
-        fail StageError { reason: "Vulkan linear depth requires normal binary32 vertex distances; omit --backend to use CPU" }
+        fail StageError { reason: "Vulkan $mode requires normal binary32 vertex distances; omit --backend to use CPU" }
     }
     // Use a power-of-two numerator near the closest submitted vertex, not
     // the camera near plane. This avoids losing relative precision because
@@ -60,13 +61,13 @@ priv fn prepare_vulkan_depth(mut raster: PreviewRaster, near_m: f64, far_m: f64)
     while numerator > low { numerator *= 0.5 }
     while numerator*2.0 <= low { numerator *= 2.0 }
     if numerator / high < normal {
-        fail StageError { reason: "Vulkan linear depth range cannot be represented with normal D32 depths; omit --backend to use CPU" }
+        fail StageError { reason: "Vulkan $mode depth range cannot be represented with normal D32 depths; omit --backend to use CPU" }
     }
     for i in 0..raster.vulkan_precise_depths.len() {
         raster.vulkan_vertices[4*i+2] = (numerator / (near_m / raster.vulkan_precise_depths[i])).to_f32()
         if !raster.vulkan_blend_data { raster.vulkan_vertices[4*i+3] = numerator.to_f32() }
     }
-    if !raster.vulkan_blend_data { raster.vulkan_precise_depths = [] }
+    if !raster.vulkan_blend_data || raster.vulkan_data_pass != .LinearDepth { raster.vulkan_precise_depths = [] }
 }
 
 priv fn write_vulkan_data(staging: std.sys.AtomicFile, layout: DataLayout, options: PreviewOptions,
@@ -75,7 +76,11 @@ priv fn write_vulkan_data(staging: std.sys.AtomicFile, layout: DataLayout, optio
     let ids = options.data_pass == .ObjectIds
     // Vertices retain near/Z in source units. Scaling the reconstruction's
     // near plane produces metres without changing the original clip space.
-    if options.data_pass == .LinearDepth { prepare_vulkan_depth(mut raster, camera.near * meters_per_unit, camera.far * meters_per_unit)? }
+    // Saved depth and saved IDs submit identical positions and D32 values.
+    // The fourth word is independently selected: triangle key or object ID.
+    if raster.vulkan_blend_data || options.data_pass == .LinearDepth {
+        prepare_vulkan_depth(mut raster, camera.near * meters_per_unit, camera.far * meters_per_unit)?
+    }
     else { vulkan_normalize_depth(mut raster)? }
     let stride = options.width * (if options.data_pass == .CameraNormals { 12 } else { 4 })
     let size = stride*options.height

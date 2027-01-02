@@ -30,6 +30,20 @@ def read_object_ids(path):
     return manifest, frames
 
 
+def shared_mesh_ray(cx, cy, u, v):
+    # Direct perspective ray intersections with the original authored quad planes.
+    hits = []
+    for ox, oy, z, scale in [(.19, .16, 1.5, .22), (.37, -.11, 2, 1), (-.55, .13, 3, 1)]:
+        px, py = (cx + u*z - ox)/scale, (cy + v*z - oy)/scale
+        if min(abs(px+.91), abs(px-.83), abs(py+.79), abs(py-.71)) < 1e-6:
+            return None  # Avoid exact edge ties against float32 saved coordinates.
+        hits.append(-.91 < px < .83 and -.79 < py < .71)
+    fog, front, rear = hits
+    # Volume-only is unsupported, not direct glass. The first coplanar draw wins.
+    region = 'fog' if fog else 'overlap' if front and rear else 'front' if front else 'rear' if rear else 'background'
+    return region, 1 if fog else 3 if front else 2 if rear else 0
+
+
 class BlendObjectIdTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -75,21 +89,11 @@ class BlendObjectIdTests(unittest.TestCase):
             counts = dict(front=0, rear=0, overlap=0, fog=0, background=0)
             for y, row in enumerate(frame):
                 for x, value in enumerate(row):
-                    # Direct perspective ray intersections with the original authored quad planes.
-                    # Skip exact edge ties against float32 saved coordinates.
-                    u, v = (x+.5)/48-1, 1-(y+.5)/48
-                    hits = []
-                    for ox, oy, z, scale in [(.19, .16, 1.5, .22), (.37, -.11, 2, 1), (-.55, .13, 3, 1)]:
-                        px, py = (cx + u*z - ox)/scale, (cy + v*z - oy)/scale
-                        if min(abs(px+.91), abs(px-.83), abs(py+.79), abs(py-.71)) < 1e-6:
-                            break
-                        hits.append(-.91 < px < .83 and -.79 < py < .71)
-                    if len(hits) != 3:
+                    ray = shared_mesh_ray(cx, cy, (x+.5)/48-1, 1-(y+.5)/48)
+                    if ray is None:
                         continue
-                    fog, front, rear = hits
-                    # A volume-only output is unsupported, not direct glass.
-                    self.assertEqual(value, 1 if fog else 3 if front else 2 if rear else 0, (i, x, y))
-                    region = 'fog' if fog else 'overlap' if front and rear else 'front' if front else 'rear' if rear else 'background'
+                    region, expected = ray
+                    self.assertEqual(value, expected, (i, x, y))
                     counts[region] += 1
             self.assertTrue(all(n > 20 for n in counts.values()), counts)
         self.assertEqual(frames[0], frames[1])
