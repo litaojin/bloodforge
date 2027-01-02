@@ -137,12 +137,13 @@ priv fn write_data_frame(staging: std.sys.AtomicFile, layout: DataLayout, option
 
 priv fn write_blend_data(staging: std.sys.AtomicFile, manifest: std.bytes.Bytes, layout: DataLayout,
                          timeline: BlendVideoTimeline, options: PreviewOptions, frames: u64, mut state: BlendVideoRender)
-    needs { std.sys.Fs, std.sys.Stdio, PreviewTextureRead } fails { StageError, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, BeautyCpu, PreviewTextureRead } fails { StageError, std.sys.IoError } {
     write_data_header(staging, manifest, layout.magic)?
     for i in 0..frames {
         let (camera, view) = blend_video_pose(timeline, i)?
         let raster = blend_video_raster(camera, view, options, i, mut state)?
-        write_data_frame(staging, layout, options, raster, camera.near * timeline.meters_per_unit)?
+        if state.vulkan == 0 { write_data_frame(staging, layout, options, raster, camera.near * timeline.meters_per_unit)? }
+        else { write_vulkan_data(staging, layout, options, move raster, camera, state.vulkan, timeline.meters_per_unit)? }
     }
 }
 
@@ -200,6 +201,9 @@ priv fn publish_blend_data_pass(move input: BlendVideoInput, timeline: BlendVide
     check_data_size(layout, manifest, frames, options)?
     let admission = BlendVideoAdmission {}
     let state = BlendVideoRender { handle: 0, prepared: blend_prepare_video_geometry(move input, false, true, 0, mut admission)? }
+    let session = if options.vulkan_backend == 0 { 0 } else { vulkan_data_open(options, true)? }
+    defer { if session != 0 { BeautyCpu.vulkan_close(session) } }
+    state.vulkan = session
     let staging = std.sys.AtomicFile.create(options.output, 384)?
     write_blend_data(staging, manifest, layout, timeline, options, frames, mut state) catch {
         err => {

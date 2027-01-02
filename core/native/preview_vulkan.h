@@ -49,6 +49,8 @@ uint32_t bf_vulkan_session_draw_v1(void *, const float *, uint64_t, uint8_t *, u
 uint32_t bf_vulkan_color_session_open_v1(uint32_t, uint32_t, uint32_t,
     const BfVulkanColorImage *, uint32_t, void **, char *);
 uint32_t bf_vulkan_depth_session_open_v1(uint32_t, uint32_t, uint32_t, void **, char *);
+/* Same D32 visibility as linear depth; outputs uint32 clipped triangle keys. */
+uint32_t bf_vulkan_depth_keys_session_open_v1(uint32_t, uint32_t, uint32_t, void **, char *);
 uint32_t bf_vulkan_ids_session_open_v1(uint32_t, uint32_t, uint32_t, void **, char *);
 /* NDC x/y, reverse depth, signed winding normal XYZ. Draw returns top-first RGB f32le. */
 uint32_t bf_vulkan_normals_session_open_v1(uint32_t, uint32_t, uint32_t, void **, char *);

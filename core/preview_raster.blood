@@ -36,9 +36,11 @@ priv struct PreviewRaster {
     vulkan_video: bool = false
     vulkan_color: bool = false
     vulkan_data_pass: PreviewDataPass = .Off
+    vulkan_blend_data: bool = false
     vulkan_vertices: Vec<f32> = []
     vulkan_scale_depth: bool = false
     vulkan_precise_depths: Vec<f64> = []
+    vulkan_depth_xy: Vec<f64> = []
     normals: Vec<[f32; 3]> = [] // Present only on the numeric normal pass.
     object_ids: Vec<u32> = [] // Present only on the object-ID pass.
     draw_object_id: u32 = 0 // Constant for all primitives of the current saved object.
@@ -192,8 +194,9 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
     let rows = y1 - y0
     let vulkan = raster.vulkan
     let limit_error = if raster.vulkan_data_pass != .Off {
-                          let mode = vulkan_project_data_mode(raster.vulkan_data_pass)
-                          "project data: Vulkan $mode raster work limit exceeded"
+                          let mode = vulkan_data_mode(raster.vulkan_data_pass)
+                          if raster.vulkan_blend_data { "Vulkan $mode raster work limit exceeded" }
+                          else { "project data: Vulkan $mode raster work limit exceeded" }
                       }
                       else if raster.vulkan_video && raster.vulkan_color { "Vulkan Color video raster work limit exceeded" }
                       else if raster.vulkan_video { "Vulkan Clay video raster work limit exceeded" }
@@ -316,14 +319,20 @@ priv fn preview_fill(mut raster: PreviewRaster, a: [f64; 3], b: [f64; 3], c: [f6
         let stride = if normals { PREVIEW_VULKAN_NORMAL_STRIDE } else { 4 }
         if raster.vulkan_vertices.len() + 3*stride > PREVIEW_VULKAN_MAX_FLOATS {
             let route = if raster.vulkan_video { "video" } else { "snapshot" }
-            let mode = if raster.vulkan_data_pass != .Off { vulkan_project_data_mode(raster.vulkan_data_pass) } else { "Clay" }
+            let mode = if raster.vulkan_data_pass != .Off { vulkan_data_mode(raster.vulkan_data_pass) } else { "Clay" }
             fail StageError { reason: "Vulkan $mode $route vertex storage limit exceeded; use CPU $mode" }
         }
         // The ID shader reads the fourth word as uint via VK_FORMAT_R32_UINT.
         // from_bits packs it into the shared upload stream without float arithmetic.
-        let tag = if raster.vulkan_data_pass == .ObjectIds { std.f32.from_bits(object_id) }
+        let reconstruct = raster.vulkan_blend_data && raster.vulkan_data_pass == .LinearDepth
+        let tag = if reconstruct { std.f32.from_bits((1 + raster.vulkan_vertices.len()/12).to_u32()) }
+                  else if raster.vulkan_data_pass == .ObjectIds { std.f32.from_bits(object_id) }
                   else { ((paint.rgb & 255).to_f64() / 255.0).to_f32() }
         for p in [a, b, c] {
+            if reconstruct {
+                raster.vulkan_depth_xy.push(p[0])
+                raster.vulkan_depth_xy.push(p[1])
+            }
             raster.vulkan_vertices.push((2.0*p[0]/width.to_f64() - 1.0).to_f32())
             raster.vulkan_vertices.push((2.0*p[1]/height.to_f64() - 1.0).to_f32())
             if raster.vulkan_scale_depth { raster.vulkan_precise_depths.push(p[2]) }
@@ -505,7 +514,7 @@ test "Vulkan camera normals carry original mirrored winding across the clipped f
     let c = preview_vertex(model_view, [-0.25, 0.2, -0.25])?
     let opts = PreviewOptions { width: 64, height: 64, data_pass: .CameraNormals }
     let camera = PreviewCamera { index: 0, near: 1.0, far: 6.0, half_x: 2.0, half_y: 2.0 }
-    let raster = vulkan_project_data_raster(opts, camera, PREVIEW_CANDIDATE_PIXELS)
+    let raster = vulkan_data_raster(opts, camera, PREVIEW_CANDIDATE_PIXELS)
     provide { PreviewTextureRead } { preview_face(mut raster, camera, a, b, c)? }
     assert raster.depth.is_empty() && raster.frame.rgb.is_empty() && raster.normals.is_empty()
     assert raster.vulkan_vertices.len() == 6 * PREVIEW_VULKAN_NORMAL_STRIDE

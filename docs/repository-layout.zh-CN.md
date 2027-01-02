@@ -156,6 +156,7 @@ tools/            可选 Blender 交接工具及其测试
 
 | 文件 | 用途 |
 |---|---|
+| [`core/native/vulkan_depth_resolve.c`](../core/native/vulkan_depth_resolve.c) | 根据 Vulkan 胜出三角形编号，在真实像素中心重建 Blender 轴向深度。 |
 | [`core/native/vulkan_dispatch.h`](../core/native/vulkan_dispatch.h) | 为内嵌光栅和计算路径提供从系统加载器解析的 Vulkan 函数表。 |
 | [`core/native/vulkan_finals.c`](../core/native/vulkan_finals.c) | 可选 Linux Vulkan 终稿实现：选择设备、提交计算并读回浮点结果。 |
 | [`core/native/vulkan_finals_abi.h`](../core/native/vulkan_finals_abi.h) | 带版本的 Vulkan 终稿接口及主机与着色器的数据布局。 |
@@ -414,6 +415,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_two_segment_bevel.py`](../core/tests/test_two_segment_bevel.py) | 命令行回归测试：two segment bevel。 |
 | [`core/tests/test_video45.py`](../core/tests/test_video45.py) | 命令行回归测试：video45。 |
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
+| [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | 验证 Vulkan `.blend` 深度、场景单位、切镜、首个不透明表面及失败清理。 |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模和彩色 MP4 的动画、截取、时间戳和准入，以及包括 Layout 在内的提交故障清理。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |
 | [`core/tests/test_vulkan_color.py`](../core/tests/test_vulkan_color.py) | 检查 Vulkan 彩色静帧的材质、打包纹理 UV、遮挡、等待故障、禁止覆盖及 CPU 字节一致性。 |
