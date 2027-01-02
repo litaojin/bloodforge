@@ -40,6 +40,8 @@ vulkan-module:
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_linear_depth_frag -o "$(VULKAN_GEN)/linear_depth_frag.h" core/native/shaders/linear_depth.frag
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_object_ids_vert -o "$(VULKAN_GEN)/object_ids_vert.h" core/native/shaders/object_ids.vert
 	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_object_ids_frag -o "$(VULKAN_GEN)/object_ids_frag.h" core/native/shaders/object_ids.frag
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_camera_normals_vert -o "$(VULKAN_GEN)/camera_normals_vert.h" core/native/shaders/camera_normals.vert
+	LC_ALL=C $(GLSLANG) --target-env vulkan1.0 --vn bf_camera_normals_frag -o "$(VULKAN_GEN)/camera_normals_frag.h" core/native/shaders/camera_normals.frag
 	# Keep the module and its Vulkan loader dependency resident if a submission must be quarantined.
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -shared $(VULKAN_CPPFLAGS) \
 		-I"$(VULKAN_GEN)" core/native/preview_vulkan.c -Wl,-z,defs,-z,nodelete $(VULKAN_LIBS) -o "$(VULKAN_OUT)/bloodforge-vulkan-v1.so.new"

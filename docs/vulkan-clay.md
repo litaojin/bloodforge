@@ -1,4 +1,4 @@
-# Experimental Vulkan Clay, Layout, unlit Color, Stage depth and IDs (Linux source builds)
+# Experimental Vulkan Clay, Layout, unlit Color, Stage depth, IDs and camera normals (Linux source builds)
 
 `bloodforge stage snapshot ... --clay` uses the CPU by default. Add `--backend vulkan` to request a discrete or integrated Vulkan GPU, or `--backend vulkan-software` to request a Vulkan CPU device explicitly. Neither mode falls back. For `.blend`, the existing saved-frame camera options, including the camera-less `--fixed-camera` route, still apply. For `.bfs.json`, `--camera NAME` is required and `--time` samples the project's hierarchy and tracks in seconds, not its shot list. An ordinary CPU build needs no Vulkan headers, shader compiler, loader or driver.
 
@@ -106,7 +106,7 @@ bin/bloodforge stage video PROJECT.bfs.json --shots --linear-depth \
 
 This route uses the [project data admission, clock, and v1 file format](../stage/README.md#project-numeric-passes-source-build). It never invokes FFmpeg. A single session retains the strict device selection for the clip. The host samples transforms, clips triangles against the camera frustum and charges the existing aggregate candidate limit, without computing pixel coverage or winners. Vulkan tests reversed reciprocal depth with strict D32 `GREATER` (first equal device depth wins), and the fragment shader reconstructs positive camera-axis metres into `R32_SFLOAT`. Readback is synchronized and packed as bottom-first binary32 PFM. The background bit pattern is zero. Handled failures discard staging, including after completed frames.
 
-This experimental path additionally bounds the clipped triangle stream to one million triangles per frame, and requires the submitted axial distances and the scaled reciprocal span to fit normal binary32. Use the unchanged CPU default for inputs outside this range or when CPU edge/near-tie behavior is required. Raster coverage can differ at subpixel edges. `.blend` numeric passes, project normals, `auto`, numeric preflight, and resume are not enabled. For local development this uses the existing optional raster module; the generated shader is embedded in that module, never opened as a standalone shader file at runtime. Single-executable integration is separate.
+This experimental path additionally bounds the clipped triangle stream to one million triangles per frame, and requires the submitted axial distances and the scaled reciprocal span to fit normal binary32. Use the unchanged CPU default for inputs outside this range or when CPU edge/near-tie behavior is required. Raster coverage can differ at subpixel edges. `.blend` Vulkan numeric passes, `auto`, numeric preflight, and resume are not enabled. The Linux Vulkan executable embeds the shader and opens no standalone shader file at runtime.
 
 After `make vulkan`, run the independent moving/cut depth oracle and failure checks with:
 
@@ -139,6 +139,21 @@ python3 -m unittest discover -s core/tests -p test_vulkan_project_ids.py -v
 
 Set `BLOODFORGE_TEST_IDS_BASELINE` to include CPU byte comparison with a frozen pre-change executable.
 
+## Native project camera normals
+
+```sh
+bin/bloodforge stage video PROJECT.bfs.json --shots --camera-normals \
+  --backend vulkan-software --width 89 --height 71 -o clip.bnormals
+```
+
+Omit `--backend` for CPU, or use `--backend vulkan` for strict hardware selection. Scene admission, frame-aligned trims, the v1 manifest and no-clobber publication are shared with CPU. Vulkan selects coverage and the depth winner; the original triangle's signed, unit winding normal in camera right/up/backward axes survives clipping unchanged. No face-forwarding, display encoding or FFmpeg is used. The zero-cleared `R32G32B32A32_SFLOAT` attachment is read back as bottom-first, little-endian RGB PFM in `.bnormals`.
+
+This route requires graphics support for `R32G32B32A32_SFLOAT` and `D32_SFLOAT` attachments. It uses six float32 words per vertex within the existing 12-million-word cap (at most 666,666 clipped triangles per frame). Unrepresentable D32 depth spans fail without publication; subpixel coverage or extremely close depth winners may differ from CPU. This does not enable Vulkan normals for Blender saves.
+
+**工程相机法线**：默认 CPU；可显式选择硬件或软件 Vulkan，不自动回退。裁剪前原始三角形的绕序决定有符号的单位法线，轴为相机右、上、后，不按朝向翻转，不做显示映射。背景为零，输出为自底向上的小端 RGB PFM，不调用 FFmpeg。相机切换、整帧裁剪及不覆盖发布规则不变；裁剪后每帧最多 666,666 个三角形。此选项不适用于 Blender 保存文件的 Vulkan 数值通道。
+
+Run `test_vulkan_project_normals.py` with the embedded software test environment above. Its independent box-plane oracle checks signed normals, exact masks and IDs, winding at clipping and depth ties, and an offset trim across a cut.
+
 ## Vulkan submission failure cleanup
 
 A failed submission wait aborts the frame with the original Vulkan error. Unless the device is already known lost, the renderer makes one 100 ms fence wait to verify completion for cleanup only. If neither completion nor device loss can be established, the session and its Vulkan resources (including Color's descriptor and texture buffer) are left intact until process exit. The CLI prints the error and exits with status 1 after application-level cleanup, bypassing native exit destructors that could race the still-running driver. The still is not published, and normal encoder and staging cleanup still runs for both `.blend` and project clips.
@@ -155,7 +170,7 @@ The dispatch starts in [`core/main.blood`](../core/main.blood), with preview opt
 | Project Clay MP4 | `draw_project` in [`preview_raster.blood`](../core/preview_raster.blood) evaluates the scene for the selected camera and time. [`preview_video.blood`](../core/preview_video.blood) streams CPU or explicit Vulkan frames through the same FFmpeg pipeline. |
 | `.blend` and project Layout MP4 | CPU by default, or explicit Vulkan Clay with the same host-side safe-frame overlay. Layout admission stays narrower than `.blend` Clay. Project unlit Color is not added. |
 | `.blend` and project Lit Color MP4 | [`preview_egl.blood`](../core/preview_egl.blood) and [`project_preview_egl.blood`](../core/project_preview_egl.blood) submit to [`native/preview_egl.c`](../core/native/preview_egl.c), which owns OpenGL geometry, material/texture, lighting/shadow passes and readback. `egl` and `egl-software` remain unchanged; no Vulkan equivalent yet. |
-| `.blend` and project shot-list depth/normals/IDs | CPU numeric rasterization is the default. Project shot-list depth and IDs can use the explicit Vulkan raster/readback adapter in [`project_data_vulkan.blood`](../core/project_data_vulkan.blood), with the same publisher and frame manifests. |
+| `.blend` and project shot-list depth/normals/IDs | CPU numeric rasterization is the default. All three project shot-list numeric passes can use the explicit Vulkan raster/readback adapter in [`project_data_vulkan.blood`](../core/project_data_vulkan.blood), with the same publisher and frame manifests. |
 | `.blend` Beauty PNG and `.blend`/project Finals EXR | [`blend_beauty.blood`](../core/blend_beauty.blood), [`blend_finals.blood`](../core/blend_finals.blood), and [`project_finals.blood`](../core/project_finals.blood) own scene/camera preparation, resume and publication. [`native/beauty.c`](../core/native/beauty.c) owns CPU tracing. Project shot-list Finals can opt into [CUDA](../core/native/finals.cu) or the separate [experimental Vulkan finals module](vulkan-finals.md), verified only on llvmpipe. The Clay raster module does not implement a path tracer. |
 
 `.blend` video preflight in [`blend_video_preflight.blood`](../core/blend_video_preflight.blood) is admission only: it does not open a graphics device or render. Inspection and frozen GLB export likewise do not render.
