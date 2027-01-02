@@ -285,6 +285,10 @@ uint32_t bf_vulkan_color(uint32_t backend, uint32_t w, uint32_t h, uint64_t scen
     uint64_t count, uint8_t *rgb, uint64_t rgb_size, uint8_t *info, uint64_t info_size);
 uint32_t bf_vulkan_open(uint32_t backend, uint32_t w, uint32_t h, uint64_t *handle,
     uint64_t handles, uint8_t *info, uint64_t info_size);
+uint32_t bf_vulkan_depth_open(uint32_t backend, uint32_t w, uint32_t h, uint64_t *handle,
+    uint64_t handles, uint8_t *info, uint64_t info_size);
+uint32_t bf_vulkan_ids_open(uint32_t backend, uint32_t w, uint32_t h, uint64_t *handle,
+    uint64_t handles, uint8_t *info, uint64_t info_size);
 uint32_t bf_vulkan_color_open(uint32_t backend, uint32_t w, uint32_t h, uint64_t scene,
     const uint32_t *ids, uint64_t count, uint64_t *handle, uint64_t handles,
     uint8_t *info, uint64_t info_size);
@@ -300,7 +304,8 @@ void bf_beauty_free(uint64_t scene);
 #define BOTTOM_LEFT (3*SIDE*(SIDE-1))
 #define PROBE_MS 4000
 
-typedef struct { uint32_t code; uint8_t detail[BF_VULKAN_INFO]; } Result;
+/* A single nonblocking write/read, smaller than Linux PIPE_BUF. */
+typedef struct { uint32_t code; uint8_t detail[BF_VULKAN_INFO], layout_rgb[BF_CAP_LAYOUT_BYTES]; } Result;
 
 static uint32_t probe_egl(uint32_t backend) {
     BfEglOpenStatus status;
@@ -363,14 +368,63 @@ static uint32_t probe_color_video(uint32_t backend, uint8_t *info) {
     return status;
 }
 
-static uint32_t probe_raster(uint32_t lane, uint32_t backend, uint8_t *info) {
-    const float clay[]={-.9f,-.9f,.5f,.75f, .9f,-.9f,.5f,.75f, 0,.9f,.5f,.75f};
+static const float clay[]={-.9f,-.9f,.5f,.75f, .9f,-.9f,.5f,.75f, 0,.9f,.5f,.75f};
+
+static uint32_t probe_layout(uint32_t backend, uint8_t *rgb, uint8_t *info) {
+    const unsigned side=BF_CAP_LAYOUT_SIDE;
+    uint64_t ctx=0;
+    uint32_t status=bf_vulkan_open(backend,side,side,&ctx,1,info,BF_VULKAN_INFO);
+    if (status!=BF_VK_OK) return status;
+    status=bf_vulkan_frame(ctx,clay,sizeof clay/sizeof *clay,rgb,BF_CAP_LAYOUT_BYTES,info,BF_VULKAN_INFO);
+    bf_vulkan_close(ctx);
+    if (status!=BF_VK_OK) return status;
+    const uint8_t visible[]={191,191,191}, background[]={28,31,38};
+    if (memcmp(rgb+3*(side*(side/2)+side/2),visible,3) ||
+        memcmp(rgb+3*side*(side-1),background,3)) {
+        snprintf((char *)info,BF_VULKAN_INFO,"Vulkan Layout raster readback did not match its expected pixels.");
+        return BF_VK_FAILED;
+    }
+    return BF_VK_OK;
+}
+
+static uint32_t probe_numeric(uint32_t lane, uint32_t backend, uint8_t *info) {
+    const int ids=lane==BF_CAP_OBJECT_IDS;
+    /* Same projected triangle twice: first at 2 m (1/.5), second at 4 m.
+     * The flat ID is raw uint32 bits, not an integer-to-float conversion. */
+    float tri[]={-.9f,-.9f,.5f,1, .9f,-.9f,.5f,1, 0,.9f,.5f,1,
+                 -.9f,-.9f,.25f,1, .9f,-.9f,.25f,1, 0,.9f,.25f,1};
+    if (ids) {
+        const uint32_t tags[]={UINT32_C(0x4b123457),UINT32_C(0x4b654321)};
+        for (unsigned i=0; i<6; ++i) memcpy(&tri[4*i+3], &tags[i/3], sizeof tags[0]);
+    }
+    uint64_t ctx=0;
+    uint32_t status=(ids ? bf_vulkan_ids_open : bf_vulkan_depth_open)(backend,SIDE,SIDE,&ctx,1,info,BF_VULKAN_INFO);
+    if (status!=BF_VK_OK) return status;
+    uint8_t pixels[4*SIDE*SIDE]={0};
+    status=bf_vulkan_frame(ctx,tri,sizeof tri/sizeof *tri,pixels,sizeof pixels,info,BF_VULKAN_INFO);
+    bf_vulkan_close(ctx);
+    if (status!=BF_VK_OK) return status;
+    const uint8_t background[]={0,0,0,0}, depth[]={0,0,0,0x40}, id[]={0x57,0x34,0x12,0x4b};
+    if (memcmp(pixels+4*(SIDE*(SIDE/2)+SIDE/2),ids ? id : depth,4) ||
+        memcmp(pixels+4*SIDE*(SIDE-1),background,4)) {
+        snprintf((char *)info,BF_VULKAN_INFO,"Vulkan %s session readback did not match its expected values.",
+                 ids ? "object ID" : "metric depth");
+        return BF_VK_FAILED;
+    }
+    return BF_VK_OK;
+}
+
+static uint32_t probe_raster(uint32_t lane, uint32_t backend, uint8_t *info, uint8_t *layout_rgb) {
     const float color[]={-.9f,-.9f,.5f,0xff8020,0,0,1,0, .9f,-.9f,.5f,0xff8020,0,0,1,0,
                          0,.9f,.5f,0xff8020,0,0,1,0};
     uint8_t rgb[3*SIDE*SIDE]={0};
     uint32_t result;
     if (lane==BF_CAP_COLOR_VIDEO) {
         result=probe_color_video(backend,info);
+    } else if (lane==BF_CAP_LAYOUT_VIDEO) {
+        result=probe_layout(backend,layout_rgb,info);
+    } else if (lane==BF_CAP_LINEAR_DEPTH || lane==BF_CAP_OBJECT_IDS) {
+        result=probe_numeric(lane,backend,info);
     } else if (lane==BF_CAP_COLOR_STILL) {
         result=bf_vulkan_color(backend,SIDE,SIDE,0,color,24,rgb,sizeof rgb,info,BF_VULKAN_INFO);
     } else if (lane==BF_CAP_CLAY_VIDEO) {
@@ -385,7 +439,7 @@ static uint32_t probe_raster(uint32_t lane, uint32_t backend, uint8_t *info) {
     }
     switch (result) {
     case BF_VK_OK:
-        if (lane==BF_CAP_COLOR_VIDEO) return BF_CAP_VERIFIED;
+        if (lane>=BF_CAP_COLOR_VIDEO) return BF_CAP_VERIFIED;
         if (rgb[BOTTOM_LEFT]==28 && rgb[BOTTOM_LEFT+1]==31 && rgb[BOTTOM_LEFT+2]==38 &&
             (lane==BF_CAP_COLOR_STILL ? (rgb[CENTER]==255 && rgb[CENTER+1]==128 && rgb[CENTER+2]==32) :
              (rgb[CENTER]==191 && rgb[CENTER+1]==191 && rgb[CENTER+2]==191))) return BF_CAP_VERIFIED;
@@ -397,6 +451,10 @@ static uint32_t probe_raster(uint32_t lane, uint32_t backend, uint8_t *info) {
         return BF_CAP_BACKEND_UNAVAILABLE;
     case BF_VK_MODULE_NO_COLOR_SESSION:
         snprintf((char *)info,BF_VULKAN_INFO,"Optional Vulkan module lacks the Color video session ABI; rebuild it with make vulkan.");
+        return BF_CAP_BACKEND_UNAVAILABLE;
+    case BF_VK_MODULE_NO_DEPTH_SESSION: case BF_VK_MODULE_NO_IDS_SESSION:
+        snprintf((char *)info,BF_VULKAN_INFO,"Optional Vulkan module lacks the %s session ABI; rebuild it with make vulkan.",
+                 result==BF_VK_MODULE_NO_IDS_SESSION ? "object ID" : "metric depth");
         return BF_CAP_BACKEND_UNAVAILABLE;
     case BF_VK_NO_DEVICE: case BF_VK_NO_DRIVER:
         return BF_CAP_DEVICE_UNAVAILABLE;
@@ -417,7 +475,7 @@ static void worker(uint32_t probe, uint32_t software, int reply, int diagnostics
     Result result={0};
     if (probe==BF_CAP_EGL) result.code=probe_egl(software+1);
     else if (probe==BF_CAP_COMPUTE) result.code=bf_probe_vulkan_compute(software);
-    else result.code=probe_raster(probe,software+1,result.detail);
+    else result.code=probe_raster(probe,software+1,result.detail,result.layout_rgb);
     ssize_t sent;
     do { sent=write(reply,&result,sizeof result); } while (sent<0 && errno==EINTR);
     /* Never run driver exit handlers: an unsuccessful submission may have
@@ -428,10 +486,12 @@ static void worker(uint32_t probe, uint32_t software, int reply, int diagnostics
 /* Keep SDK and product filenames out of the report. Reuse render entry points
  * (or an embedded implementation of those entry points) in short-lived workers.
  * Called by CLI dispatch before the application task pool is installed. */
-uint32_t bf_capability_probe(uint32_t probe, uint32_t software, uint8_t *detail, size_t size) {
+uint32_t bf_capability_probe(uint32_t probe, uint32_t software, uint8_t *detail, size_t size,
+                             uint8_t *layout_rgb, size_t layout_size) {
     if (!size) return BF_CAP_WORKER_FAILED;
     detail[0]=0;
-    if (probe>BF_CAP_COLOR_VIDEO || software>1) return BF_CAP_WORKER_FAILED;
+    if (probe>BF_CAP_OBJECT_IDS || software>1 ||
+        (probe==BF_CAP_LAYOUT_VIDEO && layout_size!=BF_CAP_LAYOUT_BYTES)) return BF_CAP_WORKER_FAILED;
     int reply[2], diagnostics[2];
     if (pipe2(reply,O_CLOEXEC|O_NONBLOCK)) return BF_CAP_WORKER_FAILED;
     if (pipe2(diagnostics,O_CLOEXEC|O_NONBLOCK)) {
@@ -469,6 +529,8 @@ uint32_t bf_capability_probe(uint32_t probe, uint32_t software, uint8_t *detail,
         do { done=waitpid(pid,&status,0); } while (done<0 && errno==EINTR);
         if (!hit) code=BF_CAP_TIMED_OUT;
         else if (count==sizeof result && done==pid && WIFEXITED(status) && !WEXITSTATUS(status)) code=result.code;
+        if (code==BF_CAP_VERIFIED && probe==BF_CAP_LAYOUT_VIDEO)
+            memcpy(layout_rgb,result.layout_rgb,sizeof result.layout_rgb);
         uint8_t log[512]={0};
         ssize_t logged=read(diagnostics[0],log,sizeof log-1);
         const uint8_t *source=result.detail[0] ? result.detail : log;
@@ -483,8 +545,9 @@ uint32_t bf_capability_probe(uint32_t probe, uint32_t software, uint8_t *detail,
     return code;
 }
 #else
-uint32_t bf_capability_probe(uint32_t probe, uint32_t software, uint8_t *detail, size_t size) {
-    (void)probe; (void)software;
+uint32_t bf_capability_probe(uint32_t probe, uint32_t software, uint8_t *detail, size_t size,
+                             uint8_t *layout_rgb, size_t layout_size) {
+    (void)probe; (void)software; (void)layout_rgb; (void)layout_size;
     if (size) detail[0]=0;
     return BF_CAP_PLATFORM_UNSUPPORTED;
 }

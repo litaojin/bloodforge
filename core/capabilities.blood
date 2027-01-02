@@ -1,7 +1,7 @@
 namespace bloodforge
 
 extern service CapabilitiesNative {
-    fn probe(lane: u32, software: u32, mut detail: [u8]) -> u32 = "bf_capability_probe";
+    fn probe(lane: u32, software: u32, mut detail: [u8], mut layout_rgb: [u8]) -> u32 = "bf_capability_probe";
     fn encoder() -> u32 = "bf_capability_encoder";
 }
 
@@ -35,13 +35,36 @@ priv struct CapabilityReport {
     modes: Vec<CapabilityMode>,
 }
 
+// The worker returns one 16×16 raster. Exercise the unchanged overlay used by
+// both input families, checking the full inset ring and unchanged other bytes.
+priv fn capability_layout_overlay(rgb: [u8]) -> bool {
+    let frame = PreviewFrame { width: 16, height: 16, rgb: rgb.to_vec() }
+    preview_safe_frame(mut frame)
+    for y in 0..16 {
+        for x in 0..16 {
+            let guide = x >= 1 && x <= 14 && y >= 1 && y <= 14 && (x == 1 || x == 14 || y == 1 || y == 14)
+            for c in 0..3 {
+                let at = 3*(16*y+x)+c
+                let expected: u8 = if guide { 255 } else { rgb[at] }
+                if frame.rgb[at] != expected { return false }
+            }
+        }
+    }
+    true
+}
+
 // Probe numbers are private to the native adapter; never put them in the report.
 priv fn capability_graphics(id: str, lane: u32, software: u32) -> CapabilityCheck needs { CapabilitiesNative } {
     let raw: Vec<u8> = Vec.filled(320, 0)
-    let code = CapabilitiesNative.probe(lane, software, mut raw.items.slice_mut(0, 320))
+    let rgb_bytes: u64 = if lane == 6 { 16*16*3 } else { 0 }
+    let rgb: Vec<u8> = Vec.filled(rgb_bytes, 0)
+    let native = CapabilitiesNative.probe(lane, software, mut raw.items.slice_mut(0, 320), mut rgb.items.slice_mut(0, rgb_bytes))
     let end: u64 = 0
     while end < raw.len() && raw[end] != 0 { end += 1 }
-    let detail = std.text.from_utf8_lossy(raw[0..end])
+    let overlay_failed = lane == 6 && native == 0 && !capability_layout_overlay(rgb.view_of())
+    let code: u32 = if overlay_failed { 3 } else { native }
+    let detail = if overlay_failed { "Layout safe-frame pixels did not match the expected overlay." }
+                 else { std.text.from_utf8_lossy(raw[0..end]) }
     let kind = if software == 0 { "hardware" } else { "software" }
     let (status, reason, fallback) = match code {
         0 => ("ready", "probe_verified", "Synthetic draw or dispatch and readback matched."),
@@ -75,7 +98,7 @@ priv fn capabilities_encoder() -> CapabilityCheck needs { CapabilitiesNative } {
 priv fn capability_mode(id: str, route: str, move inputs: Vec<str>, output: str,
                         backend: CapabilityCheck, encoder: CapabilityCheck) -> CapabilityMode {
     let gate = if output == "mp4" && backend.status == "ready" { encoder } else { backend }
-    let detail = if id == "color-video" && backend.reason == "probe_verified" && gate.status == "ready" {
+    let detail = if (id == "color-video" || id == "layout-video") && backend.reason == "probe_verified" && gate.status == "ready" {
         "${backend.detail}; ${gate.detail}"
     } else { gate.detail.clone() }
     CapabilityMode { id: id.clone(), route: route.clone(), inputs: move inputs, output: output.clone(),
@@ -112,6 +135,9 @@ priv fn capabilities_report() -> CapabilityReport needs { CapabilitiesNative } {
         let video = capability_graphics(raster_id, 3, software.to_u32())
         let compute = capability_graphics("vulkan-compute$suffix", 4, software.to_u32())
         let color_video = capability_graphics(raster_id, 5, software.to_u32())
+        let layout = capability_graphics(raster_id, 6, software.to_u32())
+        let depth = capability_graphics(raster_id, 7, software.to_u32())
+        let ids = capability_graphics(raster_id, 8, software.to_u32())
         modes.push(capability_mode("lit-color-video", "stage video --lit-color --backend egl$suffix",
                                    ["blend", "project"], "mp4", egl, encoder))
         modes.push(capability_mode("clay-still", "stage snapshot --clay --backend vulkan$suffix",
@@ -122,6 +148,12 @@ priv fn capabilities_report() -> CapabilityReport needs { CapabilitiesNative } {
                                    ["blend", "project"], "mp4", video, encoder))
         modes.push(capability_mode("color-video", "stage video --color --backend vulkan$suffix",
                                    ["blend"], "mp4", color_video, encoder))
+        modes.push(capability_mode("layout-video", "stage video --layout --backend vulkan$suffix",
+                                   ["blend", "project"], "mp4", layout, encoder))
+        modes.push(capability_mode("linear-depth", "stage video --shots --linear-depth --backend vulkan$suffix",
+                                   ["project-shots"], "bdepth", depth, encoder))
+        modes.push(capability_mode("object-ids", "stage video --shots --object-ids --backend vulkan$suffix",
+                                   ["project-shots"], "bids", ids, encoder))
         modes.push(capability_mode("finals-frame", "stage finals --backend vulkan$suffix",
                                    ["project-shots"], "exr-single-frame", compute, encoder))
         // The synthetic compute probe does not run a Stage sequence or publish EXRs.
