@@ -63,8 +63,10 @@ priv fn prepare_vulkan_depth(mut raster: PreviewRaster, near_m: f64, far_m: f64)
     if numerator / high < normal {
         fail StageError { reason: "Vulkan $mode depth range cannot be represented with normal D32 depths; omit --backend to use CPU" }
     }
+    // Normals use XYZ plus signed Nx/Ny/Nz; only modify the depth word.
+    let stride = if raster.vulkan_data_pass == .CameraNormals { PREVIEW_VULKAN_NORMAL_STRIDE } else { 4 }
     for i in 0..raster.vulkan_precise_depths.len() {
-        raster.vulkan_vertices[4*i+2] = (numerator / (near_m / raster.vulkan_precise_depths[i])).to_f32()
+        raster.vulkan_vertices[stride*i+2] = (numerator / (near_m / raster.vulkan_precise_depths[i])).to_f32()
         if !raster.vulkan_blend_data { raster.vulkan_vertices[4*i+3] = numerator.to_f32() }
     }
     if !raster.vulkan_blend_data || raster.vulkan_data_pass != .LinearDepth { raster.vulkan_precise_depths = [] }
@@ -76,8 +78,8 @@ priv fn write_vulkan_data(staging: std.sys.AtomicFile, layout: DataLayout, optio
     let ids = options.data_pass == .ObjectIds
     // Vertices retain near/Z in source units. Scaling the reconstruction's
     // near plane produces metres without changing the original clip space.
-    // Saved depth and saved IDs submit identical positions and D32 values.
-    // The fourth word is independently selected: triangle key or object ID.
+    // The saved passes submit identical positions and D32 values. Their
+    // payloads differ: clipped triangle key, object ID, or signed XYZ normal.
     if raster.vulkan_blend_data || options.data_pass == .LinearDepth {
         prepare_vulkan_depth(mut raster, camera.near * meters_per_unit, camera.far * meters_per_unit)?
     }
