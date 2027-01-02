@@ -76,6 +76,12 @@
     X(vkGetImageMemoryRequirements) \
     X(vkInvalidateMappedMemoryRanges)
 
+/* Resolve the extra raster entry points only for the embedded lit route. */
+#define BF_VK_DEVICE_LIT(X) \
+    X(vkCmdPushConstants) \
+    X(vkCreateSampler) \
+    X(vkDestroySampler)
+
 #define BF_VK_INSTANCE_FINALS(X)  \
     X(vkGetPhysicalDeviceProperties2)
 
@@ -98,6 +104,9 @@ BF_VK_DECLARE(vkDestroyInstance)
 BF_VK_DECLARE(vkDestroyDevice)
 BF_VK_INSTANCE(BF_VK_DECLARE)
 BF_VK_DEVICE(BF_VK_DECLARE)
+#ifndef BF_VK_COMPUTE
+BF_VK_DEVICE_LIT(BF_VK_DECLARE)
+#endif
 #undef BF_VK_DECLARE
 
 static PFN_vkGetInstanceProcAddr bf_vk_gipa;
@@ -138,4 +147,16 @@ static int bf_vk_device_api(VkDevice device, char *info, size_t size)
 #undef BF_VK_RESOLVE
     return 1;
 }
+
+#ifndef BF_VK_COMPUTE
+static int bf_vk_lit_device_api(VkDevice device, char *info, size_t size)
+{
+#define BF_VK_RESOLVE(name) \
+    name = (PFN_##name)vkGetDeviceProcAddr(device, #name); \
+    if (!name) return bf_vk_missing(info, size, #name);
+    BF_VK_DEVICE_LIT(BF_VK_RESOLVE)
+#undef BF_VK_RESOLVE
+    return 1;
+}
+#endif
 #endif

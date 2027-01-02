@@ -10,8 +10,14 @@ extern service BeautyCpu {
     fn vulkan_color_open(backend: u32, w: u32, h: u32, scene: u64, images: [u32], mut handle: [u64], mut info: [u8]) -> u32 = "bf_vulkan_color_open";
     fn vulkan_frame(handle: u64, vertices: [f32], mut rgb: [u8], mut info: [u8]) -> u32 = "bf_vulkan_frame";
     fn vulkan_resolve_depth(w: u32, h: u32, near_m: f64, xy: [f64], inverse: [f64], mut pixels: [u8]) -> u32 = "bf_vulkan_resolve_depth";
+    fn vulkan_lit_open(backend: u32, w: u32, h: u32, vertices: [f32], mut handle: [u64], mut info: [u8]) -> u32 = "bf_vulkan_lit_open";
+    fn vulkan_lit_frame(handle: u64, camera: [f32], mut rgb: [u8], mut info: [u8]) -> u32 = "bf_vulkan_lit_frame";
     fn vulkan_close(handle: u64) = "bf_vulkan_close";
     fn vulkan_exit_if_quarantined() = "bf_vulkan_exit_if_quarantined";
+    fn vulkan_lit_cancel_begin() -> u32 = "bf_vulkan_lit_cancel_begin";
+    fn vulkan_lit_cancelled() -> u32 = "bf_vulkan_lit_cancelled";
+    fn vulkan_lit_commit() -> u32 = "bf_vulkan_lit_commit";
+    fn vulkan_lit_cancel_end() = "bf_vulkan_lit_cancel_end";
     fn cuda_open(uuid: [u8], mut revision: [u8], lamps: u32) -> u32 = "bf_cuda_open";
     fn cuda_close() = "bf_cuda_close";
     fn cuda_render(handle: u64, values: [f64], w: u32, h: u32, spp: u32, depth: u32, mut rows: [u8]) -> u32 = "bf_cuda_render";

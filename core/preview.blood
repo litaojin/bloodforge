@@ -7,6 +7,7 @@ priv struct PreviewOptions {
     shot_cache: str = ""
     shots: bool = false
     color: bool = false
+    vulkan_lit: bool = false
     data_pass: PreviewDataPass = .Off
     layout: bool = false
     timings: bool = false
@@ -163,8 +164,8 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
                 "egl" => 1,
                 "egl-software" => 2,
                 _ => {
-                    let extra = if preflight { ", or vulkan / vulkan-software for .blend Clay or Color" }
-                                else if blend { ", or vulkan / vulkan-software for .blend Clay, Color, Layout or numeric passes" }
+                    let extra = if preflight { ", or vulkan / vulkan-software for .blend Clay, Color or Lit Color" }
+                                else if blend { ", or vulkan / vulkan-software for .blend Clay, Color, Lit Color, Layout or numeric passes" }
                                 else { ", or vulkan / vulkan-software for project Clay or Layout" }
                     fail StageError { reason: "--backend must be egl or egl-software$extra" }
                 },
@@ -175,13 +176,16 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     if !options.shot_cache.is_empty() && (!options.shots || options.egl_backend != 1 || !options.color || options.data_pass != .Off) {
         fail StageError { reason: "--shot-cache requires --shots --lit-color --backend egl" }
     }
+    let lit = seen.contains("--lit-color")
+    options.vulkan_lit = video && blend && options.vulkan_backend != 0 && lit &&
+        !seen.contains("--clay") && !seen.contains("--color") && !options.layout && options.data_pass == .Off
     if video && options.vulkan_backend != 0 && options.data_pass == .Off {
         let clay = seen.contains("--clay")
         let color = blend && seen.contains("--color")
         let one_mode = if options.layout { !clay && !color } else { clay != color }
-        if !one_mode || seen.contains("--lit-color") {
-            let mode = if preflight { ".blend --clay or --color" }
-                       else if blend { ".blend --clay, --color or --layout" }
+        if !options.vulkan_lit && (!one_mode || lit) {
+            let mode = if preflight { ".blend --clay, --color or --lit-color" }
+                       else if blend { ".blend --clay, --color, --lit-color or --layout" }
                        else { "project --clay or --layout" }
             fail StageError { reason: "Vulkan requires an explicit $mode video mode" }
         }
@@ -214,7 +218,7 @@ priv fn preview_options(argv: Vec<str>, video: bool, blend: bool, preflight: boo
     }
     if seen.contains("--lit-color") {
         if seen.contains("--clay") || seen.contains("--color") { fail StageError { reason: "--lit-color is exclusive with --clay and --color" } }
-        if options.egl_backend == 0 { fail StageError { reason: "--lit-color requires explicit --backend egl or egl-software" } }
+        if options.egl_backend == 0 && !options.vulkan_lit { fail StageError { reason: "--lit-color requires explicit --backend egl or egl-software" } }
     } else if options.egl_backend != 0 { fail StageError { reason: "--backend requires --lit-color" } }
     if options.egl_backend != 0 && seen.contains("--cpu-frame-workers") { fail StageError { reason: "CPU frame workers do not apply to EGL" } }
     if !video && options.vulkan_backend != 0 {
@@ -426,10 +430,10 @@ priv fn stage_preview(argv: Vec<str>, video: bool) -> u8 needs { std.sys.Fs, std
             std.sys.Stdio.eprintln("         project --clay or --layout video also accepts --backend (vulkan | vulkan-software) with the optional Linux module")
             std.sys.Stdio.eprintln("       bloodforge stage video SCENE.bfs.json --shots (--linear-depth | --camera-normals | --object-ids) [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.(bdepth|bnormals|bids)")
             std.sys.Stdio.eprintln("         project --shots numeric passes also accept --backend (vulkan | vulkan-software)")
-            std.sys.Stdio.eprintln("       bloodforge stage preflight FILE.blend ((--clay | --color) [--backend vulkan|vulkan-software] | --lit-color --backend egl|egl-software) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
+            std.sys.Stdio.eprintln("       bloodforge stage preflight FILE.blend ((--clay | --color) [--backend vulkan|vulkan-software] | --lit-color --backend egl|egl-software|vulkan|vulkan-software) [--time SECONDS] [--end SECONDS] [--width W] [--height H]")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) [--time SECONDS] [--end SECONDS] [--width W] [--height H] [--timings] [--extended-work] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("         CPU .blend video also accepts --cpu-frame-workers (1 | 2); default 1")
-            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --lit-color --backend (egl | egl-software) [same video options]")
+            std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --lit-color --backend (egl | egl-software | vulkan | vulkan-software) [same video options]")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend (--clay | --color | --layout) --backend (vulkan | vulkan-software) [same trim/resolution options] -o OUTPUT.mp4")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --linear-depth [--backend vulkan|vulkan-software] [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bdepth")
             std.sys.Stdio.eprintln("       bloodforge stage video FILE.blend --camera-normals [--backend vulkan|vulkan-software] [--time SECONDS] [--end SECONDS] [--width W] [--height H] -o OUTPUT.bnormals")

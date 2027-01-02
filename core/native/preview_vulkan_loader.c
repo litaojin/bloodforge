@@ -5,6 +5,8 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -272,7 +274,7 @@ uint32_t bf_vulkan_frame(uint64_t handle, const float *vertices, uint64_t count,
 {
 #ifdef __linux__
     LoadedRasterSession *loaded = (LoadedRasterSession *)(uintptr_t)handle;
-    if (!loaded || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
+    if (!loaded || !loaded->draw || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
     uint32_t status = loaded->draw(loaded->session, vertices, count, rgb, rgb_size, (char *)info);
     if (status == BF_VK_QUARANTINED) mark_quarantined();
     return status;
@@ -280,6 +282,48 @@ uint32_t bf_vulkan_frame(uint64_t handle, const float *vertices, uint64_t count,
     (void)handle; (void)vertices; (void)count; (void)rgb; (void)rgb_size;
     (void)info; (void)info_size;
     return BF_VK_MODULE_MISSING;
+#endif
+}
+
+uint32_t bf_vulkan_lit_open(uint32_t backend, uint32_t width, uint32_t height,
+    const float *vertices, uint64_t count, uint64_t *handle, uint64_t handles, uint8_t *info, uint64_t info_size)
+{
+    if (!handle || handles != 1 || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
+    *handle = 0;
+#ifdef BF_VULKAN_EMBEDDED
+    LoadedRasterSession *loaded = calloc(1, sizeof(*loaded));
+    if (!loaded) {
+        snprintf((char *)info, BF_VULKAN_INFO, "unable to allocate a loaded lit Color session");
+        return BF_VK_FAILED;
+    }
+    loaded->close = bf_vulkan_session_close_v1;
+    uint32_t status = bf_vulkan_embedded_lit_open(backend, width, height, vertices, count,
+                                                  &loaded->session, (char *)info);
+    if (status != BF_VK_OK) {
+        free(loaded);
+        release_module(NULL, status);
+        return status;
+    }
+    *handle = (uint64_t)(uintptr_t)loaded;
+    return BF_VK_OK;
+#else
+    (void)backend; (void)width; (void)height; (void)vertices; (void)count; (void)info;
+    return BF_VK_LIT_NOT_EMBEDDED;
+#endif
+}
+
+uint32_t bf_vulkan_lit_frame(uint64_t handle, const float *camera, uint64_t count,
+    uint8_t *rgb, uint64_t rgb_size, uint8_t *info, uint64_t info_size)
+{
+#ifdef BF_VULKAN_EMBEDDED
+    LoadedRasterSession *loaded = (LoadedRasterSession *)(uintptr_t)handle;
+    if (!loaded || loaded->draw || info_size < BF_VULKAN_INFO) return BF_VK_FAILED;
+    uint32_t status = bf_vulkan_embedded_lit_draw(loaded->session, camera, count, rgb, rgb_size, (char *)info);
+    if (status == BF_VK_QUARANTINED) mark_quarantined();
+    return status;
+#else
+    (void)handle; (void)camera; (void)count; (void)rgb; (void)rgb_size; (void)info; (void)info_size;
+    return BF_VK_LIT_NOT_EMBEDDED;
 #endif
 }
 
@@ -293,6 +337,80 @@ void bf_vulkan_close(uint64_t handle)
     free(loaded);
 #else
     (void)handle;
+#endif
+}
+
+/* Arm before making the staging directory and disarm after removing it.
+ * A signal may land on a driver thread. The handler only changes a lock-free
+ * flag; the render thread remains the sole owner of Vulkan, files and FFmpeg. */
+#ifdef BF_VULKAN_EMBEDDED
+enum { LIT_IDLE, LIT_ACTIVE, LIT_COMMIT };
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "lit cancellation requires lock-free atomics");
+static _Atomic unsigned lit_state;
+static const int lit_signals[] = { SIGINT, SIGTERM };
+static struct sigaction lit_previous[2];
+
+static void lit_cancel(int signum)
+{
+    unsigned active = LIT_ACTIVE;
+    atomic_compare_exchange_strong(&lit_state, &active, 128u+(unsigned)signum);
+}
+#endif
+
+uint32_t bf_vulkan_lit_cancel_begin(void)
+{
+#ifdef BF_VULKAN_EMBEDDED
+    struct sigaction action = { .sa_handler = lit_cancel, .sa_flags = SA_RESTART };
+    sigemptyset(&action.sa_mask);
+    atomic_store(&lit_state, LIT_ACTIVE);
+    for (unsigned i = 0; i < 2; ++i) {
+        if (sigaction(lit_signals[i], NULL, &lit_previous[i]) ||
+            (lit_previous[i].sa_handler != SIG_IGN && sigaction(lit_signals[i], &action, NULL))) {
+            while (i) {
+                --i;
+                sigaction(lit_signals[i], &lit_previous[i], NULL);
+            }
+            unsigned result = atomic_exchange(&lit_state, LIT_IDLE);
+            if (result >= 128) _Exit((int)result); /* Nothing has been staged. */
+            return 0;
+        }
+    }
+#endif
+    return 1;
+}
+
+uint32_t bf_vulkan_lit_cancelled(void)
+{
+#ifdef BF_VULKAN_EMBEDDED
+    return atomic_load(&lit_state) >= 128;
+#else
+    return 0;
+#endif
+}
+
+uint32_t bf_vulkan_lit_commit(void)
+{
+#ifdef BF_VULKAN_EMBEDDED
+    /* Order cancellation vs. entering atomic publication. Never retract a
+     * linked output, even if another signal arrives. */
+    unsigned active = LIT_ACTIVE;
+    return atomic_compare_exchange_strong(&lit_state, &active, LIT_COMMIT);
+#else
+    return 1;
+#endif
+}
+
+void bf_vulkan_lit_cancel_end(void)
+{
+#ifdef BF_VULKAN_EMBEDDED
+    unsigned result = atomic_exchange(&lit_state, LIT_IDLE);
+    if (result >= 128) {
+        fprintf(stderr, "bloodforge stage: Vulkan lit Color cancelled by signal %u\n", result-128);
+        fflush(stderr);
+        /* Also safe with a quarantined submission. No driver destructors. */
+        _Exit((int)result);
+    }
+    for (unsigned i = 0; i < 2; ++i) sigaction(lit_signals[i], &lit_previous[i], NULL);
 #endif
 }
 

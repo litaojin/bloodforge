@@ -97,6 +97,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/blend_video_preflight.blood`](../core/blend_video_preflight.blood) | Report preview admission without drawing. |
 | [`core/blend_video_sun.blood`](../core/blend_video_sun.blood) | Read the saved preview Sun. |
 | [`core/blend_video_tracks.blood`](../core/blend_video_tracks.blood) | Decode video animation tracks. |
+| [`core/blend_video_vulkan_lit.blood`](../core/blend_video_vulkan_lit.blood) | Admit static solid Blender scenes and prepare embedded Vulkan lit geometry and camera matrices. |
 | [`core/blend_video_workers.blood`](../core/blend_video_workers.blood) | Schedule CPU preview frame pairs. |
 | [`core/capabilities.blood`](../core/capabilities.blood) | Scene-free render route inventory, encoder check, and versioned reports. |
 | [`core/finals_exr.blood`](../core/finals_exr.blood) | Encode linear EXR frames and metadata. |
@@ -128,6 +129,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | Native preview material definitions. |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Optional Linux Vulkan Clay rasterizer, device selection, and RGB readback. |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Versioned interface and status codes for the Vulkan module. |
+| [`core/native/preview_vulkan_lit.h`](../core/native/preview_vulkan_lit.h) | Embedded lit raster pipeline's fixed-light projection and shadow pass. |
 | [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | Dispatches explicit Vulkan raster requests to embedded code or to the legacy adjacent module. |
 
 ## `core/native/shaders`
@@ -142,6 +144,9 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan unlit Color vertex shader carrying reverse depth and perspective UV terms. |
 | [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan compute shader for camera rays, BVH traversal, and two-bounce transport. |
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | Writes Vulkan camera-axis linear depth in metres. |
+| [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | Shades solid surfaces and samples the fixed world-space shadow map. |
+| [`core/native/shaders/lit.vert`](../core/native/shaders/lit.vert) | Projects world geometry into the saved camera. |
+| [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | Projects world geometry into the fixed light's shadow map. |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | Writes the winning mesh ID into an unsigned integer attachment. |
 | [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | Passes the exact mesh definition ID alongside the clipped position and reversed depth. |
 
@@ -243,6 +248,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | Generate fixtures for video poly. |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | Generate fixtures for video quad. |
 | [`core/tests/fixtures/author_vulkan_blend_depth_winner.py`](../core/tests/fixtures/author_vulkan_blend_depth_winner.py) | Save and reopen opposite-wound triangles at controlled D32 separations. |
+| [`core/tests/fixtures/author_vulkan_blend_lit.py`](../core/tests/fixtures/author_vulkan_blend_lit.py) | Authors the static solid and rejection cases and measures saved-camera lighting witnesses. |
 | [`core/tests/fixtures/author_vulkan_blend_normals.py`](../core/tests/fixtures/author_vulkan_blend_normals.py) | Author and reopen a moving, mirrored gear across a Blender camera cut. |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | Scene with no contributing authored light. |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | Saved input for beauty decode exhausted. |
@@ -419,6 +425,7 @@ Supported scene and rendering workflows do not require `bpy`.
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | CLI regression checks: video45 motion. |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | Verifies Vulkan `.blend` depth, scene units, cuts, first-opaque visibility, and failure cleanup. |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | Verifies saved Blender Vulkan object IDs, shared meshes, first-opaque winners, trims, and failure cleanup. |
+| [`core/tests/test_vulkan_blend_lit.py`](../core/tests/test_vulkan_blend_lit.py) | Checks embedded Vulkan Blender lit readback, shadows, preflight, and failure cleanup. |
 | [`core/tests/test_vulkan_blend_normals.py`](../core/tests/test_vulkan_blend_normals.py) | Verifies saved Blender Vulkan signed winding normals, depth winners, motion, cuts, and atomic failure cleanup. |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | Checks Vulkan `.blend` Clay and Color MP4 motion, trim, timestamps and admission, plus submission failure cleanup including Layout. |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | Checks Vulkan Clay coverage, depth winners, numeric refusal and optional module failures. |

@@ -96,7 +96,7 @@ priv fn preview_video_materials(color: bool) -> u64 needs { BeautyCpu } fails { 
 }
 
 priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<BlendVideoInput>,
-                             options: PreviewOptions, fps: u64, frames: u64, staging_path: str)
+                             options: PreviewOptions, fps: u64, frames: u64, staging_path: str, move lit_vertices: Vec<f32>)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } fails { StageError, std.sys.IoError } {
     let width = options.width
     let height = options.height
@@ -107,8 +107,8 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
     defer BeautyCpu.egl_close(egl)
     // Keep material graphs and packed-image decode results (including failed
     // decodes) across frames. Only camera-dependent raster data is rebuilt.
-    let handle = preview_video_materials(options.color)?
-    defer BeautyCpu.destroy(handle)
+    let handle = if options.vulkan_lit { 0 } else { preview_video_materials(options.color)? }
+    defer { if handle != 0 { BeautyCpu.destroy(handle) } }
     let state = BlendVideoRender { handle, egl }
     let prepared = ProjectEgl { models: [], lights: ProjectEglLights { sun: .None, point: .None, point_range: 0.0 } }
     if options.extended_work {
@@ -191,9 +191,15 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
         }
     }
     // Finish source preparation (also used by .blend preflight) before loading the module.
-    let vulkan = if options.vulkan_backend != 0 { vulkan_video_open(options, state)? } else { 0 }
+    let vulkan = if options.vulkan_lit {
+        let vertices = move lit_vertices
+        vulkan_lit_open(options, vertices.view_of())?
+    } else if options.vulkan_backend != 0 { vulkan_video_open(options, state)? } else { 0 }
     defer { if vulkan != 0 { BeautyCpu.vulkan_close(vulkan) } }
     state.vulkan = vulkan
+    if options.vulkan_lit && BeautyCpu.vulkan_lit_cancelled() != 0 {
+        fail blend_video_error("Vulkan lit Color cancelled")
+    }
     let command = std.sys.command("ffmpeg")
     command.stdout = .Null
     command.stderr = .Inherit
@@ -318,6 +324,10 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
                 err => { std.sys.PipeChild.abort(move child); fail err },
             }
         }
+        if options.vulkan_lit && BeautyCpu.vulkan_lit_cancelled() != 0 {
+            std.sys.PipeChild.abort(move child)
+            fail blend_video_error("Vulkan lit Color cancelled")
+        }
         preview_write_rgb(mut child, frame.rgb.view_of(), options.timings, i) catch {
             err => { std.sys.PipeChild.abort(move child); fail err },
         }
@@ -326,6 +336,10 @@ priv fn encode_preview_video(source: PreviewVideoSource, move input: Option<Blen
             state.prepared.clear()
             state.projection = BlendProjectionScratch {}
         }
+    }
+    if options.vulkan_lit && BeautyCpu.vulkan_lit_cancelled() != 0 {
+        std.sys.PipeChild.abort(move child)
+        fail blend_video_error("Vulkan lit Color cancelled")
     }
     let start_drain = preview_timing_start(options.timings)
     let status = std.sys.PipeChild.close_exit(move child) catch {
@@ -381,11 +395,16 @@ priv fn preview_video_samples(options: PreviewOptions, duration: f64, fps: u64) 
 }
 
 priv fn publish_preview_video(source: PreviewVideoSource, move input: Option<BlendVideoInput>,
-                              options: PreviewOptions, fps: u64, frames: u64)
+                              options: PreviewOptions, fps: u64, frames: u64, move lit_vertices: Vec<f32> = [])
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, BeautyCpu, PreviewTextureRead, std.tasks.Tasks } fails { StageError, std.sys.IoError, std.Malformed } {
     let output = options.output
     // FFmpeg writes and reopens by path. Keep its file inside a mode-0700
     // directory on the destination filesystem until the no-clobber link.
+    if options.vulkan_lit && BeautyCpu.vulkan_lit_cancel_begin() == 0 {
+        fail blend_video_error("unable to install Vulkan lit Color cancellation handlers")
+    }
+    // This defer runs after encoder, staged file and staging directory cleanup.
+    defer { if options.vulkan_lit { BeautyCpu.vulkan_lit_cancel_end() } }
     let directory = preview_stage_dir(output)?
     defer remove_preview_stage_dir(directory)
     let staged_output = std.path.join(directory.to_str()?, "preview.mp4")
@@ -397,7 +416,7 @@ priv fn publish_preview_video(source: PreviewVideoSource, move input: Option<Ble
             fail err
         }
     }
-    encode_preview_video(source, move input, options, fps, frames, path) catch {
+    encode_preview_video(source, move input, options, fps, frames, path, move lit_vertices) catch {
         err => {
             std.sys.AtomicFile.abort(move staging)
             fail err
@@ -412,6 +431,10 @@ priv fn publish_preview_video(source: PreviewVideoSource, move input: Option<Ble
     if size.kind != .File || size.len == 0 {
         std.sys.AtomicFile.abort(move staging)
         fail StageError { reason: "ffmpeg produced no MP4 data" }
+    }
+    if options.vulkan_lit && BeautyCpu.vulkan_lit_commit() == 0 {
+        std.sys.AtomicFile.abort(move staging)
+        fail blend_video_error("Vulkan lit Color cancelled")
     }
     let start_publish = preview_timing_start(options.timings)
     publish_staged(output, move staging) catch {
