@@ -133,6 +133,21 @@ In addition to the unchanged Blender budgets, Vulkan admits at most 1,000,000 cl
 
 Run `test_vulkan_blend_depth.py` with the same test environment as the project depth suite above. Set `BLOODFORGE_TEST_VULKAN_LAYOUT=embedded` and `BLOODFORGE_TEST_REAL_VULKAN_LOADER` to the absolute system loader for the embedded fence fault check, or run `tools/check_vulkan.sh` which configures both. Set `BLENDER45_LTS` and `BLENDER52_LTS` to the pinned 4.5.18 and 5.2.6 executables for the additional raw/Zstandard movement and admission checks; Blender is only used to author and reopen test inputs.
 
+## Native Blender camera normals
+
+```sh
+bin/bloodforge stage video core/tests/fixtures/camera-cuts-three-shot.blend \
+  --camera-normals --backend vulkan-software --time .5 --end 2.25 -o clip.bnormals
+```
+
+CPU remains the default. Explicit `vulkan` selects eligible hardware; `vulkan-software` selects a software device. Neither falls back. Blender's saved timeline, trim, narrow geometry and animation profile, and [first-opaque surface policy](../stage/README.md#data-pass-surface-policy) are unchanged. Each tessellated triangle carries its signed camera-space winding normal (right, up, backward) through clipping, including after mirrored or nonuniform transforms. The existing [normals pipeline](#native-project-camera-normals) selects the winner with strict reversed `D32_SFLOAT` `GREATER` and reads signed XYZ from the float attachment. There is no CPU per-pixel winner, Blender runtime, or FFmpeg. The existing `.bnormals` v1 format stores bottom-first RGB float32 little-endian PFM frames with zero background bits and is published atomically without replacing an existing destination.
+
+The Vulkan route retains the saved-depth vertex distance and D32 range checks above but does not reconstruct metric depth. A device-covered sliver can therefore produce a normal and ID even when metric depth certification refuses the corresponding export. Coverage at subpixel edges and very close depth winners may differ from CPU. In addition to the Blender data limits the normal vertex stream is capped at 48 MB per frame (666,666 clipped triangles).
+
+**Blender Vulkan 相机法线**：默认仍使用 CPU；显式 `vulkan` 选择符合条件的实体 GPU，`vulkan-software` 选择软件设备，均不自动回退。沿用保存的时间线、裁剪、基础网格及首个不透明表面规则。镜像或非均匀缩放后按变换后的三角形绕序求单位法线；裁剪不改变法线。设备通过严格反向 D32 深度测试选定片元，读回有符号的右、上、后三个分量，按 `.bnormals` v1 写入自底向上的小端 RGB float32 PFM，背景位全零。不在 CPU 逐像素判定覆盖，不调用 Blender 或 FFmpeg；失败不发布部分文件，也不覆盖已有结果。每帧最多上传 48 MB（666,666 个裁剪后三角形）；保留顶点距离和 D32 范围检查，但不重建像素中心的数值深度。细长三角形可能正常输出法线和 ID，而深度认证仍拒绝输出。亚像素边缘和深度极接近处可能与 CPU 不同。
+
+Run `test_vulkan_blend_normals.py` in the same environment as the saved-depth suite, with `BLOODFORGE_TEST_BLEND_NORMALS_BASELINE` for CPU byte parity. The pinned Blender lanes reopen raw and Zstandard saves across motion and a hard camera cut.
+
 ## Native Blender object IDs
 
 ```sh
@@ -142,9 +157,9 @@ bin/bloodforge stage video core/tests/fixtures/first-opaque-glass.blend \
 
 CPU remains the default. Explicit `vulkan` selects eligible hardware; `vulkan-software` selects a software device. Neither falls back. This uses Blender's narrow [data-pass geometry and material rules](../stage/README.md#data-pass-surface-policy), not the wider preview profile. Different saved objects sharing one mesh retain distinct IDs. The clock, trim and camera labels, saved-order object table, and top-first `u32le` `.bids` format are unchanged.
 
-Vulkan uses the same clipped positions and strict reversed `D32_SFLOAT` test as saved Blender depth, including its scene-unit scale, normal-depth limits and one-million clipped-triangle cap. Equal device depths keep the first writer. `R32_UINT` holds the winning **object ID**, not the diagnostic depth triangle key. Zero is background. IDs do not reconstruct metric depth, so on a sliver covered by the device they can succeed even if depth certification refuses the corresponding export. Exact IDs do not imply identical CPU or cross-device coverage at subpixel edges and near depth ties. No FFmpeg; failed exports discard staging and never replace an existing output. Blender camera normals remain CPU-only.
+Vulkan uses the same clipped positions and strict reversed `D32_SFLOAT` test as saved Blender depth, including its scene-unit scale, normal-depth limits and one-million clipped-triangle cap. Equal device depths keep the first writer. `R32_UINT` holds the winning **object ID**, not the diagnostic depth triangle key. Zero is background. IDs do not reconstruct metric depth, so on a sliver covered by the device they can succeed even if depth certification refuses the corresponding export. Exact IDs do not imply identical CPU or cross-device coverage at subpixel edges and near depth ties. No FFmpeg; failed exports discard staging and never replace an existing output.
 
-**Blender Vulkan 物体 ID**：省略 `--backend` 时沿用 CPU；显式 `vulkan` 选择符合条件的实体 GPU，`vulkan-software` 选择软件设备，均不回退。沿用 Blender 数据通道的窄几何和材质规则、保存顺序编号、切镜和截取时钟；共享网格的不同物体仍有不同编号。设备沿用深度通道的裁剪位置、场景单位、正规深度限制和严格反向 D32 深度测试，设备深度相同取先提交者。`R32_UINT` 保存物体编号而不是深度三角形编号；背景为零，`.bids` 自顶向下写入小端 `uint32`。ID 不重建数值深度，因此细长三角形可能正常输出 ID 而无法通过深度认证。亚像素边缘与极近深度的胜出面可能与 CPU 或其他设备不同。不调用 FFmpeg；失败清理临时文件且不覆盖已有结果。Blender 相机法线仍仅支持 CPU。
+**Blender Vulkan 物体 ID**：省略 `--backend` 时沿用 CPU；显式 `vulkan` 选择符合条件的实体 GPU，`vulkan-software` 选择软件设备，均不回退。沿用 Blender 数据通道的窄几何和材质规则、保存顺序编号、切镜和截取时钟；共享网格的不同物体仍有不同编号。设备沿用深度通道的裁剪位置、场景单位、正规深度限制和严格反向 D32 深度测试，设备深度相同取先提交者。`R32_UINT` 保存物体编号而不是深度三角形编号；背景为零，`.bids` 自顶向下写入小端 `uint32`。ID 不重建数值深度，因此细长三角形可能正常输出 ID 而无法通过深度认证。亚像素边缘与极近深度的胜出面可能与 CPU 或其他设备不同。不调用 FFmpeg；失败清理临时文件且不覆盖已有结果。
 
 Run `test_vulkan_blend_ids.py` in the same environment as the saved-depth suite, with `BLOODFORGE_TEST_IDS_BASELINE` for CPU byte parity. Hardware oracle runs require `BLOODFORGE_TEST_BLEND_IDS_HARDWARE_MODEL` and an independently verified single exposed GPU.
 
@@ -200,7 +215,7 @@ The dispatch starts in [`core/main.blood`](../core/main.blood), with preview opt
 | Project Clay MP4 | `draw_project` in [`preview_raster.blood`](../core/preview_raster.blood) evaluates the scene for the selected camera and time. [`preview_video.blood`](../core/preview_video.blood) streams CPU or explicit Vulkan frames through the same FFmpeg pipeline. |
 | `.blend` and project Layout MP4 | CPU by default, or explicit Vulkan Clay with the same host-side safe-frame overlay. Layout admission stays narrower than `.blend` Clay. Project unlit Color is not added. |
 | `.blend` and project Lit Color MP4 | [`preview_egl.blood`](../core/preview_egl.blood) and [`project_preview_egl.blood`](../core/project_preview_egl.blood) submit to [`native/preview_egl.c`](../core/native/preview_egl.c), which owns OpenGL geometry, material/texture, lighting/shadow passes and readback. `egl` and `egl-software` remain unchanged; no Vulkan equivalent yet. |
-| `.blend` and project shot-list depth/normals/IDs | CPU numeric rasterization is the default. Blender linear depth and object IDs, and all three project shot-list numeric passes, can use the explicit Vulkan raster/readback adapter in [`project_data_vulkan.blood`](../core/project_data_vulkan.blood), with the same publisher and frame manifests. Blender normals remain CPU-only. |
+| `.blend` and project shot-list depth/normals/IDs | CPU numeric rasterization is the default. All three numeric passes for both inputs can use the explicit Vulkan raster/readback adapter in [`project_data_vulkan.blood`](../core/project_data_vulkan.blood), with the same publisher and frame manifests. |
 | `.blend` Beauty PNG and `.blend`/project Finals EXR | [`blend_beauty.blood`](../core/blend_beauty.blood), [`blend_finals.blood`](../core/blend_finals.blood), and [`project_finals.blood`](../core/project_finals.blood) own scene/camera preparation, resume and publication. [`native/beauty.c`](../core/native/beauty.c) owns CPU tracing. Project shot-list Finals can opt into [CUDA](../core/native/finals.cu) or the separate [experimental Vulkan finals module](vulkan-finals.md), verified only on llvmpipe. The Clay raster module does not implement a path tracer. |
 
 `.blend` video preflight in [`blend_video_preflight.blood`](../core/blend_video_preflight.blood) is admission only: it does not open a graphics device or render. Inspection and frozen GLB export likewise do not render.
