@@ -1,0 +1,292 @@
+namespace bloodforge
+
+// Admit only the exact direct-color graph the existing lit preview can read
+// without a material approximation. Slotless faces already use its default.
+priv fn blend_vulkan_lit_material(data: [u8], ctx: BlendContext, addr: u64) fails { StageError } {
+    let b = blend_id(data, ctx, addr, BLEND_MA, "material")?
+    let m = blend_record(ctx.dna, b, "Material")?
+    let name = blend_bevel_label(blend_id_name(data, ctx.dna, m, "MA")?)
+    let reason = "$name: Vulkan lit Color requires opaque solid materials (direct Principled Base Color or no slot)"
+    let .Some(tree_block) = blend_owned(ctx, b, blend_pointer(data, ctx.dna, m, "nodetree")?) else {
+        fail blend_video_error(reason)
+    }
+    let tree = blend_record(ctx.dna, tree_block, "bNodeTree")?
+    let graph = blend_graph(data, ctx, b, tree)?
+    let nodes = blend_links(data, ctx, blend_list(data, ctx.dna, tree, "nodes")?, b.index, "bNode", "", false)?
+    let output = blend_graph_output(data, ctx, b, tree, "ShaderNodeOutputMaterial", .All)?
+    if nodes.len() != 2 || graph.links.len() != 1 || output == 0 || blend_integer(data, ctx.dna, m, "use_nodes")? == 0 {
+        fail blend_video_error(reason)
+    }
+    let .Some(edge) = blend_graph_edge(data, ctx, graph, output, "Surface")? else { fail blend_video_error(reason) }
+    let .Some(node) = blend_graph_source(data, ctx, graph, output, "Surface")? else { fail blend_video_error(reason) }
+    if !beauty_node(data, ctx, node, "ShaderNodeBsdfPrincipled")? || !beauty_output_socket(data, ctx, graph, edge, "BSDF")? {
+        fail blend_video_error(reason)
+    }
+    let terminal = blend_record(ctx.dna, blend_owned_required(ctx, b, output, "material output")?, "bNode")?
+    if blend_integer(data, ctx.dna, terminal, "custom1")? != 0 { fail blend_video_error(reason) }
+    let ports = beauty_ports(data, ctx, graph, node)?
+    if beauty_scalar(data, ctx, graph, ports, "Alpha", -1.0)? != 1.0 { fail blend_video_error(reason) }
+    for field in ["Transmission Weight", "Coat Weight", "Subsurface Weight", "Sheen Weight", "Metallic", "Emission Strength", "Thin Film Thickness"] {
+        if beauty_scalar(data, ctx, graph, ports, field, 0.0)? != 0.0 { fail blend_video_error(reason) }
+    }
+    for c in beauty_color(data, ctx, graph, ports, "Base Color", [-1.0; 3])? {
+        if !std.f64.is_finite(c) || c < 0.0 || c > 1.0 { fail blend_video_error(reason) }
+    }
+}
+
+priv fn vulkan_lit_matrix(optics: PreviewCamera, view: StageMatrix) -> [f32; 16] fails { StageError } {
+    // Same projection as EGL; the vertex shader flips Y for top-first Vulkan
+    // output and remaps GL clip Z to [0,w]. This is not the numeric-pass packet.
+    let out: [f32; 16] = [0.0; 16]
+    let span = optics.far - optics.near
+    for i in 0..4 {
+        let z = view.rows[2][i]
+        let col = [(view.rows[0][i]-optics.shift_x*z)/optics.half_x,
+                   (view.rows[1][i]-optics.shift_y*z)/optics.half_y,
+                   (1.0+2.0*optics.near/span)*z-(if i == 3 { 2.0*optics.near*(optics.far/span) } else { 0.0 }), z]
+        for j in 0..4 {
+            if !std.f64.is_finite(col[j]) || std.f64.abs(col[j]) > 1e20 {
+                fail blend_video_error("Vulkan lit Color camera matrix outside preview limits")
+            }
+            out[4*i+j] = col[j].to_f32()
+        }
+    }
+    out
+}
+
+priv const VULKAN_LIT_LOCAL_LIMIT: f64 = 16384.0
+
+priv fn vulkan_lit_precision_error() -> StageError {
+    blend_video_error("Vulkan lit Color scene-local precision limit (recenter or rescale the scene, or use another backend)")
+}
+
+priv fn vulkan_lit_local(world: StageMatrix, origin: [f64; 3]) -> StageMatrix fails { StageError } {
+    let local = world.clone()
+    for i in 0..3 {
+        local.rows[i][3] -= origin[i]
+        if !std.f64.is_finite(local.rows[i][3]) { fail vulkan_lit_precision_error() }
+    }
+    local
+}
+
+priv fn vulkan_lit_camera_world(camera: BlendVideoCamera, frame: i64) -> StageMatrix fails { StageError } {
+    match camera.view {
+        .Fixed(world, _) => world,
+        .Animated(motion) => blend_camera_matrix(motion, frame.to_f64())?,
+        _ => fail blend_video_error("invalid Vulkan lit Color camera timeline"),
+    }
+}
+
+priv fn vulkan_lit_origin(timeline: BlendVideoTimeline) -> [f64; 3] fails { StageError } {
+    let frame = timeline.first_frame
+    let camera = timeline.cameras[blend_video_camera_index(timeline.cuts, frame)]
+    let world = vulkan_lit_camera_world(camera, frame)?
+    let origin: [f64; 3] = [0.0; 3]
+    // Keep one fixed anchor for the caster upload and shadow pass. Ordinary
+    // origin-centered shots retain origin zero and the original shadow fit.
+    for axis in 0..3 { origin[axis] = 256.0*std.f64.floor(world.rows[axis][3]/256.0+0.5) }
+    origin
+}
+
+priv struct VulkanLitBounds {
+    lo: [f64; 3]
+    hi: [f64; 3]
+    rounding: [f64; 3] = [0.0; 3]
+}
+
+priv fn vulkan_lit_depth_error(frame: i64) -> StageError {
+    blend_video_error("Vulkan lit Color camera-relative depth precision limit at saved frame $frame (recenter or rescale the scene, adjust the clip planes, or use another backend)")
+}
+
+priv fn vulkan_lit_camera_packet(optics: PreviewCamera, view: StageMatrix, local: StageMatrix,
+                                bounds: VulkanLitBounds, frame: i64) -> [f32; 17] fails { StageError } {
+    let span = optics.far-optics.near
+    let near = optics.near.to_f32()
+    let scale = optics.far/span
+    let tiny = std.f32.MIN_POSITIVE.to_f64()
+    if optics.near < tiny || optics.near < optics.far/65536.0 ||
+       near >= optics.far.to_f32() || scale > 1e20 || !std.f32.is_finite(optics.far.to_f32()) {
+        fail vulkan_lit_depth_error(frame)
+    }
+    let prior = vulkan_lit_matrix(optics, view)?
+    let packet: [f32; 17] = [0.0; 17]
+    let eye_z = view.rows[2]
+    let lo = 0.0
+    let hi = 0.0
+    let error = 0.0
+    let magnitude = std.f64.abs(eye_z[3])
+    if bounds.lo[0] <= bounds.hi[0] {
+        for axis in 0..3 {
+            let center = local.rows[axis][3]
+            let a = bounds.lo[axis]-center
+            let b = bounds.hi[axis]-center
+            let coeff = eye_z[axis]
+            let c32 = coeff.to_f32().to_f64()
+            let coord = bounds.rounding[axis]+std.f64.abs(center.to_f32().to_f64()-center)
+            let extent = std.num.max(std.f64.abs(a), std.f64.abs(b))
+            lo += std.num.min(coeff*a, coeff*b)
+            hi += std.num.max(coeff*a, coeff*b)
+            // Input/axis narrowing, eight f32 unit roundoffs in the
+            // subtract and dot product, and an allowance for flush-to-zero.
+            error += std.f64.abs(c32)*coord + std.f64.abs(c32-coeff)*extent
+            error += std.f64.abs(c32)*(extent+coord)/2097152.0
+            error += 8.0*tiny*(1.0+std.f64.abs(c32)+extent+coord)
+            magnitude += std.f64.abs(coeff)*(std.num.max(std.f64.abs(bounds.lo[axis]), std.f64.abs(bounds.hi[axis]))+bounds.rounding[axis])
+        }
+        // A bound which could reach the frustum must leave room for the
+        // near-plane term as well as the measured eye-depth error.
+        let near_rounding = std.f64.abs(near.to_f64()-optics.near)
+        if lo-error <= optics.far && hi+error >= optics.near && error+near_rounding > span/16.0 {
+            fail vulkan_lit_depth_error(frame)
+        }
+    }
+    // Preserve existing RGB for well-conditioned packets. Estimate the
+    // combined GL clip-Z/W evaluation and remapping error using the absolute
+    // term sums; the far-plane signal is proportional to znear, not zfar.
+    let combined_error = (2.0*scale*magnitude+2.0*optics.near*scale)/1048576.0
+    if combined_error <= std.num.min(optics.near, span)/256.0 {
+        for i in 0..16 { packet[i] = prior[i] }
+        return packet
+    }
+    // Same X, Y and positive eye-depth axes, but no baked translation. The
+    // fourth lane of each axis column carries the shared-space camera center.
+    for axis in 0..3 {
+        packet[4*axis] = prior[4*axis]
+        packet[4*axis+1] = prior[4*axis+1]
+        packet[4*axis+2] = prior[4*axis+3]
+        packet[4*axis+3] = local.rows[axis][3].to_f32()
+    }
+    packet[12] = near
+    packet[13] = scale.to_f32()
+    packet[16] = 1.0
+    packet
+}
+
+priv fn vulkan_lit_cameras(mut timeline: BlendVideoTimeline, origin: [f64; 3], bounds: VulkanLitBounds,
+                           frames: u64) fails { StageError } {
+    for i in 0..frames {
+        let frame = timeline.first_frame+i.to_i64()
+        let camera = timeline.cameras[blend_video_camera_index(timeline.cuts, frame)]
+        let world = vulkan_lit_camera_world(camera, frame)?
+        let local = vulkan_lit_local(world, origin)?
+        for row in local.rows {
+            if std.f64.abs(row[3]) > VULKAN_LIT_LOCAL_LIMIT { fail vulkan_lit_precision_error() }
+        }
+        timeline.lit_cameras.push(vulkan_lit_camera_packet(blend_video_optics(camera, i), preview_view(local)?, local, bounds, frame)?)
+    }
+}
+
+priv fn vulkan_lit_cross(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 4] {
+    cross([b[0]-a[0], b[1]-a[1], b[2]-a[2], 0.0], [c[0]-a[0], c[1]-a[1], c[2]-a[2], 0.0])
+}
+
+priv fn vulkan_lit_vertices(prepared: Vec<BlendPreparedMesh>, origin: [f64; 3], frames: u64, limit: u64,
+                            mut bounds: VulkanLitBounds) -> Vec<f32> fails { StageError } {
+    let total: u64 = 0
+    for mesh in prepared { total += mesh.triangles.len() }
+    // Charge the complete caster pass in addition to each camera draw. Align
+    // the one-time upload limit with the native ABI's 1M triangles.
+    if total > 1000000 || total > limit/(frames+1) {
+        fail blend_video_error("Vulkan lit Color video triangle work limit exceeded (includes shadow draw)")
+    }
+    let vertices = Vec.with_capacity<f32>(total*12)
+    for mesh in prepared {
+        if !mesh.poses.is_empty() || mesh.shape.is_some() || !mesh.tint.is_empty() {
+            fail blend_video_error("Vulkan lit Color requires static meshes")
+        }
+        let model = vulkan_lit_local(mesh.matrix, origin)?
+        let points = Vec.with_capacity<[f64; 3]>(mesh.positions.len())
+        let rounded = Vec.with_capacity<[f32; 3]>(mesh.positions.len())
+        for p in mesh.positions {
+            // Subtract the anchor from the translation before adding even a
+            // very small mesh-local vertex. Never bake absolute f32 positions.
+            let q = preview_vertex(model, [p[0], p[1], p[2]])?
+            for i in 0..3 {
+                if std.f64.abs(q[i]) > VULKAN_LIT_LOCAL_LIMIT { fail vulkan_lit_precision_error() }
+            }
+            points.push([q[0], q[1], q[2]])
+            rounded.push([q[0].to_f32(), q[1].to_f32(), q[2].to_f32()])
+        }
+        for tri in mesh.triangles {
+            if tri.textured != 0 { fail blend_video_error("Vulkan lit Color requires opaque solid materials") }
+            let ids = tri.vertices
+            let a = points[ids[0].to_u64()]
+            let b = points[ids[1].to_u64()]
+            let c = points[ids[2].to_u64()]
+            let exact = vulkan_lit_cross(a, b, c)
+            let packet: [[f64; 3]; 3] = [[0.0; 3]; 3]
+            for i in 0..3 {
+                let q = rounded[ids[i].to_u64()]
+                packet[i] = [q[0].to_f64(), q[1].to_f64(), q[2].to_f64()]
+                let point = points[ids[i].to_u64()]
+                for axis in 0..3 {
+                    bounds.lo[axis] = std.num.min(bounds.lo[axis], point[axis])
+                    bounds.hi[axis] = std.num.max(bounds.hi[axis], point[axis])
+                    bounds.rounding[axis] = std.num.max(bounds.rounding[axis], std.f64.abs(packet[i][axis]-point[axis]))
+                }
+                for p in q { vertices.push(p) }
+                vertices.push(tri.rgb.to_f32())
+            }
+            let packed = vulkan_lit_cross(packet[0], packet[1], packet[2])
+            let error = [packed[0]-exact[0], packed[1]-exact[1], packed[2]-exact[2], 0.0]
+            let area2 = preview_dot(exact, exact)
+            // Refuse a collapsed or materially distorted caster as a scene
+            // error, including tiny detail far from the shared clip origin.
+            if area2 == 0.0 || 4096.0*preview_dot(error, error) > area2 { fail vulkan_lit_precision_error() }
+        }
+    }
+    move vertices
+}
+
+// The renderer and preflight reach the same complete CPU admission. The raw
+// save, mesh cache and material owner are gone before an output is staged.
+priv fn prepare_vulkan_lit_geometry(move input: BlendVideoInput, options: PreviewOptions, mut timeline: BlendVideoTimeline,
+                                   frames: u64, mut admission: BlendVideoAdmission)
+    -> Vec<f32> needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    let start = preview_timing_start(options.timings)
+    let handle = preview_video_materials(options.color)?
+    defer BeautyCpu.destroy(handle)
+    let vertices = try {
+        let origin = vulkan_lit_origin(timeline)?
+        let prepared = blend_prepare_video_geometry(move input, options.color, false, handle, mut admission, false)?
+        let defaults = BlendVideoRender { handle: 0 }
+        let limit = if options.extended_work { BLEND_VIDEO_EXTENDED_GEOMETRY } else { defaults.triangles_left }
+        let bounds = VulkanLitBounds { lo: [VULKAN_LIT_LOCAL_LIMIT; 3], hi: [-VULKAN_LIT_LOCAL_LIMIT; 3] }
+        let packed = vulkan_lit_vertices(prepared, origin, frames, limit, mut bounds)?
+        vulkan_lit_cameras(mut timeline, origin, bounds, frames)?
+        move packed
+    } catch {
+        err => {
+            preview_timing("geometry_cache", start, false, .None)
+            fail err
+        }
+    }
+    preview_timing("geometry_cache", start, true, .None)
+    move vertices
+}
+
+priv fn vulkan_lit_open(options: PreviewOptions, vertices: [f32]) -> u64
+    needs { BeautyCpu, std.sys.Stdio } fails { StageError } {
+    let started = preview_timing_start(options.timings)
+    let handles = Vec.filled<u64>(1, 0)
+    let info = Vec.filled<u8>(320, 0)
+    let status = BeautyCpu.vulkan_lit_open(options.vulkan_backend, options.width.to_u32(), options.height.to_u32(), vertices,
+                                         mut handles.items.slice_mut(0, 1), mut info.items.slice_mut(0, 320))
+    preview_timing("vulkan_init", started, status == 0, .None)
+    if status == 25 { fail StageError { reason: "Vulkan lit Color requires a build with embedded Vulkan support" } }
+    let device = vulkan_result(status, options.vulkan_backend, info.view_of(), "lit Color")?
+    let kind = if options.vulkan_backend == 2 { "software" } else { "hardware" }
+    std.sys.Stdio.eprintln("bloodforge stage: Vulkan $kind: $device")
+    std.sys.Stdio.eprintln("bloodforge stage: Vulkan lit preview uses a fixed world-space light with shadows; no authored lighting or transparency shading")
+    handles[0]
+}
+
+priv fn vulkan_lit_frame(session: u64, matrix: [f32; 17], options: PreviewOptions)
+    -> PreviewFrame needs { BeautyCpu } fails { StageError } {
+    let size = options.width*options.height*3
+    let rgb = Vec.filled<u8>(size, 0)
+    let info = Vec.filled<u8>(320, 0)
+    let status = BeautyCpu.vulkan_lit_frame(session, matrix, mut rgb.items.slice_mut(0, size), mut info.items.slice_mut(0, 320))
+    let _ = vulkan_result(status, options.vulkan_backend, info.view_of(), "lit Color")?
+    PreviewFrame { width: options.width, height: options.height, rgb: move rgb }
+}

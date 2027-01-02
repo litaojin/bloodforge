@@ -49,6 +49,8 @@ static int blocks_submission(const char *mode)
 #endif
 static unsigned fault_index(void)
 {
+    const char *at = getenv("BF_TEST_VULKAN_WAIT_SUBMIT");
+    if (at && !strcmp(at, "3")) return 3;
     return getenv("BF_TEST_VULKAN_WAIT_FIRST") ? 1u : 2u;
 }
 
@@ -139,7 +141,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer cmd, const V
 {
     VkResult r = ((PFN_vkBeginCommandBuffer)real("vkBeginCommandBuffer"))(cmd, info);
     const char *mode = getenv("BF_TEST_VULKAN_WAIT_MODE");
-    const unsigned target = getenv("BF_TEST_VULKAN_WAIT_FIRST") ? 1u : 2u;
+    const unsigned target = fault_index();
     if (r != VK_SUCCESS || submits + 1 != target || !blocks_submission(mode)) return r;
     // Hold the actual render command buffer before any draw or readback. Do
     // not signal the event unless a broken renderer tries to destroy it.
@@ -206,6 +208,12 @@ static int inject(VkResult *out)
     if (!faulting_submission()) return 0;
     const char *mode = getenv("BF_TEST_VULKAN_WAIT_MODE");
     if (!mode) abort();
+#ifdef BF_TEST_EMBEDDED
+    if (!strcmp(mode, "external-cancel")) {
+        if (!waits++) require_pending("before external cancellation");
+        return 0; /* Pass through to the genuine, blocked driver fence wait. */
+    }
+#endif
     ++waits;
 #ifdef BF_TEST_EMBEDDED
     char where[32];
@@ -302,6 +310,9 @@ WATCH_DESTROY(vkDestroyDescriptorPool, VkDescriptorPool)
 WATCH_DESTROY(vkDestroyDescriptorSetLayout, VkDescriptorSetLayout)
 WATCH_DESTROY(vkDestroyFramebuffer, VkFramebuffer)
 WATCH_DESTROY(vkDestroyRenderPass, VkRenderPass)
+#ifdef BF_TEST_EMBEDDED
+WATCH_DESTROY(vkDestroySampler, VkSampler)
+#endif
 WATCH_DESTROY(vkDestroyImageView, VkImageView)
 WATCH_DESTROY(vkDestroyImage, VkImage)
 WATCH_DESTROY(vkFreeMemory, VkDeviceMemory)
@@ -366,6 +377,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL test_gdpa(VkDevice d, const char
     INJECT(vkDestroyDescriptorSetLayout)
     INJECT(vkDestroyFramebuffer)
     INJECT(vkDestroyRenderPass)
+    INJECT(vkDestroySampler)
     INJECT(vkDestroyImageView)
     INJECT(vkDestroyImage)
     INJECT(vkFreeMemory)

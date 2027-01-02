@@ -160,7 +160,7 @@ class VulkanBlendVideoTests(unittest.TestCase):
 
     def test_color_video_does_not_expand_other_vulkan_modes(self):
         for backend, flags in [('vulkan-software', flags) for flags in (
-                (), ('--layout', '--color'), ('--lit-color',), ('--clay', '--color'), ('--linear-depth',),
+                (), ('--layout', '--color'), ('--lit-color', '--color'), ('--clay', '--color'), ('--linear-depth', '--color'),
                 ('--color', '--cpu-frame-workers', '1'))] + [('auto', ('--color',))]:
             with self.subTest(backend=backend, flags=flags):
                 result = self.invoke('video', 'camera-cuts-three-shot', '--backend', backend,

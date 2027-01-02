@@ -149,7 +149,7 @@ class VulkanClayTests(unittest.TestCase):
                 ('snapshot', FIXTURES / 'nested.bfs.json', '--color', 'unsupported native preview option'),
                 ('snapshot', FIXTURES / 'nested.bfs.json', '--layout', 'unsupported native preview option'),
                 ('video', FIXTURES / 'nested.bfs.json', '--color', 'unsupported native preview option'),
-                ('video', SAVED, '--lit-color', 'Vulkan requires an explicit .blend --clay, --color or --layout video mode'),
+                ('video', FIXTURES / 'nested.bfs.json', '--lit-color', 'Vulkan requires an explicit project --clay or --layout video mode'),
                 ('snapshot', SAVED, '--layout', 'unsupported native preview option'),
             ):
                 with self.subTest(command=command, source=source, mode=mode):

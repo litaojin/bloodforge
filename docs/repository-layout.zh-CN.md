@@ -97,6 +97,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/blend_video_preflight.blood`](../core/blend_video_preflight.blood) | 报告预览准入结果而不绘图。 |
 | [`core/blend_video_sun.blood`](../core/blend_video_sun.blood) | 读取保存的预览太阳光。 |
 | [`core/blend_video_tracks.blood`](../core/blend_video_tracks.blood) | 解析视频动画轨道。 |
+| [`core/blend_video_vulkan_lit.blood`](../core/blend_video_vulkan_lit.blood) | 检查 Blender 静态纯色场景，准备内嵌 Vulkan 光照预览的几何和摄影机矩阵。 |
 | [`core/blend_video_workers.blood`](../core/blend_video_workers.blood) | 调度双帧 CPU 预览。 |
 | [`core/capabilities.blood`](../core/capabilities.blood) | 无需场景的渲染方式清单、编码器检查和带版本的报告。 |
 | [`core/finals_exr.blood`](../core/finals_exr.blood) | 编码线性 EXR 帧与元数据。 |
@@ -128,6 +129,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/preview_material.h`](../core/native/preview_material.h) | 原生预览材质定义。 |
 | [`core/native/preview_vulkan.c`](../core/native/preview_vulkan.c) | Linux 可选 Vulkan 白模光栅化、设备选择及 RGB 像素回读。 |
 | [`core/native/preview_vulkan.h`](../core/native/preview_vulkan.h) | Vulkan 模块的版本化接口与状态码。 |
+| [`core/native/preview_vulkan_lit.h`](../core/native/preview_vulkan_lit.h) | 内嵌 Vulkan 固定光源投影与阴影绘制。 |
 | [`core/native/preview_vulkan_loader.c`](../core/native/preview_vulkan_loader.c) | 将显式 Vulkan 光栅请求转发给内嵌实现或可执行文件旁的旧模块。 |
 
 ## `core/native/shaders`
@@ -142,6 +144,9 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/native/shaders/color.vert`](../core/native/shaders/color.vert) | Vulkan 无光照彩色顶点着色器，传递反向深度及透视校正所需的 UV 数据。 |
 | [`core/native/shaders/finals.comp`](../core/native/shaders/finals.comp) | Vulkan 计算着色器：生成摄影机射线、遍历 BVH 并计算两次反弹的光传输。 |
 | [`core/native/shaders/linear_depth.frag`](../core/native/shaders/linear_depth.frag) | 输出以米为单位的 Vulkan 相机轴向线性深度。 |
+| [`core/native/shaders/lit.frag`](../core/native/shaders/lit.frag) | 着色纯色表面并采样固定世界空间阴影图。 |
+| [`core/native/shaders/lit.vert`](../core/native/shaders/lit.vert) | 将世界坐标几何投影到保存的摄影机。 |
+| [`core/native/shaders/lit_shadow.vert`](../core/native/shaders/lit_shadow.vert) | 将世界坐标几何投影到固定光源阴影图。 |
 | [`core/native/shaders/object_ids.frag`](../core/native/shaders/object_ids.frag) | 将深度测试胜出的网格 ID 写入无符号整数附件。 |
 | [`core/native/shaders/object_ids.vert`](../core/native/shaders/object_ids.vert) | 传递裁剪后的位置、反向深度及精确的网格定义 ID。 |
 
@@ -243,6 +248,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/fixtures/author_video_poly.py`](../core/tests/fixtures/author_video_poly.py) | 生成 video poly 测试场景。 |
 | [`core/tests/fixtures/author_video_quad.py`](../core/tests/fixtures/author_video_quad.py) | 生成 video quad 测试场景。 |
 | [`core/tests/fixtures/author_vulkan_blend_depth_winner.py`](../core/tests/fixtures/author_vulkan_blend_depth_winner.py) | 保存并重开绕序相反的三角形，验证 D32 深度相等和相邻时的胜出面。 |
+| [`core/tests/fixtures/author_vulkan_blend_lit.py`](../core/tests/fixtures/author_vulkan_blend_lit.py) | 生成静态纯色场景、拒绝样例及保存摄影机的独立光照采样。 |
 | [`core/tests/fixtures/author_vulkan_blend_normals.py`](../core/tests/fixtures/author_vulkan_blend_normals.py) | 生成并重开带镜像变换、位移动画及切镜的 Blender 齿轮场景。 |
 | [`core/tests/fixtures/beauty-dark.blend`](../core/tests/fixtures/beauty-dark.blend) | 没有有效光源的测试场景。 |
 | [`core/tests/fixtures/beauty-decode-exhausted.blend`](../core/tests/fixtures/beauty-decode-exhausted.blend) | beauty decode exhausted 的 Blender 测试输入。 |
@@ -419,6 +425,7 @@ tools/            可选 Blender 交接工具及其测试
 | [`core/tests/test_video45_motion.py`](../core/tests/test_video45_motion.py) | 命令行回归测试：video45 motion。 |
 | [`core/tests/test_vulkan_blend_depth.py`](../core/tests/test_vulkan_blend_depth.py) | 验证 Vulkan `.blend` 深度、场景单位、切镜、首个不透明表面及失败清理。 |
 | [`core/tests/test_vulkan_blend_ids.py`](../core/tests/test_vulkan_blend_ids.py) | 验证 Vulkan Blender 物体 ID、共享网格、首个不透明表面、截取及失败清理。 |
+| [`core/tests/test_vulkan_blend_lit.py`](../core/tests/test_vulkan_blend_lit.py) | 检查内嵌 Vulkan Blender 光照回读、阴影、预检及失败清理。 |
 | [`core/tests/test_vulkan_blend_normals.py`](../core/tests/test_vulkan_blend_normals.py) | 验证 Vulkan Blender 有符号绕序法线、深度胜出结果、运动、切镜及原子失败清理。 |
 | [`core/tests/test_vulkan_blend_video.py`](../core/tests/test_vulkan_blend_video.py) | 检查 Vulkan `.blend` 白模和彩色 MP4 的动画、截取、时间戳和准入，以及包括 Layout 在内的提交故障清理。 |
 | [`core/tests/test_vulkan_clay.py`](../core/tests/test_vulkan_clay.py) | 检查 Vulkan 白模覆盖、深度遮挡、超出数值范围时的拒绝行为及可选模块错误。 |

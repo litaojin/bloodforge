@@ -69,6 +69,7 @@ def build(source, output):
                    ('object_ids.vert', 'object_ids_vert'), ('object_ids.frag', 'object_ids_frag'),
                    ('camera_normals.vert', 'camera_normals_vert'),
                    ('camera_normals.frag', 'camera_normals_frag'),
+                   ('lit.vert', 'lit_vert'), ('lit.frag', 'lit_frag'), ('lit_shadow.vert', 'lit_shadow_vert'),
                    ('finals.comp', 'finals_comp')]
         for filename, name in shaders:
             target = 'vulkan1.1' if name == 'finals_comp' else 'vulkan1.0'
